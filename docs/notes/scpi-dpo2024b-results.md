@@ -123,6 +123,22 @@ readback: scale=1  offset=0  coupling=DC  probe=10x  enabled
 
 The final scale is now the requested one, and `:ALLEv?` reported no events.
 
+With the front end fixed (below), the same writes were repeated end-to-end
+through `hwlab invoke`:
+
+```text
+configure_channel channel=1 scale=0.5 offset=0.2 coupling=ac probe=1 enabled=true
+  sent:     :CH1:PRObe:GAIN 1  :CH1:SCAle 0.5  :CH1:OFFSet 0.2
+            :CH1:COUPling AC  :SELect:CH1 ON
+  readback: scale=0.5  offset=0.2  coupling=AC  probe=1x  enabled=true
+configure_channel channel=4 enabled=false / true -> enabled false / true
+restore probe=10 scale=1 offset=0 coupling=dc
+  readback: scale=1  offset=0  coupling=DC  probe=10x  enabled=true
+```
+
+`SCPI.command check_error` then reported code 0 and an empty queue, and the
+device stayed responsive.
+
 Two front-end limits surfaced in the same check:
 
 - `hwlab invoke ... configure_channel -a offset=0.2` was refused before the
