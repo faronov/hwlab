@@ -92,7 +92,7 @@ After a reset, these ran sequentially (one `hwlab invoke` at a time):
 | `Oscilloscope.measure vpp` | pass: `5.0400` V |
 | `Oscilloscope.measure frequency` | pass: `1041.7` Hz |
 | `Oscilloscope.measure duty` | pass: `50.1585` % |
-| `Oscilloscope.measure period` | pass: `959.9871` µs (restores the original immediate type) |
+| `Oscilloscope.measure period` | pass: `959.9871` µs (leaves the immediate type at period) |
 | `Oscilloscope.waveform` | **failed**: `CURVe?` wanted 1,250,000 bytes but the default 5 s timeout cut it short at 5.75 s |
 
 The identify, channel, timebase, trigger and measurement paths are therefore
@@ -208,6 +208,31 @@ force -> :TRIGger FORCe                                -> briefly SAV, then 1 an
 `trigger_status` still reports `TRIG` after `stop` (the scope keeps the last
 trigger state), so the acquire state is better confirmed with
 `:ACQuire:STATE?`. `:ALLEv?` stayed clean and the scope was left running.
+
+### Immediate measurements
+
+Beyond `vpp`, `frequency`, `duty` and `period`, all remaining items were read
+on CH1 (1 V/div, 10x, about 1.041 kHz square wave):
+
+```text
+vmax             5.12 V
+vmin            -0.04 V
+vavg             2.4242 V
+vrms             3.56 V
+rise_time        325.2813 ns
+fall_time        438.9866 ns
+pulse_width      480.4555 us
+neg_pulse_width  479.8626 us
+```
+
+All returned valid values and agree with each other (Vpp 5.16 V, period about
+960 us). Two side effects were observed:
+
+- `Measure` leaves the instrument's immediate measurement type at the last
+  item (`:MEASUrement:IMMed:TYPe?` -> `NWI`); it does not restore the previous
+  type, contrary to the earlier table entry below.
+- the scope queued event 543, "Measurement warning, Low resolution", which
+  `check_error` reported afterwards. It is a warning, not a transfer error.
 
 ### Error queue and check_error
 
