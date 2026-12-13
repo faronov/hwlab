@@ -219,6 +219,29 @@ normal, and `check_error` reported code 0.
 `slope=either` is refused (`want one of falling, rising`) and leaves the
 trigger unchanged; this profile implements rising and falling only.
 
+### Trigger types
+
+The DPO2024B accepts more than edge triggering at the SCPI level. Setting
+`:TRIGger:A:TYPe` and reading it back:
+
+```text
+EDGe   -> EDG   (the type the profile uses)
+PULSe  -> PULS
+LOGic  -> LOG
+VIDeo  -> VID
+```
+
+All writes were accepted with no instrument events. The profile exposes edge
+triggering only: `Oscilloscope.trigger` keeps returning the stored edge fields
+(source CH1, rising, 3 V, normal) even while a pulse, logic or video type is
+active, and `set_trigger` has no `type` argument (`-a type=pulse` is not
+recognised and yields "nothing to set"). `:TRIGger:A:TYPe EDGe` restored the
+edge state, and the scope resumed triggering.
+
+So the other types exist on the instrument but are not reachable through the
+plugin, and a trigger read can describe settings that are not in effect if the
+scope was switched on the front panel or by raw SCPI.
+
 ### Acquire actions
 
 `Oscilloscope.acquire` had only been exercised with `single`. The other
@@ -613,6 +636,7 @@ waveform data.
 - CH1-CH4 at 1.25 Mpoints (not selectable: 1,250,000 is coerced to 1,000,000
   with four channels, and the earlier accepted attempt stored only CH1).
 - Deep memory beyond 1.25 Mpoints.
+- Trigger types other than edge through the plugin: the instrument accepts `PULSe`, `LOGic` and `VIDeo`, but the profile exposes edge only and `Oscilloscope.trigger` does not report the active type.
 - Peak-detect envelope decoding: `COMPOSITE_ENV` is available in sample mode as min/max pairs, but the profile does not decode it.
 - Absolute accuracy against a calibrated source (the screen comparison above
   is consistency evidence, not calibration).
