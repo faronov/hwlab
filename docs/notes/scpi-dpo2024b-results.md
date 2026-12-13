@@ -125,13 +125,33 @@ The final scale is now the requested one, and `:ALLEv?` reported no events.
 
 Two front-end limits surfaced in the same check:
 
-- `hwlab invoke ... configure_channel -a offset=0.2` is refused before the
-  plugin runs (`args.offset: 0.2 is not a non-negative integer`) because
-  `internal/app/args.go` treats `offset` as an address key. Fractional offsets
-  (also `set_timebase`) cannot be set through `invoke`/MCP.
+- `hwlab invoke ... configure_channel -a offset=0.2` was refused before the
+  plugin ran (`args.offset: 0.2 is not a non-negative integer`) because
+  `internal/app/args.go` treats `offset` as an address key. Fixed; see
+  "Fractional offsets" below.
 - `Instrument.ErrorQueue` sent `:SYSTem:ERRor?`, which this DPO2024B does not
   answer; the query timed out and wedged USBTMC until a reset. This is fixed
   by the profile error queue below.
+
+### Fractional offsets
+
+The address validation used to read every argument named `offset` (and
+`start`, `end`, `length`, ...) as a target address, so a fractional channel or
+timebase offset was rejected before the plugin ran. Validation is now
+schema-aware: a top-level property the method schema declares as `"number"`
+is read as a number, while an `"integer"` property keeps the address rules and
+nested `offset` fields are still addresses.
+
+Verified through `hwlab invoke` on the DPO2024B:
+
+```text
+configure_channel channel=1 offset=0.2 -> sent :CH1:OFFSet 0.2, read back 0.2
+set_timebase offset=0.0002             -> sent :HORizontal:DELay:TIMe 0.0002,
+                                          read back 0.0002
+```
+
+Both were restored afterwards (channel offset 0, timebase offset -0.000136),
+and `:ALLEv?` reported an empty queue.
 
 ### Error queue and check_error
 
@@ -388,7 +408,5 @@ was restored to `SAMple` afterwards.
   out.
 - Absolute accuracy against a calibrated source (the screen comparison above
   is consistency evidence, not calibration).
-- Fractional channel offsets through `hwlab invoke`/MCP: the shared argument
-  validation treats `offset` as an address and rejects `0.2`.
 
 
