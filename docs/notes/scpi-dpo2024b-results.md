@@ -337,10 +337,16 @@ CH1 vpp 5.200  CH2 5.160  CH3 5.200  CH4 5.120 V, 125,000 points each
 
 The invoke CLI cannot pass the `channels` array (the schema wants an array and
 `-a` supplies a string), so the four-channel call ran through the plugin API
-directly. The method leaves `DATa:SOUrce` at the last channel. Full-record
-transfers through `invoke` remain untested with the default 5 s device
-timeout; the earlier 1.25 Mpoint attempt was cut off at 5.75 s. Capture
-transfers with an explicit `timeout_ms` are verified.
+directly. The method leaves `DATa:SOUrce` at the last channel.
+
+At the full 1,000,000-point record the invoke method also works with the
+default 5 s device timeout: 1,000,000 points at 2 ns/sample, vpp 5.28 V, and
+the whole call took 2.54 s. The 1,250,000-point actual record (nominal 1M at
+1 ms/div) does not fit: the retry failed with
+`CURVe?: binary block cut short (want 1250000 bytes)` after 5.7 s and left
+event 410, "Query INTERRUPTED". Use an explicit `timeout_ms` for that record;
+capture transfers with 60 s complete. The label "1.25 Mpoint actual record"
+comes from `HORizontal:ACQLENGTH?`, which reports `1.2500E+6` at 1 ms/div.
 
 ### Error queue and check_error
 
