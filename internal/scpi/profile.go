@@ -27,12 +27,20 @@ type Profile struct {
 	Chan   func(ch int) string
 
 	ChanScale, ChanOffset, ChanCoupling, ChanEnable, ChanProbe string
-	TimebaseScale, TimebaseOffset                              string
-	TrigSource, TrigSlope, TrigLevel, TrigSweep                string
-	Slopes, Sweeps                                             map[string]string
-	Run, Stop, Single, Force                                   string
-	TrigStatus                                                 string
-	TrigStates                                                 map[string]string // vendor reply (upper-case) -> triggered|waiting|running|auto|stopped
+	// EnableCmd and EnableQuery are optional channel-enable accessors for
+	// instruments whose enable command is not :CH<n>:<node> (for example a
+	// top-level SELect:CH<n>). When set they take precedence over ChanEnable.
+	EnableCmd   func(ch int, on bool) string
+	EnableQuery func(ch int) string
+	// ProbeGain is true when the probe command takes a gain (output divided by
+	// input, 0.1 for a 10x probe) instead of a ratio.
+	ProbeGain                                   bool
+	TimebaseScale, TimebaseOffset               string
+	TrigSource, TrigSlope, TrigLevel, TrigSweep string
+	Slopes, Sweeps                              map[string]string
+	Run, Stop, Single, Force                    string
+	TrigStatus                                  string
+	TrigStates                                  map[string]string // vendor reply (upper-case) -> triggered|waiting|running|auto|stopped
 
 	// Measures maps the normalised item name to the vendor item.
 	Measures     map[string]string
@@ -88,11 +96,17 @@ func finite(name string, v float64) error {
 }
 
 func parseFloat(s string) (float64, error) {
-	f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
-	if err != nil {
-		return 0, fmt.Errorf("not a number: %q", s)
+	s = strings.TrimSpace(s)
+	if f, err := strconv.ParseFloat(s, 64); err == nil {
+		return f, nil
 	}
-	return f, nil
+	// Some instruments echo the query header, for example ":CH1:OFFSET 1.0E-3".
+	if i := strings.LastIndexAny(s, " \t"); i >= 0 {
+		if f, err := strconv.ParseFloat(strings.TrimSpace(s[i+1:]), 64); err == nil {
+			return f, nil
+		}
+	}
+	return 0, fmt.Errorf("not a number: %q", s)
 }
 
 // Rigol is the DS1000Z-style profile (DS1054Z, DS1104Z and relatives). The

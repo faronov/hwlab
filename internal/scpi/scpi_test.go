@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -384,6 +385,114 @@ func TestWaitDoneTimeoutAndCancel(t *testing.T) {
 	cancel()
 	if _, err := s.WaitDone(cctx, time.Second, time.Second); !errors.Is(err, context.Canceled) {
 		t.Fatalf("%v", err)
+	}
+}
+
+func TestHeaderReplyNormalisation(t *testing.T) {
+	p := *Rigol()
+	p.ID = "test"
+	i := NewInstrument(&seqTransport{replies: []string{
+		":CHAN1:SCALE 2.0000\n",
+		":CHAN1:OFFSET 100.0E-3\n",
+		":CHAN1:COUPLING AC\n",
+		":CHAN1:DISPLAY 1\n",
+		":CHAN1:PROBE 10\n",
+	}})
+	s := NewScope(i, &p, 4)
+	st, err := s.ChannelState(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st["scale_v_per_div"] != 2.0 || st["offset_v"] != 0.1 || st["coupling"] != "AC" ||
+		st["enabled"] != true || st["probe_ratio"] != 10.0 {
+		t.Fatalf("header replies not normalised: %v", st)
+	}
+
+	i = NewInstrument(&seqTransport{replies: []string{
+		":TRIGGER:MAIN:EDGE:SOURCE CHAN2\n",
+		":TRIGGER:MAIN:EDGE:SLOPE NEG\n",
+		":TRIGGER:MAIN:LEVEL 1.5\n",
+		":TRIGGER:MAIN:SWEEP NORM\n",
+	}})
+	s = NewScope(i, &p, 4)
+	tr, err := s.Trigger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr["source"] != "CHAN2" || tr["slope"] != "falling" || tr["level_v"] != 1.5 || tr["sweep"] != "normal" {
+		t.Fatalf("trigger header replies not normalised: %v", tr)
+	}
+
+	i = NewInstrument(&seqTransport{replies: []string{":TRIGGER:STATUS TD\n"}})
+	s = NewScope(i, &p, 4)
+	if state, raw, err := s.TriggerState(); err != nil || state != "triggered" || raw != "TD" {
+		t.Fatalf("trigger state: %q %q %v", state, raw, err)
+	}
+
+	i = NewInstrument(&seqTransport{replies: []string{":MEASURE:ITEM 1.5\n"}})
+	s = NewScope(i, &p, 4)
+	m, err := s.Measure("vpp", 1)
+	if err != nil || m["value"] != 1.5 || m["raw"] != "1.5" {
+		t.Fatalf("measurement header reply: %v %v", m, err)
+	}
+}
+
+func TestEnableHooksAndProbeGain(t *testing.T) {
+	p := *Rigol()
+	p.ID = "test"
+	p.ChanProbe = ":PROBE:GAIN"
+	p.ChanEnable = ""
+	p.ProbeGain = true
+	p.EnableQuery = func(ch int) string { return fmt.Sprintf(":SELect:CH%d?", ch) }
+	p.EnableCmd = func(ch int, on bool) string {
+		v := "OFF"
+		if on {
+			v = "ON"
+		}
+		return fmt.Sprintf(":SELect:CH%d %s", ch, v)
+	}
+	i := NewInstrument(&seqTransport{replies: []string{
+		":CHAN1:SCALE 2.0000\n",
+		":CHAN1:OFFSET 0.0E+0\n",
+		":CHAN1:COUPLING DC\n",
+		":SELECT:CH1 1\n",
+		":CH1:PROBE:GAIN 100.0E-3\n",
+	}})
+	s := NewScope(i, &p, 4)
+	st, err := s.ChannelState(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st["enabled"] != true || st["probe_ratio"] != 10.0 {
+		t.Fatalf("enable/probe hooks: %v", st)
+	}
+
+	ratio, on := 10.0, false
+	rec := &scripted{}
+	si := NewInstrument(rec)
+	ss := NewScope(si, &p, 4)
+	cmds, err := ss.ConfigureChannel(1, ChannelSettings{Probe: &ratio, Enabled: &on})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cmds) != 2 || cmds[0] != ":CHANnel1:PROBE:GAIN 0.1" || cmds[1] != ":SELect:CH1 OFF" {
+		t.Fatalf("commands: %q", cmds)
+	}
+}
+
+func TestParseFloatEchoedHeader(t *testing.T) {
+	for in, want := range map[string]float64{
+		"1.0E-3":                  1e-3,
+		":CH1:OFFSET 1.0E-3":      1e-3,
+		":TRIGGER:MAIN:LEVEL 1.5": 1.5,
+	} {
+		got, err := parseFloat(in)
+		if err != nil || got != want {
+			t.Fatalf("parseFloat(%q) = %v, %v; want %v", in, got, err, want)
+		}
+	}
+	if _, err := parseFloat("OFF"); err == nil {
+		t.Fatal("OFF parsed as a number")
 	}
 }
 
