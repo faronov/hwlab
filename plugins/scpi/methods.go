@@ -305,7 +305,7 @@ func (d *device) command(a map[string]any) (map[string]any, error) {
 	}
 	res := map[string]any{"command": c, "sent": true}
 	if chk != nil && *chk {
-		code, msg, qerr := d.inst.ErrorQueue()
+		code, msg, qerr := d.scope.ErrorQueue()
 		switch {
 		case qerr != nil:
 			res["error_queue"] = "unavailable: " + qerr.Error()

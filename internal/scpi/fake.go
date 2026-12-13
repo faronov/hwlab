@@ -214,12 +214,23 @@ func (f *Fake) handle(msg string) []byte {
 	switch up {
 	case "*IDN?":
 		return str(f.idn)
-	case ":SYSTEM:ERROR?", ":SYST:ERR?":
+	case "*ESR?":
+		if len(f.errs) > 0 {
+			return str("180")
+		}
+		return str("0")
+	case ":SYSTEM:ERROR?", ":SYST:ERR?", ":ALLEV?":
 		if len(f.errs) == 0 {
+			if up == ":ALLEV?" {
+				return str(`1,"No events to report - new events pending *ESR?"`)
+			}
 			return str(`0,"No error"`)
 		}
 		e := f.errs[0]
 		f.errs = f.errs[1:]
+		if up == ":ALLEV?" && f.p.ID == "tektronix" {
+			e = strings.TrimPrefix(e, "-")
+		}
 		return str(e)
 	case ":ACQUIRE:STATE":
 		f.set(up, arg)

@@ -469,6 +469,14 @@ func (s *Scope) WaitDone(ctx context.Context, timeout, poll time.Duration) (stri
 	}
 }
 
+// ErrorQueue reads the profile's error or event queue; code 0 means empty.
+func (s *Scope) ErrorQueue() (int, string, error) {
+	if err := s.ready(); err != nil {
+		return 0, "", err
+	}
+	return s.I.ErrorQueueOf(s.P.ErrorPre, s.P.ErrorQuery, s.P.ErrorOK)
+}
+
 // MeasureNames lists the normalised measurement names of the profile.
 func (s *Scope) MeasureNames() []string { return sortedKeys(s.P.Measures) }
 

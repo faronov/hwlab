@@ -129,10 +129,36 @@ Two front-end limits surfaced in the same check:
   plugin runs (`args.offset: 0.2 is not a non-negative integer`) because
   `internal/app/args.go` treats `offset` as an address key. Fractional offsets
   (also `set_timebase`) cannot be set through `invoke`/MCP.
-- `Instrument.ErrorQueue` sends `:SYSTem:ERRor?`, which this DPO2024B does not
-  answer; the query timed out and wedged USBTMC until a reset. Tektronix uses
-  `:ALLEv?` (which works), so the `SCPI.command` `check_error` path is unsafe
-  on this profile.
+- `Instrument.ErrorQueue` sent `:SYSTem:ERRor?`, which this DPO2024B does not
+  answer; the query timed out and wedged USBTMC until a reset. This is fixed
+  by the profile error queue below.
+
+### Error queue and check_error
+
+Tektronix does not implement the Keysight-style `:SYSTem:ERRor?`. Pending
+events are released by reading `*ESR?`, and `:ALLEv?` then returns the whole
+event queue as `code,"message"` pairs:
+
+```text
+*ESR?    -> 180
+:ALLEv?  -> 141,"Invalid character data; Invalid enumeration; :CH1:COUPling BOGUS"
+:ALLEv?  -> 0,"No events to report - queue empty"
+```
+
+Without the `*ESR?` read, `:ALLEv?` only answers
+`1,"No events to report - new events pending *ESR?"` and hides the errors. Tek
+event codes are positive (100 command errors, 200 execution, 400 query); codes
+0 and 1 mean "no events". The profile therefore queries `*ESR?` first, uses
+`:ALLEv?`, and treats `code <= 1` as empty.
+
+Verified through `SCPI.command check_error=true` on the DPO2024B:
+
+```text
+:CH1:COUPling BOGUS -> code 141, "Invalid character data; Invalid enumeration"
+:CH1:COUPling DC    -> code 0,   "No events to report - queue empty"
+```
+
+The device stayed responsive and the queue drained cleanly after each check.
 
 ### Long waveform and capture
 
@@ -362,9 +388,6 @@ was restored to `SAMple` afterwards.
   out.
 - Absolute accuracy against a calibrated source (the screen comparison above
   is consistency evidence, not calibration).
-- `SCPI.command` `check_error` on Tektronix: the DPO2024B does not answer
-  `:SYSTem:ERRor?` (it times out and can wedge USBTMC); `:ALLEv?` is the
-  working equivalent and is not wired into `ErrorQueue` yet.
 - Fractional channel offsets through `hwlab invoke`/MCP: the shared argument
   validation treats `offset` as an address and rejects `0.2`.
 

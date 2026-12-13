@@ -147,6 +147,26 @@ func TestQueryCommandSafety(t *testing.T) {
 	}
 }
 
+func TestCommandCheckError(t *testing.T) {
+	for _, prof := range []string{"rigol", "tektronix"} {
+		t.Run(prof, func(t *testing.T) {
+			p, _, id := fakePlugin(t, prof)
+			r, err := invoke(t, p, id, pluginv1.CapSCPI, "command", map[string]any{"command": ":BOGUS 1", "check_error": true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			eq, ok := r["error_queue"].(map[string]any)
+			want := float64(-113)
+			if prof == "tektronix" {
+				want = 113
+			}
+			if !ok || eq["code"] != want {
+				t.Fatalf("error_queue = %v (result %v)", r["error_queue"], r)
+			}
+		})
+	}
+}
+
 func TestWaveformIsSummarised(t *testing.T) {
 	for _, prof := range []string{"rigol", "siglent", "tektronix"} {
 		p, _, id := fakePlugin(t, prof)

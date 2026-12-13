@@ -39,7 +39,17 @@ type Profile struct {
 	// WaveformBits selects an instrument-specific waveform transfer width. Zero
 	// means the profile default (8 for Tektronix). Only profiles that decode the
 	// width themselves use it.
-	WaveformBits                                int
+	WaveformBits int
+	// ErrorQuery is the error or event queue query; empty means
+	// :SYSTem:ERRor?.
+	ErrorQuery string
+	// ErrorPre is an optional query run before ErrorQuery to release pending
+	// events into the queue; Tektronix needs *ESR? here.
+	ErrorPre string
+	// ErrorOK reports whether a queue entry means "nothing to report"; nil
+	// means code == 0. Tektronix's :ALLEv? uses event codes 0 and 1 for an
+	// empty queue; its errors are positive event codes (100 and up).
+	ErrorOK                                     func(code int, msg string) bool
 	TimebaseScale, TimebaseOffset               string
 	TrigSource, TrigSlope, TrigLevel, TrigSweep string
 	Slopes, Sweeps                              map[string]string
@@ -305,6 +315,12 @@ func Tektronix() *Profile {
 
 		ChanScale: ":SCAle", ChanOffset: ":OFFSet", ChanCoupling: ":COUPling", ChanProbe: ":PRObe:GAIN",
 		ProbeGain: true,
+		// This scope does not answer :SYSTem:ERRor?. Pending events are only
+		// released by reading *ESR?; :ALLEv? then returns code,"message" pairs
+		// with event code 0 or 1 for an empty queue and positive error codes.
+		ErrorPre:   "*ESR?",
+		ErrorQuery: ":ALLEv?",
+		ErrorOK:    func(code int, _ string) bool { return code <= 1 },
 		EnableCmd: func(ch int, on bool) string {
 			v := "OFF"
 			if on {

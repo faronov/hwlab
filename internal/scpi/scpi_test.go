@@ -209,11 +209,70 @@ func TestQueryRawIdle(t *testing.T) {
 	}
 }
 
+func TestErrorQueueProfiles(t *testing.T) {
+	for _, p := range []*Profile{Rigol(), Siglent(), Tektronix()} {
+		t.Run(p.ID, func(t *testing.T) {
+			s, _ := fakeScope(t, p)
+			if code, msg, err := s.ErrorQueue(); err != nil || code != 0 {
+				t.Fatalf("empty queue: %d %q %v", code, msg, err)
+			}
+			if err := s.I.Command(":BOGUS 1"); err != nil {
+				t.Fatal(err)
+			}
+			want := -113
+			if p.ID == "tektronix" {
+				want = 113 // Tek reports event codes without a minus sign
+			}
+			code, msg, err := s.ErrorQueue()
+			if err != nil || code != want || !strings.Contains(msg, "Undefined header") {
+				t.Fatalf("queued error: %d %q %v", code, msg, err)
+			}
+			if code, msg, err := s.ErrorQueue(); err != nil || code != 0 {
+				t.Fatalf("drained queue: %d %q %v", code, msg, err)
+			}
+		})
+	}
+}
+
 func TestErrorQueueParse(t *testing.T) {
 	i, _ := inst("-113,\"Undefined header\"\n")
 	c, m, err := i.ErrorQueue()
 	if err != nil || c != -113 || m != "Undefined header" {
 		t.Fatalf("%d %q %v", c, m, err)
+	}
+
+	// Tektronix :ALLEv? marks an empty queue with event code 0 or 1.
+	tekOK := func(code int, _ string) bool { return code <= 1 }
+	i = NewInstrument(&scripted{chunks: [][]byte{[]byte("1,\"No events to report - new events pending *ESR?\"\n")}})
+	if c, _, err := i.ErrorQueueOf("", ":ALLEv?", tekOK); err != nil || c != 0 {
+		t.Fatalf("empty :ALLEv?: %d %v", c, err)
+	}
+
+	// Several pairs, comma- or newline-separated: the first real error wins.
+	// Tek reports positive event codes, so 222 is an error there.
+	i = NewInstrument(&scripted{chunks: [][]byte{[]byte("1,\"No events to report\",222,\"Data out of range\"\n141,\"Invalid character data\"\n")}})
+	if c, m, err := i.ErrorQueueOf("", ":ALLEv?", tekOK); err != nil || c != 222 || m != "Data out of range" {
+		t.Fatalf("multi-event :ALLEv?: %d %q %v", c, m, err)
+	}
+
+	// The pre-query (Tektronix *ESR?) is sent before the queue query.
+	rec := &scripted{chunks: [][]byte{[]byte("180\n"), []byte("0,\"No events to report - queue empty\"\n")}}
+	i = NewInstrument(rec)
+	if c, _, err := i.ErrorQueueOf("*ESR?", ":ALLEv?", tekOK); err != nil || c != 0 {
+		t.Fatalf("pre-query: %d %v", c, err)
+	}
+	var sent []string
+	for _, w := range rec.wrote {
+		sent = append(sent, strings.TrimSpace(w))
+	}
+	if len(sent) != 2 || sent[0] != "*ESR?" || sent[1] != ":ALLEv?" {
+		t.Fatalf("pre-query order: %q", sent)
+	}
+
+	// A reply with no code,"message" pair is an error, not an empty queue.
+	i = NewInstrument(&scripted{chunks: [][]byte{[]byte("nonsense\n")}})
+	if _, _, err := i.ErrorQueue(); err == nil {
+		t.Fatal("unparseable reply accepted")
 	}
 }
 

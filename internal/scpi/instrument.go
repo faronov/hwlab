@@ -392,14 +392,95 @@ func (i *Instrument) Identify() (IDN, error) {
 
 // ErrorQueue reads one entry of the standard error queue (code 0 = empty).
 func (i *Instrument) ErrorQueue() (code int, msg string, err error) {
-	s, err := i.Query(":SYSTem:ERRor?")
+	return i.ErrorQueueOf("", "", nil)
+}
+
+// ErrorQueueOf reads the error or event queue at query (empty means
+// :SYSTem:ERRor?) and returns the first entry that ok does not accept as
+// "nothing to report" (nil ok means code 0). pre, when set, is queried first
+// to release pending events. Replies may hold several code,"message" pairs,
+// comma- or newline-separated.
+func (i *Instrument) ErrorQueueOf(pre, query string, ok func(code int, msg string) bool) (code int, msg string, err error) {
+	if pre != "" {
+		if _, err := i.Query(pre); err != nil {
+			return 0, "", err
+		}
+	}
+	if query == "" {
+		query = ":SYSTem:ERRor?"
+	}
+	reply, err := i.Query(query)
 	if err != nil {
 		return 0, "", err
 	}
-	c, m, _ := strings.Cut(s, ",")
-	code, perr := strconv.Atoi(strings.TrimSpace(c))
-	if perr != nil {
-		return 0, s, fmt.Errorf("unparseable error queue reply %q", s)
+	events, okParse := parseErrorEvents(reply)
+	if !okParse {
+		return 0, strings.TrimSpace(reply), fmt.Errorf("unparseable error queue reply %q", reply)
 	}
-	return code, strings.Trim(strings.TrimSpace(m), `"`), nil
+	if ok == nil {
+		ok = func(code int, _ string) bool { return code == 0 }
+	}
+	for _, e := range events {
+		if !ok(e.code, e.msg) {
+			return e.code, e.msg, nil
+		}
+	}
+	return 0, events[0].msg, nil
+}
+
+type errorEvent struct {
+	code int
+	msg  string
+}
+
+// parseErrorEvents reads the code,"message" pairs of an error or event queue
+// reply. It returns false when the reply holds no pair at all.
+func parseErrorEvents(s string) ([]errorEvent, bool) {
+	var out []errorEvent
+	for {
+		s = strings.TrimLeft(s, " \t\r\n,")
+		if s == "" {
+			return out, len(out) > 0
+		}
+		start := 0
+		if s[0] == '-' || s[0] == '+' {
+			start = 1
+		}
+		n := start
+		for n < len(s) && s[n] >= '0' && s[n] <= '9' {
+			n++
+		}
+		if n == start {
+			return nil, false
+		}
+		code, err := strconv.Atoi(s[:n])
+		if err != nil {
+			return nil, false
+		}
+		s = strings.TrimLeft(s[n:], " \t")
+		if s == "" || s[0] != ',' {
+			return nil, false
+		}
+		s = strings.TrimLeft(s[1:], " \t")
+		if s == "" || s[0] != '"' {
+			// Some instruments quote the message, others do not.
+			end := strings.IndexAny(s, ",\n")
+			if end < 0 {
+				end = len(s)
+			}
+			if end == 0 {
+				return nil, false
+			}
+			out = append(out, errorEvent{code, strings.TrimSpace(s[:end])})
+			s = s[end:]
+			continue
+		}
+		s = s[1:]
+		end := strings.IndexByte(s, '"')
+		if end < 0 {
+			return nil, false
+		}
+		out = append(out, errorEvent{code, s[:end]})
+		s = s[end+1:]
+	}
 }

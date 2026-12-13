@@ -167,9 +167,10 @@ func Registry() []Entry {
 					"phase 6 on one DPO2024B v1.56: single- and multi-channel capture (CH1-CH3 at 1,250,000 points each, CH1-CH4 at 1,000,000 points each), trigger none and single, separate analog-chN streams, CSV, plot, PNG screenshot and immediate measurements",
 					"16-bit sample-mode capture path (waveform_bits=16; low byte is zero, so no extra resolution)",
 					"configure_channel writes on the DPO2024B: scale, offset, probe and coupling read back, enable/disable toggles enabled; the probe is sent before the scale so the instrument's probe-gain rescaling cannot change the requested scale",
+					"SCPI.command check_error through the profile error queue: *ESR? then :ALLEv? reported event 141 for a bad coupling value and code 0 when clean; :SYSTem:ERRor? is not answered by this scope",
 					"screen comparison: 1.04124 kHz, 50 % duty, 4.88 V amplitude; CSV base levels 5.00/0.12 V, 1.04153 kHz, 50.0 % duty; no instrument events",
 				},
-				Unverified: []string{"other DPO2000B models and options", "CH1-CH4 at 1.25 Mpoints (coerced to 1,000,000 with four channels; the earlier accepted full-record attempt stored only CH1)", "deep memory beyond 1.25 Mpoints", "16-bit averaging and meaningful 16-bit resolution", "SCPI.command check_error, because the DPO2024B does not answer :SYSTem:ERRor? and the query can wedge USBTMC", "fractional channel offsets through hwlab invoke/MCP (offset is treated as an address by the argument validator)"},
+				Unverified: []string{"other DPO2000B models and options", "CH1-CH4 at 1.25 Mpoints (coerced to 1,000,000 with four channels; the earlier accepted full-record attempt stored only CH1)", "deep memory beyond 1.25 Mpoints", "16-bit averaging and meaningful 16-bit resolution", "fractional channel offsets through hwlab invoke/MCP (offset is treated as an address by the argument validator)"},
 			},
 		}},
 		{Plugin: "cmsisdap", Title: "CMSIS-DAP v2 (bulk) / v1 (HID) probe: native SWD + generic Cortex-M; real probes BL702-DAPLink (no target) and the LP-XDS110ET HID interface (CC2340 target)", Backends: []Backend{{
