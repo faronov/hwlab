@@ -318,6 +318,29 @@ still swallowed by the plugin SDK (`pkg/pluginsdk/serve.go` only returns
 failed screenshot transfer would leave the session `complete` without the
 image. That path has not been changed here.
 
+The hardcopy reply ends with a newline after IEND. Stopping the read at IEND
+left that byte unread and the scope raised event 410, "Query INTERRUPTED",
+after every screenshot; the reader now consumes the terminator, and the queue
+is empty after a capture.
+
+### Screenshot formats
+
+`SAVe:IMAGe:FILEFormat` accepts PNG, BMP and TIFf. The profile always
+transfers PNG and restores the previous setting:
+
+```text
+format set to BMP:
+  capture -> screenshot.png (480x234), format restored to BMP
+  raw HARDCopy STARt -> 224,694 bytes, "BM", 480x234, 24-bit,
+                        declared size 224,694
+format set to TIF:
+  capture -> screenshot.png (480x234), format restored to TIF
+  raw HARDCopy STARt -> 0 bytes, EOF; USBTMC then wedged until a reset
+```
+
+So BMP works over the interface, while a TIFF hardcopy produced no data on
+this unit and is not used; the profile stays PNG-only.
+
 ### Waveform method
 
 `Oscilloscope.waveform`, the invoke method that returns statistics and a
@@ -644,6 +667,7 @@ waveform data.
 - Deep memory beyond 1.25 Mpoints.
 - Trigger types other than edge through the plugin: the instrument accepts `PULSe`, `LOGic` and `VIDeo`, but the profile exposes edge only and `Oscilloscope.trigger` does not report the active type.
 - Peak-detect envelope decoding: `COMPOSITE_ENV` is available in sample mode as min/max pairs, but the profile does not decode it.
+- TIFF hardcopy transfer: `SAVe:IMAGe:FILEFormat TIFf` is accepted and restored, but `HARDCopy STARt` returned no data and wedged USBTMC.
 - Absolute accuracy against a calibrated source (the screen comparison above
   is consistency evidence, not calibration).
 

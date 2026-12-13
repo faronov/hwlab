@@ -674,14 +674,23 @@ var pngSignature = []byte("\x89PNG\r\n\x1a\n")
 
 // pngAnywhereEnd returns the length through IEND of the first PNG in b, or -1
 // while incomplete. It tolerates an IEEE 488.2 block header before the
-// signature, which some instruments put in front of a transferred image.
+// signature and consumes the newline the scope appends after the image; that
+// terminator must be read or the instrument reports a Query INTERRUPTED event.
 func pngAnywhereEnd(b []byte) int {
 	i := bytes.Index(b, pngSignature)
 	if i < 0 {
 		return -1
 	}
-	if n := pngEnd(b[i:]); n >= 0 {
-		return i + n
+	n := pngEnd(b[i:])
+	if n < 0 {
+		return -1
+	}
+	end := i + n
+	if len(b) > end {
+		if b[end] == '\n' {
+			return end + 1
+		}
+		return end
 	}
 	return -1
 }
@@ -729,6 +738,9 @@ func dpoScreenshot(i *Instrument) ([]byte, string, error) {
 	}
 	if k := bytes.Index(b, pngSignature); k > 0 {
 		b = b[k:]
+	}
+	if n := pngEnd(b); n > 0 {
+		b = b[:n]
 	}
 	return b, sniffImage(b), nil
 }

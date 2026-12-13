@@ -662,6 +662,21 @@ func TestPNGEnd(t *testing.T) {
 	if n := pngEnd([]byte("not a png")); n != -1 {
 		t.Fatalf("non-PNG end = %d", n)
 	}
+	// The scope appends a newline after the image; the reader must consume it.
+	if n := pngAnywhereEnd(withTail); n != len(withTail) {
+		t.Fatalf("PNG plus newline end = %d, want %d", n, len(withTail))
+	}
+	withHeader := append(append([]byte("#9ABCDEFGH"), png...), '\n')
+	if n := pngAnywhereEnd(withHeader); n != len(withHeader) {
+		t.Fatalf("header plus PNG end = %d, want %d", n, len(withHeader))
+	}
+	// A bare PNG is not complete until the terminating byte arrives.
+	if n := pngAnywhereEnd(png); n != -1 {
+		t.Fatalf("unterminated PNG end = %d, want -1", n)
+	}
+	if n := pngAnywhereEnd(png[:len(png)-1]); n != -1 {
+		t.Fatalf("truncated pngAnywhereEnd = %d", n)
+	}
 }
 
 func TestQueryRawUntil(t *testing.T) {
