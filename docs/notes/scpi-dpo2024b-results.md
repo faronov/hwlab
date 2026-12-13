@@ -194,6 +194,21 @@ normal, and `check_error` reported code 0.
 `slope=either` is refused (`want one of falling, rising`) and leaves the
 trigger unchanged; this profile implements rising and falling only.
 
+### Acquire actions
+
+`Oscilloscope.acquire` had only been exercised with `single`. The other
+actions were checked on hardware:
+
+```text
+run   -> :ACQuire:STOPAfter RUNSTop;:ACQuire:STATE RUN  -> :ACQuire:STATE? 1, TRIG
+stop  -> :ACQuire:STATE STOP                           -> :ACQuire:STATE? 0
+force -> :TRIGger FORCe                                -> briefly SAV, then 1 and TRIG
+```
+
+`trigger_status` still reports `TRIG` after `stop` (the scope keeps the last
+trigger state), so the acquire state is better confirmed with
+`:ACQuire:STATE?`. `:ALLEv?` stayed clean and the scope was left running.
+
 ### Error queue and check_error
 
 Tektronix does not implement the Keysight-style `:SYSTem:ERRor?`. Pending
