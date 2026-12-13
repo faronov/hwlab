@@ -169,6 +169,7 @@ func Registry() []Entry {
 					"configure_channel writes on the DPO2024B: scale, offset, probe and coupling read back, enable/disable toggles enabled; the probe is sent before the scale so the instrument's probe-gain rescaling cannot change the requested scale",
 					"SCPI.command check_error through the profile error queue: *ESR? then :ALLEv? reported event 141 for a bad coupling value and code 0 when clean; :SYSTem:ERRor? is not answered by this scope",
 					"fractional channel and timebase offsets through hwlab invoke: configure_channel offset=0.2 and set_timebase offset=0.0002 sent and read back after schema-aware argument validation",
+					"timebase writes: set_timebase scale=0.001 sent :HORizontal:SCAle 0.001 and read back 0.001 without changing the offset, then restored",
 					"screen comparison: 1.04124 kHz, 50 % duty, 4.88 V amplitude; CSV base levels 5.00/0.12 V, 1.04153 kHz, 50.0 % duty; no instrument events",
 				},
 				Unverified: []string{"other DPO2000B models and options", "CH1-CH4 at 1.25 Mpoints (coerced to 1,000,000 with four channels; the earlier accepted full-record attempt stored only CH1)", "deep memory beyond 1.25 Mpoints", "16-bit averaging and meaningful 16-bit resolution"},

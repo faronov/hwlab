@@ -169,6 +169,11 @@ set_timebase offset=0.0002             -> sent :HORizontal:DELay:TIMe 0.0002,
 Both were restored afterwards (channel offset 0, timebase offset -0.000136),
 and `:ALLEv?` reported an empty queue.
 
+The timebase scale write was checked separately: `set_timebase scale=0.001`
+sent `:HORizontal:SCAle 0.001` and read back `0.001`, leaving the offset at
+`-0.000136`; `scale=0.0002` restored it. `SCPI.command check_error` then
+reported code 0.
+
 ### Error queue and check_error
 
 Tektronix does not implement the Keysight-style `:SYSTem:ERRor?`. Pending
