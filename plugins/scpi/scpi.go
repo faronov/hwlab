@@ -28,8 +28,8 @@ const (
 	// HostsEnv lists instruments as comma-separated name=address pairs, e.g.
 	// "scope=tcp://192.168.1.50,psu=serial:/dev/ttyUSB1@9600".
 	HostsEnv = "HWLAB_SCPI_HOSTS"
-	// FakeEnv ("rigol" or "siglent") offers an in-process SYNTHETIC oscilloscope
-	// for demos and fixtures.
+	// FakeEnv ("rigol", "siglent" or "tektronix") offers an in-process SYNTHETIC
+	// oscilloscope for demos and fixtures.
 	FakeEnv = "HWLAB_SCPI_FAKE"
 )
 

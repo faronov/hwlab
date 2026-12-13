@@ -145,7 +145,7 @@ func Registry() []Entry {
 				Name: "generic SCPI over TCP/serial", Implementation: ImplComplete, Validation: ValSynthetic, Fixture: FixtureSynthetic,
 				Dependency: DepNative, Cgo: "no (TCP never needed cgo; serial is pure Go since the uart split)",
 				Verified:   []string{"IEEE 488.2 framing against an in-process simulated instrument"},
-				Unverified: []string{"any real instrument", "USBTMC transport (not written)"},
+				Unverified: []string{"any real instrument", "USBTMC transport (implemented; the plugin path was not run against an instrument)"},
 			},
 			{
 				Name: "Rigol profile", Implementation: ImplPartial, Validation: ValSynthetic, Fixture: FixtureSynthetic,
@@ -158,6 +158,12 @@ func Registry() []Entry {
 				Dependency: DepNative, Cgo: "no",
 				Verified:   []string{"command set against the simulator"},
 				Unverified: []string{"every model", "waveform transfer on real firmware"},
+			},
+			{
+				Name: "Tektronix DPO2000B profile (DPO2024B)", Implementation: ImplPartial, Validation: ValSynthetic, Fixture: FixtureSynthetic,
+				Dependency: DepNative, Cgo: "no",
+				Verified:   []string{"command set against the simulator", "phase 0 commands and the waveform path checked manually on a real DPO2024B v1.56 (docs/notes/scpi-tektronix-dso20xx.md)"},
+				Unverified: []string{"the profile end to end on hardware", "waveform transfer through the plugin", "screenshot through QueryRaw", "deep memory beyond 1.25 Mpoints and 16-bit transfer"},
 			},
 		}},
 		{Plugin: "cmsisdap", Title: "CMSIS-DAP v2 (bulk) / v1 (HID) probe: native SWD + generic Cortex-M; real probes BL702-DAPLink (no target) and the LP-XDS110ET HID interface (CC2340 target)", Backends: []Backend{{

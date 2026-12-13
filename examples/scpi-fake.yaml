@@ -3,7 +3,7 @@
 # The default run uses the plugin's in-process SYNTHETIC oscilloscope, so it
 # needs no instrument. Its 1 kHz sine is generated, not measured:
 #
-#   HWLAB_SCPI_FAKE=rigol hwlab run --yes examples/scpi-fake.yaml     # or siglent
+#   HWLAB_SCPI_FAKE=rigol hwlab run --yes examples/scpi-fake.yaml     # or siglent, tektronix
 #
 # For a real instrument (UNVALIDATED: the Rigol and Siglent command sets were
 # written from public documentation and never run against hardware):
