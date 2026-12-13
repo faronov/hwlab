@@ -73,7 +73,7 @@ func TestListDevices(t *testing.T) {
 }
 
 func TestIdentifyAndProfiles(t *testing.T) {
-	for _, prof := range []string{"rigol", "siglent"} {
+	for _, prof := range []string{"rigol", "siglent", "tektronix"} {
 		p, _, id := fakePlugin(t, prof)
 		if err := p.OpenDevice(context.Background(), id, nil); err != nil {
 			t.Fatal(err)
@@ -148,7 +148,7 @@ func TestQueryCommandSafety(t *testing.T) {
 }
 
 func TestWaveformIsSummarised(t *testing.T) {
-	for _, prof := range []string{"rigol", "siglent"} {
+	for _, prof := range []string{"rigol", "siglent", "tektronix"} {
 		p, _, id := fakePlugin(t, prof)
 		r, err := invoke(t, p, id, pluginv1.CapOscilloscope, "waveform", map[string]any{"channel": 2, "points": 100})
 		if err != nil {
@@ -183,7 +183,7 @@ func startCap(t *testing.T, p *Plugin, id string, cfg map[string]any, dir string
 }
 
 func TestCaptureSingleTrigger(t *testing.T) {
-	for _, prof := range []string{"rigol", "siglent"} {
+	for _, prof := range []string{"rigol", "siglent", "tektronix"} {
 		p, _, id := fakePlugin(t, prof)
 		dir := t.TempDir()
 		c, sink, err := startCap(t, p, id, map[string]any{"channels": []any{1.0, 2.0}, "trigger": "single", "screenshot": true}, dir)

@@ -250,7 +250,7 @@ func fakeScope(t *testing.T, p *Profile) (*Scope, *Fake) {
 }
 
 func TestScopeAgainstFake(t *testing.T) {
-	for _, p := range []*Profile{Rigol(), Siglent()} {
+	for _, p := range []*Profile{Rigol(), Siglent(), Tektronix()} {
 		t.Run(p.ID, func(t *testing.T) {
 			s, f := fakeScope(t, p)
 			idn, err := s.I.Identify()
@@ -270,6 +270,17 @@ func TestScopeAgainstFake(t *testing.T) {
 			st, _ = s.ChannelState(2)
 			if st["scale_v_per_div"] != 0.5 || st["offset_v"] != 0.1 || st["probe_ratio"] != 10.0 || st["coupling"] != "AC" {
 				t.Fatalf("settings did not stick: %v", st)
+			}
+			if p.ID == "tektronix" {
+				if _, err := s.Waveform(2); err == nil || !strings.Contains(err.Error(), "is off") {
+					t.Fatalf("disabled channel waveform: %v", err)
+				}
+			}
+			// The waveform transfer needs the channel enabled; the test above
+			// turned it off to exercise configure_channel.
+			on := true
+			if _, err := s.ConfigureChannel(2, ChannelSettings{Enabled: &on}); err != nil {
+				t.Fatalf("re-enable CH2: %v", err)
 			}
 			if _, err := s.I.Query(":SYSTem:ERRor?"); err != nil {
 				t.Fatal(err)
@@ -321,7 +332,11 @@ func TestScopeAgainstFake(t *testing.T) {
 			if err != nil || m["valid"] != true || math.Abs(m["value"].(float64)-3.0) > 1e-6 {
 				t.Fatalf("%v %v", m, err)
 			}
-			if m, _ := s.Measure("duty", 1); m["valid"] != false {
+			if p.ID == "tektronix" {
+				if m, err := s.Measure("duty", 1); err != nil || m["valid"] != true || m["value"] != 50.0 {
+					t.Fatalf("DPO duty: %v %v", m, err)
+				}
+			} else if m, _ := s.Measure("duty", 1); m["valid"] != false {
 				t.Fatalf("9.9E37 must be invalid: %v", m)
 			}
 			img, mime, err := s.Screenshot()
