@@ -649,10 +649,23 @@ func TestQueryRawUntil(t *testing.T) {
 	}
 }
 
-func TestDPOScreenshotNeedsAUSBDrive(t *testing.T) {
-	i := NewInstrument(&seqTransport{replies: []string{"0.0E+0\n"}})
-	if _, _, err := dpoScreenshot(i); err == nil || !strings.Contains(err.Error(), "no writable USB drive") {
-		t.Fatalf("missing drive accepted: %v", err)
+func TestDPOScreenshotHardcopy(t *testing.T) {
+	p := Tektronix()
+	s, _ := fakeScope(t, p)
+	img, mime, err := s.Screenshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mime != "image/png" || len(img) < 8 || string(img[:8]) != string(pngSignature) {
+		t.Fatalf("screenshot: %d bytes, %q", len(img), mime)
+	}
+	// The image is transferred as a HARDCopy block and the ink saver is put
+	// back afterwards.
+	if v, err := s.I.Query(":HARDCopy:INKSaver?"); err != nil || !strings.EqualFold(lastValue(v), "ON") {
+		t.Fatalf("ink saver not restored: %q %v", v, err)
+	}
+	if v, err := s.I.Query(":SAVe:IMAGe:FILEFormat?"); err != nil || lastValue(v) != "PNG" {
+		t.Fatalf("format not PNG: %q %v", v, err)
 	}
 }
 

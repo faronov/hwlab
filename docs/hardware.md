@@ -438,8 +438,8 @@ transmission parameters. Rigol and Siglent remain unvalidated end to end.
   `generic`; default detected from `*IDN?`), `channel_count`, `waveform_bits`
   (`8` or `16`). Capture config: `channels`, `trigger` (`none` reads the
   instrument's current memory, `single` arms and waits), `trigger_timeout_s`,
-  `waveform`, `screenshot`. Tektronix screenshots need a writable USB drive on
-  `E:`.
+  `waveform`, `screenshot`. Tektronix screenshots use `HARDCopy STARt` and need
+  no USB drive.
 - `query`, `query_binary` and all reads are safe and refuse anything that is not
   a query. `command`, `configure_channel`, `set_timebase`, `set_trigger` and
   `acquire` change the instrument and need `--yes`.

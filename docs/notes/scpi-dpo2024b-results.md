@@ -234,6 +234,42 @@ All returned valid values and agree with each other (Vpp 5.16 V, period about
 - the scope queued event 543, "Measurement warning, Low resolution", which
   `check_error` reported afterwards. It is a warning, not a transfer error.
 
+### Screenshot over HARDCopy
+
+The screenshot no longer writes a file to a USB drive. It sets the image
+format, turns off the white-background ink-saver palette, and asks the scope to
+send the image over the current interface:
+
+```text
+:SAVe:IMAGe:FILEFormat PNG
+:HARDCopy:INKSaver OFF
+:HARDCopy STARt
+```
+
+The reply is read until IEND; a leading IEEE 488.2 block header is skipped when
+present. With no USB drive attached (`FILESystem:FREESpace?` = 0), a capture
+with `screenshot: true` produced `artifacts/scope/screenshot.png`:
+
+```text
+bytes:      10,573
+dimensions: 480 x 234
+background: black (86,091 of 112,320 pixels), so the ink saver was off
+afterwards: :HARDCopy:INKSaver? -> 1, :SAVe:IMAGe:FILEFormat? -> PNG
+:HARDCopy? -> 1;LAN;0
+```
+
+`HARDCopy:INKSaver OFF` was verified by reading it back before the transfer
+(the profile refuses to return a silently inverted image). The old
+`SAVe:IMAGe` + `FILESystem:READFile` path and its "no writable USB drive on E:"
+error are gone; the rear USB port must stay in `USBTMC` mode
+(`USBDevice:CONFigure`), which it is while the host talks to the scope.
+
+Known issue, unrelated to the transfer itself: a capture error after startup is
+still swallowed by the plugin SDK (`pkg/pluginsdk/serve.go` only returns
+`st.err` when `st.result` is nil, and every plugin returns a result), so a
+failed screenshot transfer would leave the session `complete` without the
+image. That path has not been changed here.
+
 ### Error queue and check_error
 
 Tektronix does not implement the Keysight-style `:SYSTem:ERRor?`. Pending
@@ -437,9 +473,10 @@ attempt was accepted but stored only CH1 before wedging. Use CH1-CH4 at
 3. **Screenshot idle read (fixed).** The old screenshot path used `QueryRaw`,
    which performs an extra idle read after the image bytes. The usbtmc driver
    ignored the short deadline and blocked for its own timeout, wedging the
-   endpoint after the capture. `dpoScreenshot` now uses `QueryRawUntil` with a
-   PNG chunk-end predicate, so it stops at IEND without an extra read. The
-   final capture above confirms the fix.
+   endpoint after the capture. `dpoScreenshot` now reads with `QueryRawUntil`
+   and a PNG chunk-end predicate (and uses `HARDCopy STARt`, not a file on a
+   USB drive), so it stops at IEND without an extra read. The final capture
+   above confirms the fix.
 
 Run one invocation at a time and give acquire-and-export captures enough
 duration.

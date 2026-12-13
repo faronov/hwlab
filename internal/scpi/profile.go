@@ -1,6 +1,7 @@
 package scpi
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"math"
@@ -302,7 +303,7 @@ func Tektronix() *Profile {
 			"waveform transfer sets DATa:RESOlution FULL and reads the 100k/1M/1.25M point record",
 			"the probe setting is CH<x>:PRObe:GAIN (gain, 0.1 for a 10x probe); the scope layer reports and accepts the ratio",
 			"the timebase offset is HORizontal:DELay:TIMe (seconds); delay mode must be on for it to affect the display",
-			"screenshots use SAVe:IMAGe plus FILESystem:READFile and need a writable USB drive on E:",
+			"screenshots use HARDCopy STARt (SAVe:IMAGe:FILEFormat PNG, HARDCopy:INKSaver OFF) and need no USB drive",
 		},
 		Match: func(i IDN) bool {
 			// "DPO 2024B" and "DPO2024B" both occur in *IDN? replies.
@@ -446,8 +447,6 @@ func dpoNumber(f map[string]string, key string) (float64, error) {
 	}
 	return n, nil
 }
-
-const dpoScreenshotFile = "E:/HWLABSC.PNG"
 
 func dpoWaveform(i *Instrument, p *Profile, ch int) (*Waveform, error) {
 	src := p.Source(ch)
@@ -597,18 +596,28 @@ func pngEnd(b []byte) int {
 	return -1
 }
 
+// pngSignature starts every PNG file.
+var pngSignature = []byte("\x89PNG\r\n\x1a\n")
+
+// pngAnywhereEnd returns the length through IEND of the first PNG in b, or -1
+// while incomplete. It tolerates an IEEE 488.2 block header before the
+// signature, which some instruments put in front of a transferred image.
+func pngAnywhereEnd(b []byte) int {
+	i := bytes.Index(b, pngSignature)
+	if i < 0 {
+		return -1
+	}
+	if n := pngEnd(b[i:]); n >= 0 {
+		return i + n
+	}
+	return -1
+}
+
+// dpoScreenshot asks the scope to transfer the screen image over the current
+// interface with HARDCopy STARt. The image format follows
+// SAVe:IMAGe:FILEFormat and HARDCopy:INKSaver controls the white-background
+// (inverted) palette; both are restored afterwards. No USB drive is needed.
 func dpoScreenshot(i *Instrument) ([]byte, string, error) {
-	raw, err := i.Query(":FILESystem:FREESpace?")
-	if err != nil {
-		return nil, "", err
-	}
-	free, err := parseFloat(raw)
-	if err != nil {
-		return nil, "", fmt.Errorf("FILESystem:FREESpace?: %w", err)
-	}
-	if free <= 0 {
-		return nil, "", fmt.Errorf("no writable USB drive on E: (FILESystem:FREESpace? = %s)", strings.TrimSpace(raw))
-	}
 	orig, err := i.Query(":SAVe:IMAGe:FILEFormat?")
 	if err != nil {
 		return nil, "", err
@@ -617,21 +626,36 @@ func dpoScreenshot(i *Instrument) ([]byte, string, error) {
 	if err := i.Command(":SAVe:IMAGe:FILEFormat PNG"); err != nil {
 		return nil, "", err
 	}
-	defer func() {
-		if orig != "" {
-			_ = i.Command(":SAVe:IMAGe:FILEFormat " + orig)
-		}
-	}()
-	if err := i.Command(`:SAVe:IMAGe "` + dpoScreenshotFile + `"`); err != nil {
-		return nil, "", err
+	if !strings.EqualFold(orig, "PNG") && orig != "" {
+		defer func() { _ = i.Command(":SAVe:IMAGe:FILEFormat " + orig) }()
 	}
-	defer func() { _ = i.Command(`:FILESystem:DELEte "` + dpoScreenshotFile + `"`) }()
-	if _, err := i.Query("*OPC?"); err != nil {
-		return nil, "", err
-	}
-	b, err := i.QueryRawUntil(`:FILESystem:READFile "`+dpoScreenshotFile+`"`, pngEnd, 16<<20)
+
+	inkRaw, err := i.Query(":HARDCopy:INKSaver?")
 	if err != nil {
 		return nil, "", err
+	}
+	ink := strings.ToUpper(lastValue(inkRaw))
+	if ink == "1" || ink == "ON" {
+		if err := i.Command(":HARDCopy:INKSaver OFF"); err != nil {
+			return nil, "", err
+		}
+		defer func() { _ = i.Command(":HARDCopy:INKSaver ON") }()
+		back, err := i.Query(":HARDCopy:INKSaver?")
+		if err != nil {
+			return nil, "", err
+		}
+		back = strings.ToUpper(lastValue(back))
+		if back == "1" || back == "ON" {
+			return nil, "", fmt.Errorf("cannot turn off HARDCopy:INKSaver (still %s): the image would be inverted", strings.TrimSpace(back))
+		}
+	}
+
+	b, err := i.QueryRawUntil(":HARDCopy STARt", pngAnywhereEnd, 16<<20)
+	if err != nil {
+		return nil, "", err
+	}
+	if k := bytes.Index(b, pngSignature); k > 0 {
+		b = b[k:]
 	}
 	return b, sniffImage(b), nil
 }

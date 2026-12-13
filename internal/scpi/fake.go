@@ -83,6 +83,7 @@ func NewFake(p *Profile) *Fake {
 		f.set(":MEASUREMENT:IMMED:SOURCE1", p.Source(1))
 		f.set(":HORIZONTAL:DELAY:TIME", "0")
 		f.set(":SAVE:IMAGE:FILEFORMAT", "PNG")
+		f.set(":HARDCOPY:INKSAVER", "1")
 		f.set(":FILESYSTEM:CWD", `"E:/"`)
 		f.set(":FILESYSTEM:FREESPACE", "128000000")
 		f.set(":FILESYSTEM:DIR", `"tek00000.png"`)
@@ -262,9 +263,13 @@ func (f *Fake) handle(msg string) []byte {
 		return block(f.tekWaveform())
 	case "*OPC?":
 		return str("1")
-	case ":SAVE:IMAGE:FILEFORMAT", ":SAVE:IMAGE":
+	case ":SAVE:IMAGE:FILEFORMAT", ":SAVE:IMAGE", ":HARDCOPY:INKSAVER":
 		f.set(up, arg)
 		return nil
+	case ":HARDCOPY":
+		if strings.EqualFold(arg, "START") {
+			return block(fakePNG())
+		}
 	case ":FILESYSTEM:READFILE":
 		return fakePNG()
 	case ":FILESYSTEM:DELETE":
