@@ -98,6 +98,42 @@ After a reset, these ran sequentially (one `hwlab invoke` at a time):
 The identify, channel, timebase, trigger and measurement paths are therefore
 verified through the real plugin/profile.
 
+### Channel setting writes
+
+`Oscilloscope.configure_channel` had only been exercised with enable/disable.
+A direct check of the same `Scope.ConfigureChannel` path (the front end rejects
+a fractional `offset`, see below) first sent `:CH1:SCAle 0.5`,
+`:CH1:OFFSet 0.2`, `:CH1:PRObe:GAIN 1` and `:CH1:COUPling AC`. The readback
+was `scale=0.05 offset=0.2 coupling=AC probe=1x`, and CH4 `:SELect:CH4 OFF/ON`
+toggled `enabled`. Every write took effect, but the scale was off by the
+probe-gain ratio.
+
+The scale is a probe-tip quantity and the instrument keeps the input range
+when the probe gain changes, so applying the probe after the scale rescales
+it: `0.5 V/div` at 10x became `0.05 V/div` after switching to 1x, and restoring
+`1 V/div` at 1x became `10 V/div` after switching to 10x. `ConfigureChannel`
+now sends the probe before the scale and offset. Rechecked on hardware:
+
+```text
+sent:     :CH1:PRObe:GAIN 1  :CH1:SCAle 0.5  :CH1:OFFSet 0.2
+readback: scale=0.5  offset=0.2  coupling=DC  probe=1x  enabled
+restore:  :CH1:PRObe:GAIN 0.1  :CH1:SCAle 1  :CH1:OFFSet 0
+readback: scale=1  offset=0  coupling=DC  probe=10x  enabled
+```
+
+The final scale is now the requested one, and `:ALLEv?` reported no events.
+
+Two front-end limits surfaced in the same check:
+
+- `hwlab invoke ... configure_channel -a offset=0.2` is refused before the
+  plugin runs (`args.offset: 0.2 is not a non-negative integer`) because
+  `internal/app/args.go` treats `offset` as an address key. Fractional offsets
+  (also `set_timebase`) cannot be set through `invoke`/MCP.
+- `Instrument.ErrorQueue` sends `:SYSTem:ERRor?`, which this DPO2024B does not
+  answer; the query timed out and wedged USBTMC until a reset. Tektronix uses
+  `:ALLEv?` (which works), so the `SCPI.command` `check_error` path is unsafe
+  on this profile.
+
 ### Long waveform and capture
 
 `invoke` has no device-config argument, so it uses the default 5 s timeout. A
@@ -326,5 +362,10 @@ was restored to `SAMple` afterwards.
   out.
 - Absolute accuracy against a calibrated source (the screen comparison above
   is consistency evidence, not calibration).
+- `SCPI.command` `check_error` on Tektronix: the DPO2024B does not answer
+  `:SYSTem:ERRor?` (it times out and can wedge USBTMC); `:ALLEv?` is the
+  working equivalent and is not wired into `ErrorQueue` yet.
+- Fractional channel offsets through `hwlab invoke`/MCP: the shared argument
+  validation treats `offset` as an address and rejects `0.2`.
 
 

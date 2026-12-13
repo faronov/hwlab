@@ -503,6 +503,22 @@ func TestEnableHooksAndProbeGain(t *testing.T) {
 	}
 }
 
+func TestConfigureChannelProbeBeforeScale(t *testing.T) {
+	rec := &scripted{}
+	s := NewScope(NewInstrument(rec), Tektronix(), 4)
+	scale, probe, off := 0.5, 1.0, 0.2
+	cmds, err := s.ConfigureChannel(1, ChannelSettings{Scale: &scale, Offset: &off, Probe: &probe})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cmds) != 3 ||
+		!strings.HasPrefix(cmds[0], ":CH1:PRObe:GAIN") ||
+		!strings.HasPrefix(cmds[1], ":CH1:SCAle") ||
+		!strings.HasPrefix(cmds[2], ":CH1:OFFSet") {
+		t.Fatalf("probe must precede scale and offset: %q", cmds)
+	}
+}
+
 func TestParseFloatEchoedHeader(t *testing.T) {
 	for in, want := range map[string]float64{
 		"1.0E-3":                  1e-3,

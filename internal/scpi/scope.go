@@ -190,21 +190,9 @@ func (s *Scope) ConfigureChannel(ch int, cs ChannelSettings) ([]string, error) {
 	}
 	var cmds []string
 	base := s.P.Chan(ch)
-	if cs.Scale != nil {
-		if err := finite("scale", *cs.Scale); err != nil {
-			return nil, err
-		}
-		if *cs.Scale <= 0 {
-			return nil, errors.New("scale must be > 0 volts per division")
-		}
-		cmds = append(cmds, base+s.P.ChanScale+" "+num(*cs.Scale))
-	}
-	if cs.Offset != nil {
-		if err := finite("offset", *cs.Offset); err != nil {
-			return nil, err
-		}
-		cmds = append(cmds, base+s.P.ChanOffset+" "+num(*cs.Offset))
-	}
+	// Probe first: changing the probe gain rescales the channel's volts per
+	// division (the scale is a probe-tip quantity), so a scale sent before the
+	// probe would not be the final scale the caller asked for.
 	if cs.Probe != nil {
 		if err := finite("probe", *cs.Probe); err != nil {
 			return nil, err
@@ -220,6 +208,21 @@ func (s *Scope) ConfigureChannel(ch int, cs ChannelSettings) ([]string, error) {
 			v = 1 / v
 		}
 		cmds = append(cmds, base+s.P.ChanProbe+" "+num(v))
+	}
+	if cs.Scale != nil {
+		if err := finite("scale", *cs.Scale); err != nil {
+			return nil, err
+		}
+		if *cs.Scale <= 0 {
+			return nil, errors.New("scale must be > 0 volts per division")
+		}
+		cmds = append(cmds, base+s.P.ChanScale+" "+num(*cs.Scale))
+	}
+	if cs.Offset != nil {
+		if err := finite("offset", *cs.Offset); err != nil {
+			return nil, err
+		}
+		cmds = append(cmds, base+s.P.ChanOffset+" "+num(*cs.Offset))
 	}
 	if cs.Coupling != "" {
 		c := strings.ToUpper(cs.Coupling)
