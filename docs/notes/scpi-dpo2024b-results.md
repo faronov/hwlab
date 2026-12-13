@@ -589,6 +589,20 @@ to `1000000` (observed after a reset). An earlier 1.25 Mpoint four-channel
 attempt was accepted but stored only CH1 before wedging. Use CH1-CH4 at
 1,000,000 points, CH1-CH3 at 1,250,000 points, or CH1-CH4 at 125,000 points.
 
+### Long-transfer resilience
+
+Repeating a full-record transfer did not survive a second attempt:
+
+```text
+1st: set REC 1,000,000, single, waveform -> 1,000,000 points, 2 ns, OK
+2nd: set REC 1,000,000, single, waveform -> no reply; *IDN? timed out
+```
+
+A single 1 Mpoint transfer is reliable (2.54 s), but a second consecutive one
+wedged USBTMC; recovery again needed a physical reset. Record length and the
+session settings were restored to 125,000 points, 200 us/div, offset -136 us,
+CH1 rising 3 V normal.
+
 ### Earlier wedge causes
 
 1. **Parallel invocations.** Earlier, `channels` and `timebase`/`trigger` were
@@ -695,6 +709,7 @@ waveform data.
 - Trigger types other than edge through the plugin: the instrument accepts `PULSe`, `LOGic` and `VIDeo`, but the profile exposes edge only and `Oscilloscope.trigger` does not report the active type.
 - Peak-detect envelope decoding: `COMPOSITE_ENV` is available in sample mode as min/max pairs, but the profile does not decode it.
 - TIFF hardcopy transfer: `SAVe:IMAGe:FILEFormat TIFf` is accepted and restored, but `HARDCopy STARt` returned no data and wedged USBTMC.
+- Repeated full-record transfers: a second consecutive 1 Mpoint `Oscilloscope.waveform` wedged USBTMC and needed a physical reset.
 - Absolute accuracy against a calibrated source (the screen comparison above
   is consistency evidence, not calibration).
 
