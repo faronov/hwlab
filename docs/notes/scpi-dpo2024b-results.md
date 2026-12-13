@@ -174,6 +174,26 @@ sent `:HORizontal:SCAle 0.001` and read back `0.001`, leaving the offset at
 `-0.000136`; `scale=0.0002` restored it. `SCPI.command check_error` then
 reported code 0.
 
+### Trigger writes
+
+`Oscilloscope.set_trigger` had only been read. Setting all four values sent:
+
+```text
+:TRIGger:A:EDGE:SOUrce CH2
+:TRIGger:A:EDGE:SLOpe FALL
+:TRIGger:A:LEVel 0.5
+:TRIGger:A:MODe AUTO
+```
+
+and read back source CH2, `falling`, `auto`, level `0.52`. The trigger level is
+quantized to about `scale/25` (0.04 V at 1 V/div), with ties rounded up:
+0.5, 1.5 and 2.5 read back as 0.52, 1.52 and 2.52, 0.1 as 0.12, while 1.0, 3.0,
+0.52 and 1.48 stay exact. The values were restored to CH1, rising, 3 V,
+normal, and `check_error` reported code 0.
+
+`slope=either` is refused (`want one of falling, rising`) and leaves the
+trigger unchanged; this profile implements rising and falling only.
+
 ### Error queue and check_error
 
 Tektronix does not implement the Keysight-style `:SYSTem:ERRor?`. Pending
