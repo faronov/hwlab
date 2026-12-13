@@ -123,6 +123,11 @@ readback: scale=1  offset=0  coupling=DC  probe=10x  enabled
 
 The final scale is now the requested one, and `:ALLEv?` reported no events.
 
+GND coupling was checked as well: `configure_channel coupling=gnd` sent
+`:CH1:COUPling GND` and read back GND. With the sweep in `AUTO` the transferred
+trace was flat (vpp 0.12 V, mean -0.004 V) against 5.28 Vpp for the live DC
+input. `DC` and `NORMal` were restored and the waveform returned to 5.28 Vpp.
+
 With the front end fixed (below), the same writes were repeated end-to-end
 through `hwlab invoke`:
 
