@@ -388,6 +388,16 @@ in step: `check_error` reported code 0 straight afterwards. A raw reader that
 stops at the block end without consuming the trailing newline does leave event
 410, as the screenshot path once did.
 
+### Replay
+
+A real four-channel SCPI session (500,000 samples, four `analog-chN` streams)
+was opened offline with `hwlab replay`: it listed all four streams, their time
+envelope and the CSV artifacts. `hwlab replay --rerun --plot` replayed it
+through the pipeline into a new session with 500,000 samples, four CSVs and a
+plot; the replayed CSVs are byte-identical to the originals (sha256 per
+channel), and `waveform measure` on the replay reports the same vpp 5.2 V,
+1040.9 Hz and 50 % duty. No hardware was needed for the replay.
+
 ### Error queue and check_error
 
 Tektronix does not implement the Keysight-style `:SYSTem:ERRor?`. Pending
