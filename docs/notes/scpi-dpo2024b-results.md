@@ -270,6 +270,30 @@ still swallowed by the plugin SDK (`pkg/pluginsdk/serve.go` only returns
 failed screenshot transfer would leave the session `complete` without the
 image. That path has not been changed here.
 
+### Waveform method
+
+`Oscilloscope.waveform`, the invoke method that returns statistics and a
+min/max envelope, was verified at the current 125,000-point record:
+
+```text
+CH1: 125,000 points, 16 ns/sample, vpp 5.160 V, mean 2.425 V, rms 3.491 V
+     envelope 200 buckets of 10 us, min -0.04 V, max 5.12 V
+```
+
+Through the plugin API with `channels: [1,2,3,4]` and 50 buckets, all four
+channels transferred in one call:
+
+```text
+CH1 vpp 5.200  CH2 5.160  CH3 5.200  CH4 5.120 V, 125,000 points each
+```
+
+The invoke CLI cannot pass the `channels` array (the schema wants an array and
+`-a` supplies a string), so the four-channel call ran through the plugin API
+directly. The method leaves `DATa:SOUrce` at the last channel. Full-record
+transfers through `invoke` remain untested with the default 5 s device
+timeout; the earlier 1.25 Mpoint attempt was cut off at 5.75 s. Capture
+transfers with an explicit `timeout_ms` are verified.
+
 ### Error queue and check_error
 
 Tektronix does not implement the Keysight-style `:SYSTem:ERRor?`. Pending
