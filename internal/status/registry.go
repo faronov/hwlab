@@ -160,10 +160,14 @@ func Registry() []Entry {
 				Unverified: []string{"every model", "waveform transfer on real firmware"},
 			},
 			{
-				Name: "Tektronix DPO2000B profile (DPO2024B)", Implementation: ImplPartial, Validation: ValSynthetic, Fixture: FixtureSynthetic,
+				Name: "Tektronix DPO2000B profile (DPO2024B)", Implementation: ImplPartial, Validation: ValHardwarePartial, Fixture: FixtureSynthetic,
 				Dependency: DepNative, Cgo: "no",
-				Verified:   []string{"command set against the simulator", "phase 0 commands and the waveform path checked manually on a real DPO2024B v1.56 (docs/notes/scpi-tektronix-dso20xx.md)"},
-				Unverified: []string{"the profile end to end on hardware", "waveform transfer through the plugin", "screenshot through QueryRaw", "deep memory beyond 1.25 Mpoints and 16-bit transfer"},
+				Verified: []string{
+					"command set against the simulator",
+					"phase 6 on one DPO2024B v1.56: single- and multi-channel capture (CH1-CH3), trigger none and single, 1,250,000 points per channel, separate analog-chN streams, CSV, plot, PNG screenshot and immediate measurements",
+					"screen comparison: 1.04124 kHz, 50 % duty, 4.88 V amplitude; CSV base levels 5.00/0.12 V, 1.04153 kHz, 50.0 % duty; no instrument events",
+				},
+				Unverified: []string{"other DPO2000B models and options", "deep memory beyond 1.25 Mpoints", "16-bit transfer"},
 			},
 		}},
 		{Plugin: "cmsisdap", Title: "CMSIS-DAP v2 (bulk) / v1 (HID) probe: native SWD + generic Cortex-M; real probes BL702-DAPLink (no target) and the LP-XDS110ET HID interface (CC2340 target)", Backends: []Backend{{

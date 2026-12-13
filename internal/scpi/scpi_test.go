@@ -446,6 +446,12 @@ func TestHeaderReplyNormalisation(t *testing.T) {
 		t.Fatalf("trigger state: %q %q %v", state, raw, err)
 	}
 
+	i = NewInstrument(&seqTransport{replies: []string{"SAV\n"}})
+	s = NewScope(i, Tektronix(), 4)
+	if state, raw, err := s.TriggerState(); err != nil || state != "stopped" || raw != "SAV" {
+		t.Fatalf("DPO stopped state: %q %q %v", state, raw, err)
+	}
+
 	i = NewInstrument(&seqTransport{replies: []string{":MEASURE:ITEM 1.5\n"}})
 	s = NewScope(i, &p, 4)
 	m, err := s.Measure("vpp", 1)
@@ -538,6 +544,33 @@ func TestDPOPreambleRejections(t *testing.T) {
 	i := NewInstrument(&seqTransport{replies: []string{"1\n", "1250000\n", pre + "\n"}})
 	if _, err := dpoWaveform(i, Tektronix(), 1); err == nil || !strings.Contains(err.Error(), "encoding") {
 		t.Fatalf("ASCII encoding accepted: %v", err)
+	}
+}
+
+func TestPNGEnd(t *testing.T) {
+	png := fakePNG()
+	if n := pngEnd(png); n != len(png) {
+		t.Fatalf("complete PNG end = %d, want %d", n, len(png))
+	}
+	if n := pngEnd(png[:len(png)-1]); n != -1 {
+		t.Fatalf("truncated PNG end = %d, want -1", n)
+	}
+	withTail := append(append([]byte(nil), png...), '\n')
+	if n := pngEnd(withTail); n != len(png) {
+		t.Fatalf("PNG with tail end = %d, want %d", n, len(png))
+	}
+	if n := pngEnd([]byte("not a png")); n != -1 {
+		t.Fatalf("non-PNG end = %d", n)
+	}
+}
+
+func TestQueryRawUntil(t *testing.T) {
+	png := fakePNG()
+	// Split the file so the completion predicate is exercised across chunks.
+	i := NewInstrument(&seqTransport{replies: []string{string(png[:7]), string(png[7:])}})
+	got, err := i.QueryRawUntil("READ?", pngEnd, 1<<20)
+	if err != nil || string(got) != string(png) {
+		t.Fatalf("QueryRawUntil: %d bytes, %v", len(got), err)
 	}
 }
 

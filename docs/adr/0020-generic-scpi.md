@@ -9,8 +9,9 @@ transport and message layer, SCPI over TCP, serial or USBTMC, but differ in
 channel naming, waveform transfer and screenshot commands. Writing a driver per
 vendor would repeat the transport, framing and safety logic. At the time this
 ADR was written no instrument was attached. A DPO2024B was later used for phase
-0 command and waveform checks (docs/notes/scpi-tektronix-dso20xx.md), but the
-profile has not yet had an end-to-end hardware run.
+0 command and waveform checks and phase 6 single-channel capture validation
+(docs/notes/scpi-tektronix-dso20xx.md,
+docs/notes/scpi-dpo2024b-phase6-results.md).
 
 ## Decision
 
@@ -29,13 +30,15 @@ profile has not yet had an end-to-end hardware run.
   (SDS1000X-E family) and `Tektronix` (DPO2000B family, DPO2024B) are selected
   from `*IDN?` or forced with the `profile` config key. Adding a vendor means
   adding a profile, not a plugin.
-- **All profiles are UNVALIDATED end to end.** A web search for the command sets
-  returned contradictory channel naming (Siglent `C1` versus `CHAN1`), so the
-  choices in the profiles are from public programming guides and are flagged
-  `Validated=false`. `identify`, stream attributes and artifact metadata carry
-  `profile_validated=false` until a real instrument runs the profile. The
-  DPO2024B command set and waveform path were checked manually in phase 0, but
-  that is not an end-to-end profile validation.
+- **Validation varies by profile.** A web search for the command sets returned
+  contradictory channel naming (Siglent `C1` versus `CHAN1`), so Rigol and
+  Siglent remain unvalidated end to end and are flagged `Validated=false`. The
+  Tektronix DPO2000B profile has partial hardware validation: single- and
+  multi-channel capture (CH1-CH3) with trigger none and single, 1.25 Mpoint
+  waveforms, CSV, plot, screenshot and immediate measurements on one DPO2024B
+  v1.56. Other DPO2000B models/options, deep memory and 16-bit transfer are
+  still unverified. Synthetic fake sessions never report a profile as
+  validated, even when the real profile has hardware evidence.
 - **Safety.** Reads (`query`, `query_binary`, `channels`, `timebase`, `trigger`,
   `trigger_status`, `measure`, `waveform`) are SAFE. Anything that changes the
   instrument (`command`, `configure_channel`, `set_timebase`, `set_trigger`,
@@ -73,10 +76,10 @@ profile has not yet had an end-to-end hardware run.
 - The same core capture/session abstraction now carries a PPK2 live stream, a
   Saleae export, a packet capture and an oscilloscope acquire-and-export with
   no scope-specific code in the core.
-- When a complete hardware validation is possible, the work is to run the
-  profile, correct it (likely the Siglent channel naming, the Tektronix
-  screenshot path and waveform scaling), and flip `Validated`. Waveforms longer
-  than the screen memory (Rigol `RAW` mode with `:RUN`/`:STOP` paging, Siglent
-  `WAV:MAXP`, Tektronix deep memory) are not implemented.
+- Rigol and Siglent still need a complete hardware run; their command sets and
+  waveform scaling are the likely corrections. The Tektronix profile still
+  needs other DPO2000B models/options. Waveforms longer than the screen memory
+  (Rigol `RAW` mode with `:RUN`/`:STOP` paging, Siglent `WAV:MAXP`, Tektronix
+  deep memory) are not implemented.
 - A PicoScope will not use SCPI; it will share the `AnalogCapture` stream and
   CSV/analog-event conventions, not the `Oscilloscope` command layer.

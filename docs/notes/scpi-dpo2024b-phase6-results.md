@@ -1,0 +1,216 @@
+# Tektronix DPO2024B — phase 6 verification
+
+Date: 2026-12-13
+
+Hardware: **Tektronix DPO2024B**, USB serial `C032245`, firmware `v1.56`,
+options `DPO2AUTO` and `DPO2EMBD`.
+
+Status: **phase 6 complete for single- and multi-channel hardware validation.**
+The DPO2024B profile is `Validated=true` and reported as
+`real-hardware-partial` in the support matrix. Other DPO2000B models/options,
+deep memory and 16-bit transfer remain unverified.
+
+## Automated checks
+
+The following passed:
+
+```text
+gofmt -l .
+go build ./...
+go vet ./...
+go test ./...
+go test -race ./internal/scpi ./plugins/scpi
+```
+
+## Synthetic DPO2024B capture
+
+A temporary copy of `examples/scpi-fake.yaml` with `device: fake-tektronix` was
+run with:
+
+```sh
+HWLAB_SCPI_FAKE=tektronix HWLAB_HOME=<temp> hwlab run --yes <temp>.yaml
+```
+
+Result:
+
+```text
+status:    complete
+samples:   2400
+timeline:  invoke=2
+artifact:  artifacts/scope/screenshot.png
+artifact:  artifacts/scope/waveform-ch1.csv
+artifact:  artifacts/scope/waveform-ch2.csv
+plot:      plots/scope.svg
+```
+
+The session contains two analog streams:
+
+```text
+scope  analog  analog-ch1  1200 samples
+scope  analog  analog-ch2  1200 samples
+```
+
+`hwlab waveform measure` reported them separately:
+
+```text
+source scope channel CH1 (V), 1 segment:
+  1200 samples, 1000 ns/sample
+  min -0.52  max 0.52  vpp 1.04
+
+source scope channel CH2 (V), 1 segment:
+  1200 samples, 1000 ns/sample
+  min -1  max 1  vpp 2
+```
+
+The screenshot is a valid PNG; the plot is an SVG; the CSV headers are
+`time_s,ch1_volts` and `time_s,ch2_volts`.
+
+### Bug found and fixed
+
+Before this phase, every channel was emitted with the same stream id
+`analog`. The core merged the two sequential channel transfers into one
+2400-sample stream labelled `CH1`, and `waveform measure` split it into two
+bogus segments. Multi-channel scope data was therefore mislabelled and mixed.
+
+The capture now emits one stream per channel (`analog-ch1`, `analog-ch2`, ...)
+and declares one `StreamInfo` per channel. A regression test,
+`TestCaptureUsesOneStreamPerChannel`, checks the stream ids and count. The
+synthetic capture above confirms that the session, CSV, plot and
+`waveform measure` now keep the channels separate.
+
+## Real-hardware checks
+
+After a reset, these ran sequentially (one `hwlab invoke` at a time):
+
+| Check | Result |
+|---|---|
+| `SCPI.identify` | pass: `TEKTRONIX,DPO2024B,C032245`, firmware `v1.56`, profile `tektronix`, `profile_validated=false` |
+| `Oscilloscope.channels` | pass: CH1 on, 2 V/div, 10x, DC, 0 V offset; CH2 on, 0.5 V/div, 10x, DC, 0 V; CH3 off, 5 V/div, 1x; CH4 off, 5 V/div, 10x |
+| `Oscilloscope.timebase` | pass: `scale_s_per_div=0.001`, `offset_s=0.00046` |
+| `Oscilloscope.trigger` | pass: source CH1, level 0.4 V, rising, auto |
+| `Oscilloscope.trigger_status` | pass: raw `TRIG`, state `triggered` |
+| `Oscilloscope.measure vpp` | pass: `5.0400` V |
+| `Oscilloscope.measure frequency` | pass: `1041.7` Hz |
+| `Oscilloscope.measure duty` | pass: `50.1585` % |
+| `Oscilloscope.measure period` | pass: `959.9871` µs (restores the original immediate type) |
+| `Oscilloscope.waveform` | **failed**: `CURVe?` wanted 1,250,000 bytes but the default 5 s timeout cut it short at 5.75 s |
+
+The identify, channel, timebase, trigger and measurement paths are therefore
+verified through the real plugin/profile.
+
+### Long waveform and capture
+
+`invoke` has no device-config argument, so it uses the default 5 s timeout. A
+full 1.25 Mpoint transfer does not fit (`CURVe?` was cut short at 5.75 s).
+
+A capture was then run with a larger timeout:
+
+```sh
+hwlab lab capture --device scope=scpi/scope \
+  --set scope.timeout_ms=60000 --set scope.screenshot=true --duration 60s
+```
+
+The final run, using the IEND-terminated screenshot read, succeeded in about
+17 s:
+
+```text
+status:    complete
+samples:   1250000
+streams:   analog-ch1, 1250000 samples, 11.254885 ms .. 21.254885 ms
+artifacts: waveform-ch1.csv (20 MB), screenshot.png (480x234 PNG)
+plots:     overview.svg, overview.png
+```
+
+Immediately afterwards `SCPI.identify` still answered, so the new screenshot
+read does not wedge the instrument. `:ALLEv?` returned `No events to report`.
+
+`waveform measure` on the recorded data:
+
+```text
+CH1: 1250000 samples, 8 ns/sample
+min -0.12  max 5.24  mean 2.57  rms 3.545  vpp 5.36
+1041.13 Hz, period 0.0009605 s, duty 50.0 %
+rise 1.781e-07 s, fall 1.311e-07 s
+```
+
+The screenshot shows CH1 2.00 V/div, CH2 500 mV/div, 1.00 ms/div, 1.04124 kHz,
+50.00 % duty and 4.88 V amplitude. The CSV base levels are 5.00 V and 0.12 V
+(4.88 V difference), 1.04153 kHz and 50.0 % duty, matching the screen. The CSV
+peak values (5.24 V / -0.12 V) include ringing/overshoot, so its 5.36 V
+peak-to-peak differs from the scope's 4.88 V amplitude and 5.04 V Vpp
+measurement; this is a measurement-definition difference, not a scaling error.
+
+A second capture with `trigger=single` also completed: 1,250,000 samples in
+about 11 s. Its `trigger_status` afterwards was raw `SAV`; the profile now maps
+`SAV` (as well as `SAVE`) to `stopped`.
+
+### Multi-channel capture, CH1-CH3
+
+CH3 was enabled through `Oscilloscope.configure_channel` and a second experiment
+captured channels 1, 2 and 3:
+
+```yaml
+devices:
+  scope:
+    plugin: scpi
+    device: scope
+    timeout_ms: 60000
+    channels: [1, 2, 3]
+    screenshot: true
+```
+
+Result:
+
+```text
+status:    complete
+samples:   3,750,000 (3 x 1,250,000)
+streams:   analog-ch1, analog-ch2, analog-ch3, same 10 ms window
+artifacts: waveform-ch1.csv, waveform-ch2.csv, waveform-ch3.csv (20 MB each)
+           screenshot.png (480x234)
+plot:      scope.svg
+duration:  43 s
+```
+
+`waveform measure` reported three independent channels:
+
+```text
+CH1: 1,250,000 samples, 8 ns/sample, vpp 5.44 V, 1041.16 Hz, duty 50.0 %
+CH2: 1,250,000 samples, 8 ns/sample, vpp 5.80 V, 1041.28 Hz, duty 50.0 %
+CH3: 1,250,000 samples, 8 ns/sample, vpp 6.00 V, 1040.98 Hz, duty 50.0 %
+```
+
+The screenshot shows CH1, CH2 and CH3 enabled, 1.00 ms/div, 1.04110 kHz,
+50.00 % duty, 4.96 V amplitude and 5.20 V peak-to-peak. The separately stored
+streams and CSVs confirm the per-channel fix on real hardware.
+
+After the capture, `SCPI.identify` still answered and `:ALLEv?` returned
+"No events to report". CH3 was then disabled again.
+
+### Earlier wedge causes
+
+1. **Parallel invocations.** Earlier, `channels` and `timebase`/`trigger` were
+   launched as parallel CLI processes. Each opened `/dev/usbtmc0`; USBTMC is
+   single-session. The kernel logged repeated
+   `usbtmc ... Unable to send data, error -110`.
+2. **Short capture duration.** A 2 s capture cancels a 1.25 Mpoint transfer
+   before it completes, leaving the USBTMC transfer broken. The duration must
+   exceed the acquisition/export time.
+3. **Screenshot idle read (fixed).** The old screenshot path used `QueryRaw`,
+   which performs an extra idle read after the image bytes. The usbtmc driver
+   ignored the short deadline and blocked for its own timeout, wedging the
+   endpoint after the capture. `dpoScreenshot` now uses `QueryRawUntil` with a
+   PNG chunk-end predicate, so it stops at IEND without an extra read. The
+   final capture above confirms the fix.
+
+Run one invocation at a time and give acquire-and-export captures enough
+duration.
+
+## Remaining unverified
+
+- DPO2000B models/options other than this DPO2024B v1.56.
+- Deep memory beyond 1.25 Mpoints.
+- 16-bit waveform transfer.
+- Absolute accuracy against a calibrated source (the screen comparison above
+  is consistency evidence, not calibration).
+
+

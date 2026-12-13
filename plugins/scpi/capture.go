@@ -17,8 +17,12 @@ import (
 	"github.com/faronov/hwlab/pkg/pluginsdk"
 )
 
-// StreamAnalog is the stream id of every waveform event.
+// StreamAnalog is the base stream id of waveform events. Each channel uses its
+// own stream (analog-ch1, analog-ch2, ...) so that sequential transfers are not
+// merged into one signal.
 const StreamAnalog = "analog"
+
+func analogStreamID(ch int) string { return fmt.Sprintf("%s-ch%d", StreamAnalog, ch) }
 
 const (
 	pollEvery      = 50 * time.Millisecond
@@ -160,13 +164,20 @@ func (p *Plugin) StartCapture(ctx context.Context, req pluginsdk.CaptureRequest,
 
 	go c.run(ctx)
 
-	attrs := map[string]string{"profile": d.scope.P.ID, "profile_validated": fmt.Sprint(d.scope.P.Validated), "unit": "V"}
+	attrs := map[string]string{"profile": d.scope.P.ID, "profile_validated": fmt.Sprint(d.scope.P.Validated && !c.synth), "unit": "V"}
 	if c.synth {
 		attrs["synthetic"] = "true"
 	}
 	streams := []*pluginv1.StreamInfo{}
 	if cs.waveform {
-		streams = append(streams, &pluginv1.StreamInfo{StreamId: StreamAnalog, Kind: "analog", Attributes: attrs})
+		for _, ch := range cs.channels {
+			attrsForChannel := map[string]string{}
+			for k, v := range attrs {
+				attrsForChannel[k] = v
+			}
+			attrsForChannel["channel"] = fmt.Sprintf("CH%d", ch)
+			streams = append(streams, &pluginv1.StreamInfo{StreamId: analogStreamID(ch), Kind: "analog", Attributes: attrsForChannel})
+		}
 	}
 	return c, &pluginsdk.CaptureStart{Streams: streams}, nil
 }
@@ -239,7 +250,7 @@ func (c *capture) oneChannel(ctx context.Context, ch int, ref int64) error {
 		if end > len(w.Volts) {
 			end = len(w.Volts)
 		}
-		ev := &pluginv1.Event{TimestampNs: first + int64(off)*periodNs, StreamId: StreamAnalog,
+		ev := &pluginv1.Event{TimestampNs: first + int64(off)*periodNs, StreamId: analogStreamID(ch),
 			Payload: &pluginv1.Event_Analog{Analog: &pluginv1.AnalogBatch{
 				SamplePeriodNs: periodNs, Channels: []string{name}, Unit: "V", Samples: w.Volts[off:end]}}}
 		ectx, cancel := context.WithTimeout(ctx, emitTimeout)
@@ -269,7 +280,7 @@ func (c *capture) oneChannel(ctx context.Context, ch int, ref int64) error {
 		return err
 	}
 	meta := map[string]string{"channel": fmt.Sprint(ch), "source": w.Source, "samples": fmt.Sprint(len(w.Volts)), "dt_s": fmt.Sprint(w.DT),
-		"t0_s": fmt.Sprint(w.T0), "profile": c.dev.scope.P.ID, "profile_validated": fmt.Sprint(c.dev.scope.P.Validated), "unit": "V"}
+		"t0_s": fmt.Sprint(w.T0), "profile": c.dev.scope.P.ID, "profile_validated": fmt.Sprint(c.dev.scope.P.Validated && !c.synth), "unit": "V"}
 	if w.Note != "" {
 		meta["note"] = w.Note
 	}

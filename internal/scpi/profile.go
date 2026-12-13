@@ -1,7 +1,7 @@
 package scpi
 
 import (
-	"bytes"
+	"encoding/binary"
 	"fmt"
 	"math"
 	"strconv"
@@ -280,9 +280,11 @@ func siglentWaveform(i *Instrument, p *Profile, ch int) (*Waveform, error) {
 func Tektronix() *Profile {
 	return &Profile{
 		ID: "tektronix", Name: "Tektronix DPO2000B series (DPO2024B)",
+		Validated: true,
 		Notes: []string{
-			"UNVALIDATED end to end: phase 0 confirmed the command set on a DPO2024B v1.56, but no complete profile capture/plot/measurement run is recorded yet",
-			"waveform transfer sets DATa:RESOlution FULL and reads the 100k/1M/1.25M point record; deep-memory/RAW and 16-bit data are not implemented",
+			"validated on one DPO2024B v1.56 (2026-12-13): single- and multi-channel capture (CH1-CH3), trigger none and single, full 1.25 Mpoint waveforms, CSV, plot, screenshot and immediate measurements; see docs/notes/scpi-dpo2024b-phase6-results.md",
+			"other DPO2000B models/options, deep-memory/RAW and 16-bit data remain unverified",
+			"waveform transfer sets DATa:RESOlution FULL and reads the 100k/1M/1.25M point record",
 			"the probe setting is CH<x>:PRObe:GAIN (gain, 0.1 for a 10x probe); the scope layer reports and accepts the ratio",
 			"the timebase offset is HORizontal:DELay:TIMe (seconds); delay mode must be on for it to affect the display",
 			"screenshots use SAVe:IMAGe plus FILESystem:READFile and need a writable USB drive on E:",
@@ -320,7 +322,7 @@ func Tektronix() *Profile {
 		TrigStates: map[string]string{
 			"ARM": "waiting", "ARMED": "waiting", "READY": "waiting",
 			"TRIG": "triggered", "TRIGGER": "triggered",
-			"AUTO": "auto", "SAVE": "stopped", "SCAN": "running",
+			"AUTO": "auto", "SAV": "stopped", "SAVE": "stopped", "SCAN": "running",
 		},
 
 		Measures: map[string]string{
@@ -527,6 +529,27 @@ func dpoWaveform(i *Instrument, p *Profile, ch int) (*Waveform, error) {
 	return w, nil
 }
 
+// pngEnd returns the length of a complete PNG (through IEND), or -1 while the
+// buffer is incomplete or not a PNG.
+func pngEnd(b []byte) int {
+	if len(b) < 8 || string(b[:8]) != "\x89PNG\r\n\x1a\n" {
+		return -1
+	}
+	off := 8
+	for off+12 <= len(b) {
+		n := int(binary.BigEndian.Uint32(b[off : off+4]))
+		if n < 0 || off+12+n > len(b) {
+			return -1
+		}
+		typ := string(b[off+4 : off+8])
+		off += 12 + n
+		if typ == "IEND" {
+			return off
+		}
+	}
+	return -1
+}
+
 func dpoScreenshot(i *Instrument) ([]byte, string, error) {
 	raw, err := i.Query(":FILESystem:FREESpace?")
 	if err != nil {
@@ -559,15 +582,11 @@ func dpoScreenshot(i *Instrument) ([]byte, string, error) {
 	if _, err := i.Query("*OPC?"); err != nil {
 		return nil, "", err
 	}
-	b, err := i.QueryRaw(`:FILESystem:READFile "`+dpoScreenshotFile+`"`, 1500*time.Millisecond, 16<<20)
+	b, err := i.QueryRawUntil(`:FILESystem:READFile "`+dpoScreenshotFile+`"`, pngEnd, 16<<20)
 	if err != nil {
 		return nil, "", err
 	}
-	mime := sniffImage(b)
-	if mime == "image/png" {
-		b = bytes.TrimRight(b, "\r\n")
-	}
-	return b, mime, nil
+	return b, sniffImage(b), nil
 }
 
 // sniffImage names the image type from its magic bytes.

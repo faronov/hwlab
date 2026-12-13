@@ -230,6 +230,23 @@ func TestCaptureSingleTrigger(t *testing.T) {
 	}
 }
 
+func TestCaptureUsesOneStreamPerChannel(t *testing.T) {
+	p, _, id := fakePlugin(t, "rigol")
+	c, start, err := p.StartCapture(context.Background(), pluginsdk.CaptureRequest{
+		DeviceID: id, Config: map[string]any{"channels": []any{1.0, 2.0}, "trigger": "none", "screenshot": false},
+		ArtifactDir: t.TempDir(), Clock: pluginsdk.NewClock(0),
+	}, pluginsdk.NewTestSink(64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(start.Streams) != 2 || start.Streams[0].StreamId != "analog-ch1" || start.Streams[1].StreamId != "analog-ch2" {
+		t.Fatalf("streams: %+v", start.Streams)
+	}
+	if err := c.Wait(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCaptureValidation(t *testing.T) {
 	p, f, id := fakePlugin(t, "rigol")
 	dir := t.TempDir()

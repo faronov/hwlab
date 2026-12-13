@@ -186,6 +186,33 @@ func (i *Instrument) QueryRaw(cmd string, idle time.Duration, max int) ([]byte, 
 	return nil, fmt.Errorf("%s: reply exceeds %d bytes", strings.TrimSpace(cmd), max)
 }
 
+// QueryRawUntil sends a message and collects bytes until end returns the
+// completed length (>= 0). Unlike QueryRaw it never performs an idle read after
+// the reply, which is important for USBTMC instruments that do not honour read
+// deadlines: an extra blocked read can leave the driver wedged.
+func (i *Instrument) QueryRawUntil(cmd string, end func([]byte) int, max int) ([]byte, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if err := i.send(cmd); err != nil {
+		return nil, err
+	}
+	var out []byte
+	for len(out) < max {
+		b, err := i.fill(time.Now().Add(i.Timeout))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", strings.TrimSpace(cmd), err)
+		}
+		out = append(out, b...)
+		if n := end(out); n >= 0 {
+			if n > len(out) {
+				n = len(out)
+			}
+			return out[:n], nil
+		}
+	}
+	return nil, fmt.Errorf("%s: reply exceeds %d bytes", strings.TrimSpace(cmd), max)
+}
+
 // fill returns the next chunk, from the leftover buffer first.
 func (i *Instrument) fill(deadline time.Time) ([]byte, error) {
 	if len(i.buf) > 0 {

@@ -36,7 +36,7 @@ Code, fixtures and passing tests are not hardware validation.
 | scpi: generic SCPI over TCP/serial | complete | synthetic | synthetic | native | no (TCP never needed cgo; serial is pure Go since the uart split) |
 | scpi: Rigol profile | partial | synthetic | synthetic | native | no |
 | scpi: Siglent profile | partial | synthetic | synthetic | native | no |
-| scpi: Tektronix DPO2000B profile (DPO2024B) | partial | synthetic | synthetic | native | no |
+| scpi: Tektronix DPO2000B profile (DPO2024B) | partial | real-hardware-partial | synthetic | native | no |
 | stlink: native Go ST-Link V2 protocol (Linux usbfs or macOS IOKit) + SWD/JTAG + generic Cortex-M (ADIv5 DP/MEM-AP, SCB, FPB, DWT) + STM32 F1 and WB55 (real silicon) and F4 (simulator only) flash layers + STM32WB coprocessor FUS | partial | real-hardware-partial | real | native | no |
 | stm32dfu: native USB DFU 1.1 + ST DfuSe control transfers | complete | synthetic | synthetic | native | no |
 | telink: native SWS/SWire over UART | complete | real-hardware-partial | real | native | no (was inherited from plugins/uart on darwin) |
@@ -678,15 +678,15 @@ Code, fixtures and passing tests are not hardware validation.
 
 **Tektronix DPO2000B profile (DPO2024B)**
 
-- implementation: partial; validation: synthetic; dependency: native
+- implementation: partial; validation: real-hardware-partial; dependency: native
 - verified:
   - command set against the simulator
-  - phase 0 commands and the waveform path checked manually on a real DPO2024B v1.56 (docs/notes/scpi-tektronix-dso20xx.md)
+  - phase 6 on one DPO2024B v1.56: single- and multi-channel capture (CH1-CH3), trigger none and single, 1,250,000 points per channel, separate analog-chN streams, CSV, plot, PNG screenshot and immediate measurements
+  - screen comparison: 1.04124 kHz, 50 % duty, 4.88 V amplitude; CSV base levels 5.00/0.12 V, 1.04153 kHz, 50.0 % duty; no instrument events
 - unverified:
-  - the profile end to end on hardware
-  - waveform transfer through the plugin
-  - screenshot through QueryRaw
-  - deep memory beyond 1.25 Mpoints and 16-bit transfer
+  - other DPO2000B models and options
+  - deep memory beyond 1.25 Mpoints
+  - 16-bit transfer
 
 ### stlink — ST-LINK/V2 (V2J39S7) native SWD + generic Cortex-M + STM32 F1 flash (real) and F4 flash (simulated)
 
