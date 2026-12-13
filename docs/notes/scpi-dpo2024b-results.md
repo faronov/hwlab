@@ -529,15 +529,58 @@ Retesting with averaging enabled:
 :ACQuire:NUMAVg 16
 ```
 
-`WFMOutpre?` returned only the transmission parameters:
+first produced only the transmission parameters (`2;16;BIN;RP;MSB`) because the
+profile forced `DATa:COMPosition COMPOSITE_YT`; average waveforms are
+`SINGULAR_YT`. After the composition fix (see "Acquisition modes") the 16-bit
+average capture completed with the full record and real sub-LSB resolution
+(306 distinct values over 125,000 samples). Averaging was restored to `SAMple`
+afterwards.
+
+### Acquisition modes
+
+`ACQuire:MODe` accepts only `SAMple` and `AVErage` on this model. High
+resolution and envelope acquisition modes are not supported (the manual says
+so); `:ACQuire:MODe HIRes` is rejected with event 141, "Invalid enumeration",
+and leaves the mode unchanged. Peak detect is not an acquisition mode: in
+sample mode `DATa:COMPosition:AVAILable?` returned
+`COMPOSITE_YT,COMPOSITE_ENV`, and `COMPOSITE_ENV` reads as `PT_FMT ENV` with
+125,000 points (min/max pairs). The profile does not decode envelope pairs.
+
+Average mode initially failed to transfer because the profile forced
+`DATa:COMPosition COMPOSITE_YT`; average waveforms are `SINGULAR_YT`, so
+`WFMOutpre?` returned only `1;8;BIN;RP;MSB` ("Branch query failed"). The
+profile now chooses the composition the scope reports as available.
+
+With that fix:
 
 ```text
-2;16;BIN;RP;MSB
+8-bit average:  125,000 points, vpp 5.08 V, but the last ~20% (from sample
+                100,000) is a flat 2.96 V pad, reproduced after a completed
+                single acquisition
+16-bit average: 125,000 points, min -0.0155 V, max 5.0503 V, 306 distinct
+                values, full record (no pad)
 ```
 
-with no `NR_PT`, `PT_FMT`, `XINCR`, `YMULT` or `YOFF`; `WFMOutpre:NR_Pt?` timed
-out and wedged USBTMC. No averaging 16-bit capture could be produced. Averaging
-was restored to `SAMple` afterwards.
+SINGULAR_YT is natively 16-bit, so `waveform_bits=16` is the working average
+path; 8-bit average transfers are not reliable. Sample mode is unchanged after
+the composition change (vpp 5.200 V).
+
+The capture config exposes the mode: `acquire_mode` (`sample` or `average`)
+and `average_count` (2..512, a power of two; 16 when omitted in average mode).
+The capture sets `ACQuire:MoDe` and `ACQuire:NUMAVg` before acquiring and
+restores the original mode and count afterwards. Verified on the DPO2024B:
+
+```text
+acquire_mode=average, waveform_bits=16, trigger=single
+  -> 125,000 points, 311 distinct values, full record
+acquire_mode=sample with the scope at AVE/8   -> restored to AVE/8
+acquire_mode=average, average_count=32 from AVE/8 -> restored to AVE/8
+```
+
+A `trigger: none` capture taken right after switching to average is not a
+converged average: its 16-bit data was quantized to 8-bit steps (71 distinct
+values). Use `trigger: single` or a settled/stopped average for average
+waveform data.
 
 ## Remaining unverified
 
@@ -545,9 +588,7 @@ was restored to `SAMple` afterwards.
 - CH1-CH4 at 1.25 Mpoints (not selectable: 1,250,000 is coerced to 1,000,000
   with four channels, and the earlier accepted attempt stored only CH1).
 - Deep memory beyond 1.25 Mpoints.
-- Meaningful 16-bit resolution: sample mode returns a zero low byte, and the
-  averaging 16-bit path currently returns only transmission parameters / times
-  out.
+- Peak-detect envelope decoding: `COMPOSITE_ENV` is available in sample mode as min/max pairs, but the profile does not decode it.
 - Absolute accuracy against a calibrated source (the screen comparison above
   is consistency evidence, not calibration).
 

@@ -175,9 +175,12 @@ func Registry() []Entry {
 					"immediate measurements beyond vpp/frequency/duty/period: vmax 5.12 V, vmin -0.04 V, vavg 2.4242 V, vrms 3.56 V, rise 325 ns, fall 439 ns, positive/negative pulse width 480 us; all valid; the call leaves the immediate type set and can queue event 543 (low resolution)",
 					"screenshot over HARDCopy STARt: SAVe:IMAGe:FILEFormat PNG, HARDCopy:INKSaver OFF (read back, restored), then HARDCopy STARt; 480x234 PNG of 10,573 bytes with a black background and no USB drive attached",
 					"Oscilloscope.waveform at 125,000 points: single-channel statistics and 200-bucket envelope (16 ns/sample, vpp 5.16 V) and a four-channel call through the plugin API (vpp 5.12-5.20 V, 125,000 points each); full-record invoke transfers with the default 5 s timeout are unverified",
+					"16-bit average waveform transfer through SINGULAR_YT: 125,000 points, 306 distinct values, full record (use waveform_bits=16 in AVErage mode; the 8-bit average transfer pads the last 20% with a flat value)",
+					"acquisition modes: AVErage works after selecting the SINGULAR_YT composition; peak detect is available as COMPOSITE_ENV (PT_FMT ENV) in sample mode; ACQuire:MoDe HIRes is rejected with event 141",
+					"capture acquire_mode/average_count: sets ACQuire:MoDe and ACQuire:NUMAVg (16 when average_count is omitted), restores both afterwards; average with trigger single and waveform_bits=16 gave 311 distinct values over the full 125,000-point record",
 					"screen comparison: 1.04124 kHz, 50 % duty, 4.88 V amplitude; CSV base levels 5.00/0.12 V, 1.04153 kHz, 50.0 % duty; no instrument events",
 				},
-				Unverified: []string{"other DPO2000B models and options", "CH1-CH4 at 1.25 Mpoints (coerced to 1,000,000 with four channels; the earlier accepted full-record attempt stored only CH1)", "deep memory beyond 1.25 Mpoints", "16-bit averaging and meaningful 16-bit resolution"},
+				Unverified: []string{"other DPO2000B models and options", "CH1-CH4 at 1.25 Mpoints (coerced to 1,000,000 with four channels; the earlier accepted full-record attempt stored only CH1)", "deep memory beyond 1.25 Mpoints", "peak-detect envelope decoding (COMPOSITE_ENV min/max pairs are available but not decoded)"},
 			},
 		}},
 		{Plugin: "cmsisdap", Title: "CMSIS-DAP v2 (bulk) / v1 (HID) probe: native SWD + generic Cortex-M; real probes BL702-DAPLink (no target) and the LP-XDS110ET HID interface (CC2340 target)", Backends: []Backend{{

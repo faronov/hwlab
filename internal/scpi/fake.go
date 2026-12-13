@@ -71,6 +71,8 @@ func NewFake(p *Profile) *Fake {
 		f.state = "SAVE"
 		f.set(":ACQUIRE:STOPAFTER", "RUNST")
 		f.set(":ACQUIRE:STATE", "STOP")
+		f.set(":ACQUIRE:MODE", "SAM")
+		f.set(":ACQUIRE:NUMAVG", "16")
 		f.set(":DATA:SOURCE", p.Source(1))
 		f.set(":DATA:RESOLUTION", "REDU")
 		f.set(":DATA:COMPOSITION", "COMPOSITE_YT")
@@ -245,6 +247,14 @@ func (f *Fake) handle(msg string) []byte {
 	case ":ACQUIRE:STOPAFTER":
 		f.set(up, arg)
 		return nil
+	case ":ACQUIRE:MODE", ":ACQUIRE:NUMAVG":
+		f.set(up, arg)
+		return nil
+	case ":DATA:COMPOSITION:AVAILABLE?":
+		if strings.Contains(strings.ToUpper(f.vals[":ACQUIRE:MODE"]), "AVE") {
+			return str("SINGULAR_YT")
+		}
+		return str("COMPOSITE_YT, COMPOSITE_ENV")
 	case ":DATA:SOURCE":
 		f.src = arg
 		f.set(up, arg)

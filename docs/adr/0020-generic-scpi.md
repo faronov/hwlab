@@ -37,8 +37,9 @@ docs/notes/scpi-dpo2024b-results.md).
   multi-channel capture (CH1-CH4; CH1-CH3 at 1.25 Mpoints, CH1-CH4 at 1 Mpoint)
   with trigger none and single, CSV, plot, screenshot and immediate measurements
   on one DPO2024B v1.56. Other DPO2000B models/options and deep memory remain
-  unverified; 16-bit sample mode has a zero low byte and 16-bit averaging is
-  blocked. Synthetic fake sessions never report a profile
+  unverified; 16-bit sample mode has a zero low byte, while 16-bit averaging
+  through SINGULAR_YT gives real sub-LSB resolution (the 8-bit average
+  transfer pads the last 20% of the record). Synthetic fake sessions never report a profile
   as validated, even when the real profile has hardware evidence.
 - **Safety.** Reads (`query`, `query_binary`, `channels`, `timebase`, `trigger`,
   `trigger_status`, `measure`, `waveform`) are SAFE. Anything that changes the

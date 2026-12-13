@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -475,6 +476,73 @@ func (s *Scope) ErrorQueue() (int, string, error) {
 		return 0, "", err
 	}
 	return s.I.ErrorQueueOf(s.P.ErrorPre, s.P.ErrorQuery, s.P.ErrorOK)
+}
+
+// Acquisition reads the acquisition mode ("sample" or "average") and the
+// average count, where the profile supports acquisition modes.
+func (s *Scope) Acquisition() (mode string, average int, err error) {
+	sp := s.P.Acquire
+	if sp == nil {
+		return "", 0, errors.New("acquisition mode is not supported by this profile")
+	}
+	if err := s.ready(); err != nil {
+		return "", 0, err
+	}
+	raw, err := s.I.Query(sp.ModeQuery)
+	if err != nil {
+		return "", 0, err
+	}
+	reply := strings.ToUpper(lastValue(raw))
+	mode = strings.ToLower(reply)
+	for k, v := range sp.Modes {
+		if reply == strings.ToUpper(v) {
+			mode = k
+		}
+	}
+	if sp.AverageQuery != "" {
+		raw, err := s.I.Query(sp.AverageQuery)
+		if err != nil {
+			return "", 0, err
+		}
+		if n, err := strconv.Atoi(lastValue(raw)); err == nil {
+			average = n
+		}
+	}
+	return mode, average, nil
+}
+
+// SetAcquisition selects sample or average acquisition. In average mode the
+// count is set too, using 16 when average is 0, and must be a power of two in
+// the profile's range.
+func (s *Scope) SetAcquisition(mode string, average int) error {
+	sp := s.P.Acquire
+	if sp == nil {
+		return errors.New("acquisition mode is not supported by this profile")
+	}
+	if err := s.ready(); err != nil {
+		return err
+	}
+	key := strings.ToLower(mode)
+	vendor, ok := sp.Modes[key]
+	if !ok {
+		return fmt.Errorf("acquire mode %q: want sample or average", mode)
+	}
+	cmds := []string{sp.ModeCmd + " " + vendor}
+	if key == "average" {
+		if average == 0 {
+			average = 16
+		}
+		if average < sp.MinAverage || average > sp.MaxAverage {
+			return fmt.Errorf("average_count %d: want %d..%d", average, sp.MinAverage, sp.MaxAverage)
+		}
+		if average&(average-1) != 0 {
+			return fmt.Errorf("average_count %d: want a power of two", average)
+		}
+		cmds = append(cmds, sp.AverageCmd+" "+strconv.Itoa(average))
+	} else if average != 0 {
+		return errors.New("average_count needs average mode")
+	}
+	return s.send(cmds)
 }
 
 // MeasureNames lists the normalised measurement names of the profile.

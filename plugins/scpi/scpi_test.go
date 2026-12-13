@@ -202,6 +202,51 @@ func startCap(t *testing.T, p *Plugin, id string, cfg map[string]any, dir string
 	return c, sink, err
 }
 
+func TestCaptureAverageMode(t *testing.T) {
+	p, f, id := fakePlugin(t, "tektronix")
+	dir := t.TempDir()
+	c, _, err := startCap(t, p, id, map[string]any{"channels": []any{1.0}, "trigger": "none", "acquire_mode": "average"}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	log := strings.Join(f.Log(), "\n")
+	for _, want := range []string{":ACQuire:MODe AVE", ":ACQuire:NUMAVg 16", ":ACQuire:MODe SAM"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("capture log lacks %q:\n%s", want, log)
+		}
+	}
+
+	p, f, id = fakePlugin(t, "tektronix")
+	c, _, err = startCap(t, p, id, map[string]any{"channels": []any{1.0}, "trigger": "none", "acquire_mode": "average", "average_count": 32.0}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if log := strings.Join(f.Log(), "\n"); !strings.Contains(log, ":ACQuire:NUMAVg 32") {
+		t.Errorf("average_count 32 not sent:\n%s", log)
+	}
+}
+
+func TestCaptureAcquireValidation(t *testing.T) {
+	p, _, id := fakePlugin(t, "tektronix")
+	for _, cfg := range []map[string]any{
+		{"acquire_mode": "hi-res"},
+		{"average_count": 16.0},
+		{"acquire_mode": "average", "average_count": 12.0},
+		{"acquire_mode": "average", "average_count": 1024.0},
+		{"acquire_mode": "average", "average_count": 16.5},
+	} {
+		if _, _, err := startCap(t, p, id, cfg, t.TempDir()); err == nil {
+			t.Errorf("%v accepted", cfg)
+		}
+	}
+}
+
 func TestCaptureSingleTrigger(t *testing.T) {
 	for _, prof := range []string{"rigol", "siglent", "tektronix"} {
 		p, _, id := fakePlugin(t, prof)

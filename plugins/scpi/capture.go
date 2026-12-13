@@ -38,11 +38,13 @@ const (
 
 // capSettings are the capture-level settings.
 type capSettings struct {
-	channels   []int
-	trigger    string // "none" reads what the instrument holds; "single" arms and waits
-	trigWait   time.Duration
-	screenshot bool
-	waveform   bool
+	channels     []int
+	trigger      string // "none" reads what the instrument holds; "single" arms and waits
+	trigWait     time.Duration
+	screenshot   bool
+	waveform     bool
+	acquireMode  string // "" leaves the instrument's mode alone; "sample" or "average"
+	averageCount int    // 0 uses the profile default (16) in average mode
 }
 
 func parseCapture(cfg map[string]any, nch int) (capSettings, error) {
@@ -96,6 +98,28 @@ func parseCapture(cfg map[string]any, nch int) (capSettings, error) {
 		return cs, err
 	} else if b != nil {
 		cs.waveform = *b
+	}
+	if m, err := optString(cfg, "acquire_mode"); err != nil {
+		return cs, err
+	} else if m != "" {
+		if m != "sample" && m != "average" {
+			return cs, fmt.Errorf("acquire_mode %q: want sample or average", m)
+		}
+		cs.acquireMode = m
+	}
+	if v, ok, err := optNumber(cfg, "average_count"); err != nil {
+		return cs, err
+	} else if ok {
+		if cs.acquireMode != "average" {
+			return cs, errors.New("average_count needs acquire_mode: average")
+		}
+		if v != math.Trunc(v) || v < 2 || v > 512 {
+			return cs, fmt.Errorf("average_count %v: want an integer 2..512", v)
+		}
+		if n := int(v); n&(n-1) != 0 {
+			return cs, fmt.Errorf("average_count %v: want a power of two", v)
+		}
+		cs.averageCount = int(v)
 	}
 	if !cs.waveform && !cs.screenshot {
 		return cs, errors.New("nothing to capture: waveform and screenshot are both off")
@@ -203,6 +227,22 @@ func (c *capture) run(ctx context.Context) {
 	sc := c.dev.scope
 	ref := c.req.Clock.Now()
 	c.refMode = "read"
+	if c.cs.acquireMode != "" {
+		origMode, origAvg, err := sc.Acquisition()
+		if err != nil {
+			c.fail(fmt.Errorf("acquisition: %w", err))
+			return
+		}
+		if origMode == "average" {
+			defer func() { _ = sc.SetAcquisition(origMode, origAvg) }()
+		} else {
+			defer func() { _ = sc.SetAcquisition(origMode, 0) }()
+		}
+		if err := sc.SetAcquisition(c.cs.acquireMode, c.cs.averageCount); err != nil {
+			c.fail(fmt.Errorf("acquisition: %w", err))
+			return
+		}
+	}
 	if c.cs.trigger == "single" {
 		t0 := time.Now()
 		if _, err := sc.Acquire("single"); err != nil {

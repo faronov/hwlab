@@ -616,7 +616,7 @@ func TestDPOPreamble(t *testing.T) {
 
 func TestDPOPreambleRejections(t *testing.T) {
 	pre := `1;8;ASC;RP;MSB;"Ch1";1200;Y;"s";1.0E-6;-6.0E-4;0;"V";40.0E-3;127;0;COMPOSITE_YT;1200;200000000`
-	i := NewInstrument(&seqTransport{replies: []string{"1\n", "1250000\n", pre + "\n"}})
+	i := NewInstrument(&seqTransport{replies: []string{"1\n", "SAM\n", "COMPOSITE_YT\n", "1250000\n", pre + "\n"}})
 	if _, err := dpoWaveform(i, Tektronix(), 1); err == nil || !strings.Contains(err.Error(), "encoding") {
 		t.Fatalf("ASCII encoding accepted: %v", err)
 	}
@@ -646,6 +646,57 @@ func TestQueryRawUntil(t *testing.T) {
 	got, err := i.QueryRawUntil("READ?", pngEnd, 1<<20)
 	if err != nil || string(got) != string(png) {
 		t.Fatalf("QueryRawUntil: %d bytes, %v", len(got), err)
+	}
+}
+
+func TestTektronixAcquisition(t *testing.T) {
+	s, _ := fakeScope(t, Tektronix())
+	mode, avg, err := s.Acquisition()
+	if err != nil || mode != "sample" || avg != 16 {
+		t.Fatalf("initial: %q %d %v", mode, avg, err)
+	}
+	if err := s.SetAcquisition("average", 0); err != nil {
+		t.Fatal(err)
+	}
+	if mode, avg, err = s.Acquisition(); err != nil || mode != "average" || avg != 16 {
+		t.Fatalf("average default: %q %d %v", mode, avg, err)
+	}
+	if err := s.SetAcquisition("average", 32); err != nil {
+		t.Fatal(err)
+	}
+	if _, avg, _ = s.Acquisition(); avg != 32 {
+		t.Fatalf("count 32: %d", avg)
+	}
+	for name, f := range map[string]func() error{
+		"non power of two": func() error { return s.SetAcquisition("average", 12) },
+		"too large":        func() error { return s.SetAcquisition("average", 1024) },
+		"count with sample": func() error {
+			return s.SetAcquisition("sample", 16)
+		},
+		"bad mode": func() error { return s.SetAcquisition("hires", 0) },
+	} {
+		if err := f(); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	if err := s.SetAcquisition("sample", 0); err != nil {
+		t.Fatal(err)
+	}
+	if mode, _, _ := s.Acquisition(); mode != "sample" {
+		t.Fatalf("back to sample: %q", mode)
+	}
+}
+
+func TestTektronixAverageComposition(t *testing.T) {
+	s, _ := fakeScope(t, Tektronix())
+	if err := s.I.Command(":ACQuire:MODe AVErage"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Waveform(1); err != nil {
+		t.Fatalf("average waveform: %v", err)
+	}
+	if v, err := s.I.Query(":DATA:COMPosition?"); err != nil || lastValue(v) != "SINGULAR_YT" {
+		t.Fatalf("composition %q %v, want SINGULAR_YT", v, err)
 	}
 }
 

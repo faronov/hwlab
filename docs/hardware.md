@@ -427,8 +427,9 @@ trigger none and single, full 1.25 Mpoint waveforms for CH1-CH3 and 1 Mpoint
 waveforms for CH1-CH4, CSV, plot, screenshot and immediate measurements on one
 DPO2024B v1.56 ([phase 6](notes/scpi-dpo2024b-results.md)). Other
 DPO2000B models/options and deep memory remain unverified. `waveform_bits=16`
-works in sample mode but the low byte is zero; 16-bit averaging returns only
-transmission parameters. Rigol and Siglent remain unvalidated end to end.
+works in sample mode but the low byte is zero; in average mode `SINGULAR_YT`
+carries real sub-LSB resolution, while the 8-bit average transfer pads the
+last 20% of the record. Rigol and Siglent remain unvalidated end to end.
 
 - `export HWLAB_SCPI_HOSTS="scope=tcp://192.168.1.50,psu=serial:/dev/ttyUSB1@9600"`
   (TCP defaults to port 5025, serial to 9600 baud); `/dev/usbtmc*` are listed
@@ -439,7 +440,10 @@ transmission parameters. Rigol and Siglent remain unvalidated end to end.
   (`8` or `16`). Capture config: `channels`, `trigger` (`none` reads the
   instrument's current memory, `single` arms and waits), `trigger_timeout_s`,
   `waveform`, `screenshot`. Tektronix screenshots use `HARDCopy STARt` and need
-  no USB drive.
+  no USB drive. Capture can also set the acquisition mode: `acquire_mode`
+  (`sample` or `average`; omitted leaves the instrument alone) and
+  `average_count` (2..512, a power of two; 16 when omitted in average mode).
+  The mode and count are restored after the capture.
 - `query`, `query_binary` and all reads are safe and refuse anything that is not
   a query. `command`, `configure_channel`, `set_timebase`, `set_trigger` and
   `acquire` change the instrument and need `--yes`.

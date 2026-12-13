@@ -316,7 +316,7 @@ type options struct {
 // other's keys, but a key in neither set is a typo.
 var (
 	deviceKeys  = []string{"timeout_ms", "profile", "channel_count", "waveform_bits"}
-	captureKeys = []string{"channels", "trigger", "trigger_timeout_s", "screenshot", "waveform"}
+	captureKeys = []string{"channels", "trigger", "trigger_timeout_s", "screenshot", "waveform", "acquire_mode", "average_count"}
 )
 
 func knownKey(k string) bool {

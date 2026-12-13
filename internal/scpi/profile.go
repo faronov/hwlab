@@ -10,6 +10,16 @@ import (
 	"time"
 )
 
+// AcquisitionSpec maps sample/average acquisition onto a profile's commands.
+type AcquisitionSpec struct {
+	ModeCmd, ModeQuery string
+	// Modes maps "sample" and "average" to the vendor keyword to send; the
+	// query reply is matched against the same keyword.
+	Modes                    map[string]string
+	AverageCmd, AverageQuery string
+	MinAverage, MaxAverage   int
+}
+
 // Profile maps the semantic oscilloscope operations onto one vendor's command
 // set. Every profile is data plus two acquisition functions; none of them has
 // been validated against a real instrument unless Validated says so.
@@ -50,7 +60,9 @@ type Profile struct {
 	// ErrorOK reports whether a queue entry means "nothing to report"; nil
 	// means code == 0. Tektronix's :ALLEv? uses event codes 0 and 1 for an
 	// empty queue; its errors are positive event codes (100 and up).
-	ErrorOK                                     func(code int, msg string) bool
+	ErrorOK func(code int, msg string) bool
+	// Acquire selects sample or average acquisition, where supported.
+	Acquire                                     *AcquisitionSpec
 	TimebaseScale, TimebaseOffset               string
 	TrigSource, TrigSlope, TrigLevel, TrigSweep string
 	Slopes, Sweeps                              map[string]string
@@ -299,7 +311,8 @@ func Tektronix() *Profile {
 		Notes: []string{
 			"validated on one DPO2024B v1.56 (2026-12-13): single- and multi-channel capture (CH1-CH3 at 1.25 Mpoints, CH1-CH4 at 1 Mpoint), trigger none and single, CSV, plot, screenshot and immediate measurements; see docs/notes/scpi-dpo2024b-results.md",
 			"CH1-CH4 at 1.25 Mpoints is not validated: with four channels the scope coerces 1,250,000 to 1,000,000, and an earlier accepted full-record attempt stored only CH1",
-			"other DPO2000B models/options and deep-memory/RAW remain unverified; waveform_bits=16 works in sample mode but the low byte is zero, and 16-bit averaging returns only transmission parameters",
+			"other DPO2000B models/options and deep-memory/RAW remain unverified; waveform_bits=16 works in sample mode but the low byte is zero, while 16-bit averaging through SINGULAR_YT carries real sub-LSB resolution (use waveform_bits=16 in AVErage mode; 8-bit average transfers pad the last 20%)",
+			"acquisition modes are SAMple and AVErage only; HIRes is rejected, and peak detect is the COMPOSITE_ENV composition in sample mode, which this profile does not decode (min/max pairs); the capture acquire_mode/average_count settings set ACQuire:MoDe and ACQuire:NUMAVg (16 when omitted) and restore both afterwards",
 			"waveform transfer sets DATa:RESOlution FULL and reads the 100k/1M/1.25M point record",
 			"the probe setting is CH<x>:PRObe:GAIN (gain, 0.1 for a 10x probe); the scope layer reports and accepts the ratio",
 			"the timebase offset is HORizontal:DELay:TIMe (seconds); delay mode must be on for it to affect the display",
@@ -322,6 +335,15 @@ func Tektronix() *Profile {
 		ErrorPre:   "*ESR?",
 		ErrorQuery: ":ALLEv?",
 		ErrorOK:    func(code int, _ string) bool { return code <= 1 },
+
+		// Sample and average are the only acquisition modes on this series;
+		// the count is 2..512 in powers of two.
+		Acquire: &AcquisitionSpec{
+			ModeCmd: ":ACQuire:MODe", ModeQuery: ":ACQuire:MODe?",
+			Modes:      map[string]string{"sample": "SAM", "average": "AVE"},
+			AverageCmd: ":ACQuire:NUMAVg", AverageQuery: ":ACQuire:NUMAVg?",
+			MinAverage: 2, MaxAverage: 512,
+		},
 		EnableCmd: func(ch int, on bool) string {
 			v := "OFF"
 			if on {
@@ -448,6 +470,44 @@ func dpoNumber(f map[string]string, key string) (float64, error) {
 	return n, nil
 }
 
+// dpoComposition picks the waveform composition to query for the current
+// source: sample (COMPOSITE_YT) when available, otherwise the averaged
+// SINGULAR_YT data. In average mode it waits briefly for an averaged
+// acquisition, because the availability list describes the last acquisition
+// and still shows the old sample composition right after a mode change.
+func dpoComposition(i *Instrument) (string, error) {
+	raw, err := i.Query(":ACQuire:MODe?")
+	if err != nil {
+		return "", err
+	}
+	average := strings.HasPrefix(strings.ToUpper(lastValue(raw)), "AVE")
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		raw, err := i.Query(":DATa:COMPosition:AVAILable?")
+		if err != nil {
+			return "", err
+		}
+		up := strings.ToUpper(raw)
+		if average {
+			if strings.Contains(up, "SINGULAR_YT") {
+				return "SINGULAR_YT", nil
+			}
+			if time.Now().After(deadline) {
+				return "", fmt.Errorf("average mode: no SINGULAR_YT waveform yet (%q)", strings.TrimSpace(raw))
+			}
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+		switch {
+		case strings.Contains(up, "COMPOSITE_YT"):
+			return "COMPOSITE_YT", nil
+		case strings.Contains(up, "SINGULAR_YT"):
+			return "SINGULAR_YT", nil
+		}
+		return "", fmt.Errorf("no usable waveform composition in %q", strings.TrimSpace(raw))
+	}
+}
+
 func dpoWaveform(i *Instrument, p *Profile, ch int) (*Waveform, error) {
 	src := p.Source(ch)
 	bits := p.WaveformBits
@@ -473,10 +533,19 @@ func dpoWaveform(i *Instrument, p *Profile, ch int) (*Waveform, error) {
 			return nil, fmt.Errorf("%s is off: enable it (configure_channel) before transferring", src)
 		}
 	}
+	if err := i.Command(":DATa:SOUrce " + src); err != nil {
+		return nil, err
+	}
+	// Average acquisitions are SINGULAR_YT; setting a composition the scope
+	// does not have makes WFMOutpre? fail ("Branch query failed") and CURVe?
+	// return nothing. Ask which composition is available for this source.
+	comp, err := dpoComposition(i)
+	if err != nil {
+		return nil, err
+	}
 	for _, c := range []string{
-		":DATa:SOUrce " + src,
 		":DATa:RESOlution FULL",
-		":DATa:COMPosition COMPOSITE_YT",
+		":DATa:COMPosition " + comp,
 		":DATa:ENCdg RPBinary",
 		":DATa:WIDth " + strconv.Itoa(width),
 		":DATa:STARt 1",
