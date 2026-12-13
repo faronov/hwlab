@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -69,7 +71,7 @@ func TestParseIDN(t *testing.T) {
 	if p := ParseIDN("garbage"); p.Manufacturer != "garbage" || p.Model != "" {
 		t.Fatalf("%+v", p)
 	}
-	if Detect(i).ID != "rigol" || Detect(ParseIDN("Siglent Technologies,SDS1104X-E,1,2")).ID != "siglent" || Detect(ParseIDN("ACME,X,1,2")).ID != "generic" {
+	if Detect(i).ID != "rigol" || Detect(ParseIDN("Siglent Technologies,SDS1104X-E,1,2")).ID != "siglent" || Detect(ParseIDN("TEKTRONIX,DPO2024B,C032245,CF:91.1CT")).ID != "tektronix" || Detect(ParseIDN("ACME,X,1,2")).ID != "generic" {
 		t.Fatal("profile detection")
 	}
 }
@@ -493,6 +495,54 @@ func TestParseFloatEchoedHeader(t *testing.T) {
 	}
 	if _, err := parseFloat("OFF"); err == nil {
 		t.Fatal("OFF parsed as a number")
+	}
+}
+
+func TestDPOPreamble(t *testing.T) {
+	positional := `1;8;BIN;RP;MSB;"Ch1, DC coupling, 2.000V/div, 1.000ms/div, 1250000 points, Sample mode";1250000;Y;"s";8.0000E-9;-4.9824E-3;0;"V";80.0000E-3;98.5000;0.0E+0;COMPOSITE_YT;1250000;200000000`
+	m := parseDPOPreamble(positional)
+	if m["BYT_NR"] != "1" || m["ENCDG"] != "BIN" || m["BN_FMT"] != "RP" || m["NR_PT"] != "1250000" ||
+		m["XUNIT"] != "s" || m["YUNIT"] != "V" || m["COMPOSITION"] != "COMPOSITE_YT" {
+		t.Fatalf("positional parse: %v", m)
+	}
+	if x, err := dpoNumber(m, "XINCR"); err != nil || x != 8e-9 {
+		t.Fatalf("XINCR %v %v", x, err)
+	}
+	keyed := `:WFMOUTPRE:BYT_NR 1;BIT_NR 8;ENCDG BINARY;BN_FMT RP;BYT_OR MSB;WFID "Ch1, DC coupling";NR_PT 1250000;PT_FMT Y;XUNIT "s";XINCR 8.0000E-9;XZERO -4.9824E-3;PT_OFF 0;YUNIT "V";YMULT 80.0000E-3;YOFF 98.5000;YZERO 0.0E+0;COMPOSITION COMPOSITE_YT;RECORDLENGTH 1250000;FILTERFREQ 200000000`
+	k := parseDPOPreamble(keyed)
+	if k["BYT_NR"] != "1" || k["ENCDG"] != "BINARY" || k["WFID"] != "Ch1, DC coupling" || k["YOFF"] != "98.5000" {
+		t.Fatalf("keyed parse: %v", k)
+	}
+	if parts := splitSCPIList(`a;"b;c";d`); len(parts) != 3 || parts[1] != `"b;c"` {
+		t.Fatalf("split: %q", parts)
+	}
+}
+
+func TestDPOPreambleRejections(t *testing.T) {
+	pre := `1;8;ASC;RP;MSB;"Ch1";1200;Y;"s";1.0E-6;-6.0E-4;0;"V";40.0E-3;127;0;COMPOSITE_YT;1200;200000000`
+	i := NewInstrument(&seqTransport{replies: []string{"1\n", "1250000\n", pre + "\n"}})
+	if _, err := dpoWaveform(i, Tektronix(), 1); err == nil || !strings.Contains(err.Error(), "encoding") {
+		t.Fatalf("ASCII encoding accepted: %v", err)
+	}
+}
+
+func TestDPOScreenshotNeedsAUSBDrive(t *testing.T) {
+	i := NewInstrument(&seqTransport{replies: []string{"0.0E+0\n"}})
+	if _, _, err := dpoScreenshot(i); err == nil || !strings.Contains(err.Error(), "no writable USB drive") {
+		t.Fatalf("missing drive accepted: %v", err)
+	}
+}
+
+func TestReadTimeoutClassification(t *testing.T) {
+	etimedout := &os.PathError{Op: "read", Path: "/dev/usbtmc0", Err: syscall.ETIMEDOUT}
+	if !isReadTimeout(etimedout) {
+		t.Fatal("ETIMEDOUT from usbtmc must be classified as a read timeout")
+	}
+	if !isReadTimeout(os.ErrDeadlineExceeded) {
+		t.Fatal("os.ErrDeadlineExceeded must be classified as a read timeout")
+	}
+	if isReadTimeout(errors.New("other")) {
+		t.Fatal("unrelated error classified as a read timeout")
 	}
 }
 

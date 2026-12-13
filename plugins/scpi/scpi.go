@@ -236,7 +236,7 @@ func (p *Plugin) connect(e Entry, o options) (*device, error) {
 		pr, ok := scpi.ProfileByID(o.profile)
 		if !ok {
 			_ = inst.Close()
-			return nil, status.Errorf(codes.InvalidArgument, "profile %q: want rigol, siglent or generic", o.profile)
+			return nil, status.Errorf(codes.InvalidArgument, "profile %q: want rigol, siglent, tektronix or generic", o.profile)
 		}
 		prof = pr
 	}

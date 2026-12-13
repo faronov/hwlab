@@ -32,14 +32,14 @@ func NewScope(i *Instrument, p *Profile, channels int) *Scope {
 
 func (s *Scope) ready() error {
 	if s.P.Scopeless() {
-		return fmt.Errorf("no oscilloscope profile for this instrument (profile %q): use identify/command/query, or set profile: rigol|siglent in the device config", s.P.ID)
+		return fmt.Errorf("no oscilloscope profile for this instrument (profile %q): use identify/command/query, or set profile: rigol|siglent|tektronix in the device config", s.P.ID)
 	}
 	return nil
 }
 
 func (s *Scope) chanOK(ch int) error {
 	if ch < 1 || ch > s.Channels {
-		return fmt.Errorf("channel %d out of range 1..%d (set channels: N in the device config for other models)", ch, s.Channels)
+		return fmt.Errorf("channel %d out of range 1..%d (set channel_count: N in the device config for other models)", ch, s.Channels)
 	}
 	return nil
 }

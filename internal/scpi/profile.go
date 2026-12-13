@@ -1,6 +1,7 @@
 package scpi
 
 import (
+	"bytes"
 	"fmt"
 	"math"
 	"strconv"
@@ -52,7 +53,7 @@ type Profile struct {
 
 // Profiles lists the built-in profiles in matching order; Generic matches
 // everything and comes last.
-func Profiles() []*Profile { return []*Profile{Rigol(), Siglent(), Generic()} }
+func Profiles() []*Profile { return []*Profile{Rigol(), Siglent(), Tektronix(), Generic()} }
 
 // ProfileByID returns a built-in profile by id.
 func ProfileByID(id string) (*Profile, bool) {
@@ -271,6 +272,302 @@ func siglentWaveform(i *Instrument, p *Profile, ch int) (*Waveform, error) {
 		w.Volts[k] = float32(float64(int8(b))*(vdiv/25) - ofst)
 	}
 	return w, nil
+}
+
+// Tektronix is the DPO2000B-series profile, named for the DPO2024B. The
+// command set was checked against a real DPO2024B (firmware v1.56) in phase 0;
+// see docs/notes/scpi-tektronix-dso20xx.md.
+func Tektronix() *Profile {
+	return &Profile{
+		ID: "tektronix", Name: "Tektronix DPO2000B series (DPO2024B)",
+		Notes: []string{
+			"UNVALIDATED end to end: phase 0 confirmed the command set on a DPO2024B v1.56, but no complete profile capture/plot/measurement run is recorded yet",
+			"waveform transfer sets DATa:RESOlution FULL and reads the 100k/1M/1.25M point record; deep-memory/RAW and 16-bit data are not implemented",
+			"the probe setting is CH<x>:PRObe:GAIN (gain, 0.1 for a 10x probe); the scope layer reports and accepts the ratio",
+			"the timebase offset is HORizontal:DELay:TIMe (seconds); delay mode must be on for it to affect the display",
+			"screenshots use SAVe:IMAGe plus FILESystem:READFile and need a writable USB drive on E:",
+		},
+		Match: func(i IDN) bool {
+			// "DPO 2024B" and "DPO2024B" both occur in *IDN? replies.
+			model := strings.ToUpper(strings.ReplaceAll(i.Model, " ", ""))
+			return strings.Contains(strings.ToUpper(i.Manufacturer), "TEKTRONIX") &&
+				strings.HasPrefix(model, "DPO20") && strings.Contains(model, "B")
+		},
+		Source: func(ch int) string { return fmt.Sprintf("CH%d", ch) },
+		Chan:   func(ch int) string { return fmt.Sprintf(":CH%d", ch) },
+
+		ChanScale: ":SCAle", ChanOffset: ":OFFSet", ChanCoupling: ":COUPling", ChanProbe: ":PRObe:GAIN",
+		ProbeGain: true,
+		EnableCmd: func(ch int, on bool) string {
+			v := "OFF"
+			if on {
+				v = "ON"
+			}
+			return fmt.Sprintf(":SELect:CH%d %s", ch, v)
+		},
+		EnableQuery: func(ch int) string { return fmt.Sprintf(":SELect:CH%d?", ch) },
+
+		TimebaseScale: ":HORizontal:SCAle", TimebaseOffset: ":HORizontal:DELay:TIMe",
+		TrigSource: ":TRIGger:A:EDGE:SOUrce", TrigSlope: ":TRIGger:A:EDGE:SLOpe",
+		TrigLevel: ":TRIGger:A:LEVel", TrigSweep: ":TRIGger:A:MODe",
+		Slopes:     map[string]string{"rising": "RISe", "falling": "FALL"},
+		Sweeps:     map[string]string{"auto": "AUTO", "normal": "NORMal"},
+		Run:        ":ACQuire:STOPAfter RUNSTop;:ACQuire:STATE RUN",
+		Stop:       ":ACQuire:STATE STOP",
+		Single:     ":ACQuire:STOPAfter SEQuence;:ACQuire:STATE ON",
+		Force:      ":TRIGger FORCe",
+		TrigStatus: ":TRIGger:STATE?",
+		TrigStates: map[string]string{
+			"ARM": "waiting", "ARMED": "waiting", "READY": "waiting",
+			"TRIG": "triggered", "TRIGGER": "triggered",
+			"AUTO": "auto", "SAVE": "stopped", "SCAN": "running",
+		},
+
+		Measures: map[string]string{
+			"vpp": "PK2Pk", "vmax": "MAXimum", "vmin": "MINImum", "vavg": "MEAN", "vrms": "CRMs",
+			"frequency": "FREQuency", "period": "PERIod", "rise_time": "RISe", "fall_time": "FALL",
+			"pulse_width": "PWIdth", "neg_pulse_width": "NWIdth", "duty": "PDUty",
+		},
+		// The immediate measurement needs a source and a type before its value.
+		MeasureQuery: func(item, src string) string {
+			return ":MEASUrement:IMMed:SOUrce1 " + src +
+				";:MEASUrement:IMMed:TYPe " + item +
+				";:MEASUrement:IMMed:VALue?"
+		},
+
+		Waveform:   dpoWaveform,
+		Screenshot: dpoScreenshot,
+	}
+}
+
+// splitSCPIList splits a semicolon-separated SCPI reply, ignoring semicolons
+// inside double-quoted strings.
+func splitSCPIList(s string) []string {
+	var out []string
+	var b strings.Builder
+	quoted := false
+	for _, r := range s {
+		switch {
+		case r == '"':
+			quoted = !quoted
+			b.WriteRune(r)
+		case r == ';' && !quoted:
+			if part := strings.TrimSpace(b.String()); part != "" {
+				out = append(out, part)
+			}
+			b.Reset()
+		default:
+			b.WriteRune(r)
+		}
+	}
+	if part := strings.TrimSpace(b.String()); part != "" {
+		out = append(out, part)
+	}
+	return out
+}
+
+func unquoteSCPI(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		return s[1 : len(s)-1]
+	}
+	return s
+}
+
+// parseDPOPreamble parses WFMOutpre? in either the default positional form
+// (HEADer OFF) or the documented KEY value form (HEADer ON).
+func parseDPOPreamble(s string) map[string]string {
+	out := map[string]string{}
+	parts := splitSCPIList(s)
+	upper := strings.ToUpper(s)
+	keyed := strings.Contains(upper, "WFMOUTPRE:") || strings.Contains(upper, "BYT_NR ")
+	if keyed {
+		for _, part := range parts {
+			k, v, ok := strings.Cut(part, " ")
+			if !ok {
+				continue
+			}
+			key := strings.ToUpper(strings.TrimSpace(k))
+			if i := strings.LastIndexByte(key, ':'); i >= 0 {
+				key = key[i+1:]
+			}
+			out[key] = unquoteSCPI(v)
+		}
+		return out
+	}
+	names := []string{
+		"BYT_NR", "BIT_NR", "ENCDG", "BN_FMT", "BYT_OR", "WFID", "NR_PT", "PT_FMT",
+		"XUNIT", "XINCR", "XZERO", "PT_OFF", "YUNIT", "YMULT", "YOFF", "YZERO",
+		"COMPOSITION", "RECORDLENGTH", "FILTERFREQ",
+	}
+	for i, part := range parts {
+		if i >= len(names) {
+			break
+		}
+		out[names[i]] = unquoteSCPI(part)
+	}
+	return out
+}
+
+func dpoNumber(f map[string]string, key string) (float64, error) {
+	v, ok := f[key]
+	if !ok {
+		return 0, fmt.Errorf("preamble has no %s", key)
+	}
+	n, err := parseFloat(v)
+	if err != nil {
+		return 0, fmt.Errorf("preamble %s: %w", key, err)
+	}
+	if math.IsNaN(n) || math.IsInf(n, 0) {
+		return 0, fmt.Errorf("preamble %s is not finite", key)
+	}
+	return n, nil
+}
+
+const dpoScreenshotFile = "E:/HWLABSC.PNG"
+
+func dpoWaveform(i *Instrument, p *Profile, ch int) (*Waveform, error) {
+	src := p.Source(ch)
+	if p.EnableQuery != nil {
+		raw, err := i.Query(p.EnableQuery(ch))
+		if err != nil {
+			return nil, err
+		}
+		on := false
+		if n, err := parseFloat(raw); err == nil {
+			on = n != 0
+		} else {
+			on = strings.EqualFold(lastValue(raw), "ON")
+		}
+		if !on {
+			return nil, fmt.Errorf("%s is off: enable it (configure_channel) before transferring", src)
+		}
+	}
+	for _, c := range []string{
+		":DATa:SOUrce " + src,
+		":DATa:RESOlution FULL",
+		":DATa:COMPosition COMPOSITE_YT",
+		":DATa:ENCdg RPBinary",
+		":DATa:WIDth 1",
+		":DATa:STARt 1",
+	} {
+		if err := i.Command(c); err != nil {
+			return nil, err
+		}
+	}
+	recRaw, err := i.Query(":HORizontal:RECOrdlength?")
+	if err != nil {
+		return nil, err
+	}
+	rec, err := strconv.Atoi(lastValue(recRaw))
+	if err != nil || rec <= 0 {
+		return nil, fmt.Errorf("record length %q is not a positive integer", strings.TrimSpace(recRaw))
+	}
+	if err := i.Command(fmt.Sprintf(":DATa:STOP %d", rec)); err != nil {
+		return nil, err
+	}
+	pre, err := i.Query(":WFMOutpre?")
+	if err != nil {
+		return nil, err
+	}
+	f := parseDPOPreamble(pre)
+	if bytn := strings.TrimSpace(f["BYT_NR"]); bytn != "1" {
+		return nil, fmt.Errorf("instrument reports %q bytes per point, want 1: %q", bytn, pre)
+	}
+	if enc := strings.ToUpper(f["ENCDG"]); enc != "BIN" && enc != "BINARY" {
+		return nil, fmt.Errorf("instrument reports data encoding %q after RPBinary was requested: %q", enc, pre)
+	}
+	if bf := strings.ToUpper(f["BN_FMT"]); bf != "RP" {
+		return nil, fmt.Errorf("instrument reports binary format %q after RPBinary was requested: %q", bf, pre)
+	}
+	if pt := strings.ToUpper(f["PT_FMT"]); pt != "Y" {
+		return nil, fmt.Errorf("instrument reports point format %q, want Y: set the acquisition mode to sample: %q", pt, pre)
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(f["NR_PT"]))
+	if err != nil || n <= 0 {
+		return nil, fmt.Errorf("preamble NR_PT %q is not a positive integer: %q", f["NR_PT"], pre)
+	}
+	xinc, err := dpoNumber(f, "XINCR")
+	if err != nil {
+		return nil, err
+	}
+	xzero, err := dpoNumber(f, "XZERO")
+	if err != nil {
+		return nil, err
+	}
+	ymul, err := dpoNumber(f, "YMULT")
+	if err != nil {
+		return nil, err
+	}
+	yzero, err := dpoNumber(f, "YZERO")
+	if err != nil {
+		return nil, err
+	}
+	yoff, err := dpoNumber(f, "YOFF")
+	if err != nil {
+		return nil, err
+	}
+	if xinc <= 0 {
+		return nil, fmt.Errorf("preamble XINCR %v is not positive", xinc)
+	}
+	if ymul == 0 {
+		return nil, fmt.Errorf("preamble YMULT is zero: the instrument reports unknown vertical scaling")
+	}
+	data, _, err := i.QueryBinary(":CURVe?")
+	if err != nil {
+		return nil, err
+	}
+	if len(data) != n {
+		return nil, fmt.Errorf("curve has %d points, preamble says %d", len(data), n)
+	}
+	w := &Waveform{Channel: ch, Source: src, T0: xzero, DT: xinc, Volts: make([]float32, len(data))}
+	for k, b := range data {
+		w.Volts[k] = float32((float64(b)-yoff)*ymul + yzero)
+	}
+	return w, nil
+}
+
+func dpoScreenshot(i *Instrument) ([]byte, string, error) {
+	raw, err := i.Query(":FILESystem:FREESpace?")
+	if err != nil {
+		return nil, "", err
+	}
+	free, err := parseFloat(raw)
+	if err != nil {
+		return nil, "", fmt.Errorf("FILESystem:FREESpace?: %w", err)
+	}
+	if free <= 0 {
+		return nil, "", fmt.Errorf("no writable USB drive on E: (FILESystem:FREESpace? = %s)", strings.TrimSpace(raw))
+	}
+	orig, err := i.Query(":SAVe:IMAGe:FILEFormat?")
+	if err != nil {
+		return nil, "", err
+	}
+	orig = lastValue(orig)
+	if err := i.Command(":SAVe:IMAGe:FILEFormat PNG"); err != nil {
+		return nil, "", err
+	}
+	defer func() {
+		if orig != "" {
+			_ = i.Command(":SAVe:IMAGe:FILEFormat " + orig)
+		}
+	}()
+	if err := i.Command(`:SAVe:IMAGe "` + dpoScreenshotFile + `"`); err != nil {
+		return nil, "", err
+	}
+	defer func() { _ = i.Command(`:FILESystem:DELEte "` + dpoScreenshotFile + `"`) }()
+	if _, err := i.Query("*OPC?"); err != nil {
+		return nil, "", err
+	}
+	b, err := i.QueryRaw(`:FILESystem:READFile "`+dpoScreenshotFile+`"`, 1500*time.Millisecond, 16<<20)
+	if err != nil {
+		return nil, "", err
+	}
+	mime := sniffImage(b)
+	if mime == "image/png" {
+		b = bytes.TrimRight(b, "\r\n")
+	}
+	return b, mime, nil
 }
 
 // sniffImage names the image type from its magic bytes.
