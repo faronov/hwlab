@@ -247,6 +247,24 @@ func TestCaptureUsesOneStreamPerChannel(t *testing.T) {
 	}
 }
 
+func TestWaveformBitsOption(t *testing.T) {
+	o, err := parseOptions(map[string]any{"waveform_bits": 16.0})
+	if err != nil || o.waveformBits != 16 {
+		t.Fatalf("waveform_bits: %+v %v", o, err)
+	}
+	if _, err := parseOptions(map[string]any{"waveform_bits": 12.0}); err == nil {
+		t.Fatal("waveform_bits 12 accepted")
+	}
+	p, _, id := fakePlugin(t, "tektronix")
+	if err := p.OpenDevice(context.Background(), id, map[string]any{"waveform_bits": 16.0}); err != nil {
+		t.Fatal(err)
+	}
+	d := p.device(id)
+	if d == nil || d.scope.P.WaveformBits != 16 {
+		t.Fatalf("profile bits: %+v", d)
+	}
+}
+
 func TestCaptureValidation(t *testing.T) {
 	p, f, id := fakePlugin(t, "rigol")
 	dir := t.TempDir()

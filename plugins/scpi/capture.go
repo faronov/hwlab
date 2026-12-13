@@ -170,6 +170,9 @@ func (p *Plugin) StartCapture(ctx context.Context, req pluginsdk.CaptureRequest,
 	go c.run(ctx)
 
 	attrs := map[string]string{"profile": d.scope.P.ID, "profile_validated": fmt.Sprint(d.scope.P.Validated && !c.synth), "unit": "V"}
+	if d.scope.P.WaveformBits != 0 {
+		attrs["waveform_bits"] = fmt.Sprint(d.scope.P.WaveformBits)
+	}
 	if c.synth {
 		attrs["synthetic"] = "true"
 	}

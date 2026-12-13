@@ -594,6 +594,25 @@ func TestReadTimeoutClassification(t *testing.T) {
 	}
 }
 
+func TestTektronix16BitFake(t *testing.T) {
+	p := Tektronix()
+	p.WaveformBits = 16
+	s, f := fakeScope(t, p)
+	w, err := s.Waveform(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(w.Volts) != fakePoints || w.DT <= 0 {
+		t.Fatalf("%d points dt %v", len(w.Volts), w.DT)
+	}
+	if sp := w.Stats(); math.Abs(sp.Max-1.0) > 0.05 || math.Abs(sp.Min+1.0) > 0.05 {
+		t.Fatalf("16-bit amplitude %+v", sp)
+	}
+	if q, _, err := s.I.ErrorQueue(); err != nil || q != 0 {
+		t.Fatalf("unexpected instrument errors %d %v (log %v)", q, err, f.Log())
+	}
+}
+
 func TestRigolPreambleRejections(t *testing.T) {
 	for name, pre := range map[string]string{
 		"short":      "0,0,1200",

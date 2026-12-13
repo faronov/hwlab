@@ -240,6 +240,9 @@ func (p *Plugin) connect(e Entry, o options) (*device, error) {
 		}
 		prof = pr
 	}
+	if o.waveformBits == 16 {
+		prof.WaveformBits = 16
+	}
 	return &device{id: e.ID, entry: e, inst: inst, idn: idn, scope: scpi.NewScope(inst, prof, o.channels), opts: o}, nil
 }
 
@@ -302,16 +305,17 @@ func (p *Plugin) lease(id string, cfg map[string]any) (*device, func(), error) {
 
 // options are the device-level settings.
 type options struct {
-	timeout  time.Duration
-	profile  string
-	channels int
+	timeout      time.Duration
+	profile      string
+	channels     int
+	waveformBits int
 }
 
 // deviceKeys and captureKeys are the settings of the plugin. The core hands the
 // same configuration map to open and to capture, so each side tolerates the
 // other's keys, but a key in neither set is a typo.
 var (
-	deviceKeys  = []string{"timeout_ms", "profile", "channel_count"}
+	deviceKeys  = []string{"timeout_ms", "profile", "channel_count", "waveform_bits"}
 	captureKeys = []string{"channels", "trigger", "trigger_timeout_s", "screenshot", "waveform"}
 )
 
@@ -360,6 +364,14 @@ func parseOptions(cfg map[string]any) (options, error) {
 		o.profile = strings.ToLower(s)
 	} else if _, present := cfg["profile"]; present {
 		return o, fmt.Errorf("profile must be a string")
+	}
+	if v, ok, err := optNumber(cfg, "waveform_bits"); err != nil {
+		return o, err
+	} else if ok {
+		if v != 8 && v != 16 {
+			return o, fmt.Errorf("waveform_bits %v: want 8 or 16", v)
+		}
+		o.waveformBits = int(v)
 	}
 	return o, nil
 }

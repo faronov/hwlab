@@ -281,13 +281,49 @@ attempt was accepted but stored only CH1 before wedging. Use CH1-CH4 at
 Run one invocation at a time and give acquire-and-export captures enough
 duration.
 
+### 16-bit waveform transfer
+
+A `waveform_bits: 16` option was added to the capture config. In sample mode
+the instrument returns a valid 16-bit RP-binary block:
+
+```text
+:WFMOutpre:BYT_Nr? -> 2
+:WFMOutpre:BIT_Nr? -> 16
+:WFMOutpre:BYT_Or? -> MSB
+```
+
+A 125,000-point capture with `waveform_bits=16` completed and its stream
+metadata recorded `waveform_bits=16`. However, the low byte was zero: sampling
+the CSV gave only 66 distinct values, the same effective resolution as the
+8-bit transfer. The 16-bit option is therefore wired through and works, but
+sample mode adds no resolution.
+
+Retesting with averaging enabled:
+
+```text
+:ACQuire:MODe AVErage
+:ACQuire:NUMAVg 16
+```
+
+`WFMOutpre?` returned only the transmission parameters:
+
+```text
+2;16;BIN;RP;MSB
+```
+
+with no `NR_PT`, `PT_FMT`, `XINCR`, `YMULT` or `YOFF`; `WFMOutpre:NR_Pt?` timed
+out and wedged USBTMC. No averaging 16-bit capture could be produced. Averaging
+was restored to `SAMple` afterwards.
+
 ## Remaining unverified
 
 - DPO2000B models/options other than this DPO2024B v1.56.
 - CH1-CH4 at 1.25 Mpoints (not selectable: 1,250,000 is coerced to 1,000,000
   with four channels, and the earlier accepted attempt stored only CH1).
 - Deep memory beyond 1.25 Mpoints.
-- 16-bit waveform transfer.
+- Meaningful 16-bit resolution: sample mode returns a zero low byte, and the
+  averaging 16-bit path currently returns only transmission parameters / times
+  out.
 - Absolute accuracy against a calibrated source (the screen comparison above
   is consistency evidence, not calibration).
 

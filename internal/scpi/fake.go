@@ -385,11 +385,20 @@ func (f *Fake) tekPreamble() string {
 	if scale == 0 {
 		scale = 1
 	}
-	return fmt.Sprintf("1;8;BIN;RP;MSB;\"%s, DC coupling, 1.000V/div, 1.000ms/div, %d points, Sample mode\";%d;Y;\"s\";1.0E-6;-6.0E-4;0;\"V\";%.9E;127.0E0;0.0E0;COMPOSITE_YT;%d;200000000",
-		f.src, fakePoints, fakePoints, scale/25, fakePoints)
+	bits := f.p.WaveformBits
+	if bits == 0 {
+		bits = 8
+	}
+	width := bits / 8
+	ymul, yoff := scale/25, 127.0
+	if bits == 16 {
+		ymul, yoff = ymul/256, 127*256
+	}
+	return fmt.Sprintf("%d;%d;BIN;RP;MSB;\"%s, DC coupling, 1.000V/div, 1.000ms/div, %d points, Sample mode\";%d;Y;\"s\";1.0E-6;-6.0E-4;0;\"V\";%.9E;%.4f;0.0E0;COMPOSITE_YT;%d;200000000",
+		width, bits, f.src, fakePoints, fakePoints, ymul, yoff, fakePoints)
 }
 
-// tekWaveform answers CURVe? with RP binary bytes (0..255, center 127).
+// tekWaveform answers CURVe? with RP binary samples (8 or 16 bit).
 func (f *Fake) tekWaveform() []byte {
 	ch := f.channelOf(f.src)
 	amp := f.amp(f.src)
@@ -398,6 +407,21 @@ func (f *Fake) tekWaveform() []byte {
 		scale = 1
 	}
 	step := scale / 25
+	bits := f.p.WaveformBits
+	if bits == 0 {
+		bits = 8
+	}
+	if bits == 16 {
+		out := make([]byte, fakePoints*2)
+		for i := 0; i < fakePoints; i++ {
+			v := amp * math.Sin(2*math.Pi*FakeFreq*(float64(i)*1e-6))
+			code := math.Round(v/(step/256)) + 127*256
+			code = math.Max(0, math.Min(65535, code))
+			out[2*i] = byte(int(code) >> 8)
+			out[2*i+1] = byte(int(code))
+		}
+		return out
+	}
 	out := make([]byte, fakePoints)
 	for i := range out {
 		v := amp * math.Sin(2*math.Pi*FakeFreq*(float64(i)*1e-6))

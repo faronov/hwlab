@@ -35,7 +35,11 @@ type Profile struct {
 	EnableQuery func(ch int) string
 	// ProbeGain is true when the probe command takes a gain (output divided by
 	// input, 0.1 for a 10x probe) instead of a ratio.
-	ProbeGain                                   bool
+	ProbeGain bool
+	// WaveformBits selects an instrument-specific waveform transfer width. Zero
+	// means the profile default (8 for Tektronix). Only profiles that decode the
+	// width themselves use it.
+	WaveformBits                                int
 	TimebaseScale, TimebaseOffset               string
 	TrigSource, TrigSlope, TrigLevel, TrigSweep string
 	Slopes, Sweeps                              map[string]string
@@ -282,9 +286,9 @@ func Tektronix() *Profile {
 		ID: "tektronix", Name: "Tektronix DPO2000B series (DPO2024B)",
 		Validated: true,
 		Notes: []string{
-			"validated on one DPO2024B v1.56 (2026-12-13): single- and multi-channel capture (CH1-CH3 at 1.25 Mpoints, CH1-CH4 at 1 Mpoint), trigger none and single, CSV, plot, screenshot and immediate measurements; see docs/notes/scpi-dpo2024b-phase6-results.md",
+			"validated on one DPO2024B v1.56 (2026-12-13): single- and multi-channel capture (CH1-CH3 at 1.25 Mpoints, CH1-CH4 at 1 Mpoint), trigger none and single, CSV, plot, screenshot and immediate measurements; see docs/notes/scpi-dpo2024b-results.md",
 			"CH1-CH4 at 1.25 Mpoints is not validated: with four channels the scope coerces 1,250,000 to 1,000,000, and an earlier accepted full-record attempt stored only CH1",
-			"other DPO2000B models/options, deep-memory/RAW and 16-bit data remain unverified",
+			"other DPO2000B models/options and deep-memory/RAW remain unverified; waveform_bits=16 works in sample mode but the low byte is zero, and 16-bit averaging returns only transmission parameters",
 			"waveform transfer sets DATa:RESOlution FULL and reads the 100k/1M/1.25M point record",
 			"the probe setting is CH<x>:PRObe:GAIN (gain, 0.1 for a 10x probe); the scope layer reports and accepts the ratio",
 			"the timebase offset is HORizontal:DELay:TIMe (seconds); delay mode must be on for it to affect the display",
@@ -431,6 +435,14 @@ const dpoScreenshotFile = "E:/HWLABSC.PNG"
 
 func dpoWaveform(i *Instrument, p *Profile, ch int) (*Waveform, error) {
 	src := p.Source(ch)
+	bits := p.WaveformBits
+	if bits == 0 {
+		bits = 8
+	}
+	if bits != 8 && bits != 16 {
+		return nil, fmt.Errorf("unsupported waveform width %d bits (want 8 or 16)", bits)
+	}
+	width := bits / 8
 	if p.EnableQuery != nil {
 		raw, err := i.Query(p.EnableQuery(ch))
 		if err != nil {
@@ -451,7 +463,7 @@ func dpoWaveform(i *Instrument, p *Profile, ch int) (*Waveform, error) {
 		":DATa:RESOlution FULL",
 		":DATa:COMPosition COMPOSITE_YT",
 		":DATa:ENCdg RPBinary",
-		":DATa:WIDth 1",
+		":DATa:WIDth " + strconv.Itoa(width),
 		":DATa:STARt 1",
 	} {
 		if err := i.Command(c); err != nil {
@@ -474,8 +486,15 @@ func dpoWaveform(i *Instrument, p *Profile, ch int) (*Waveform, error) {
 		return nil, err
 	}
 	f := parseDPOPreamble(pre)
-	if bytn := strings.TrimSpace(f["BYT_NR"]); bytn != "1" {
-		return nil, fmt.Errorf("instrument reports %q bytes per point, want 1: %q", bytn, pre)
+	if bytn := strings.TrimSpace(f["BYT_NR"]); bytn != strconv.Itoa(width) {
+		return nil, fmt.Errorf("instrument reports %q bytes per point, want %d: %q", bytn, width, pre)
+	}
+	if bitn := strings.TrimSpace(f["BIT_NR"]); bitn != strconv.Itoa(bits) {
+		return nil, fmt.Errorf("instrument reports %q bits per point, want %d: %q", bitn, bits, pre)
+	}
+	order := strings.ToUpper(strings.TrimSpace(f["BYT_OR"]))
+	if order != "MSB" && order != "LSB" {
+		return nil, fmt.Errorf("instrument reports byte order %q, want MSB or LSB: %q", f["BYT_OR"], pre)
 	}
 	if enc := strings.ToUpper(f["ENCDG"]); enc != "BIN" && enc != "BINARY" {
 		return nil, fmt.Errorf("instrument reports data encoding %q after RPBinary was requested: %q", enc, pre)
@@ -520,12 +539,23 @@ func dpoWaveform(i *Instrument, p *Profile, ch int) (*Waveform, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(data) != n {
-		return nil, fmt.Errorf("curve has %d points, preamble says %d", len(data), n)
+	if len(data) != n*width {
+		return nil, fmt.Errorf("curve has %d bytes, want %d points x %d bytes", len(data), n, width)
 	}
-	w := &Waveform{Channel: ch, Source: src, T0: xzero, DT: xinc, Volts: make([]float32, len(data))}
-	for k, b := range data {
-		w.Volts[k] = float32((float64(b)-yoff)*ymul + yzero)
+	w := &Waveform{Channel: ch, Source: src, T0: xzero, DT: xinc, Volts: make([]float32, n)}
+	for k := 0; k < n; k++ {
+		var raw uint16
+		if width == 1 {
+			raw = uint16(data[k])
+		} else {
+			lo, hi := data[2*k], data[2*k+1]
+			if order == "MSB" {
+				raw = uint16(hi) | uint16(lo)<<8
+			} else {
+				raw = uint16(lo) | uint16(hi)<<8
+			}
+		}
+		w.Volts[k] = float32((float64(raw)-yoff)*ymul + yzero)
 	}
 	return w, nil
 }
