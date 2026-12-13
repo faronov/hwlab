@@ -186,6 +186,82 @@ streams and CSVs confirm the per-channel fix on real hardware.
 After the capture, `SCPI.identify` still answered and `:ALLEv?` returned
 "No events to report". CH3 was then disabled again.
 
+### Four-channel capture, CH1-CH4
+
+All four channels were enabled (2 V/div each) and the scope's record length
+was 125,000 points. A four-channel experiment produced:
+
+```text
+status:    complete
+samples:   500,000 (4 x 125,000)
+streams:   analog-ch1, analog-ch2, analog-ch3, analog-ch4
+window:    6.333161 ms .. 16.333161 ms (80 ns/sample)
+artifacts: waveform-ch1.csv, waveform-ch2.csv,
+           waveform-ch3.csv, waveform-ch4.csv (about 1.9 MB each)
+           screenshot.png (480x234)
+plot:      scope.svg
+duration:  5.3 s
+```
+
+`waveform measure` kept all four channels separate:
+
+```text
+CH1: 125,000 samples, 80 ns/sample, vpp 5.28 V, 1041.28 Hz, duty 50.0 %
+CH2: 125,000 samples, 80 ns/sample, vpp 5.20 V, 1041.28 Hz, duty 50.0 %
+CH3: 125,000 samples, 80 ns/sample, vpp 5.12 V, 1041.40 Hz, duty 50.0 %
+CH4: 125,000 samples, 80 ns/sample, vpp 5.20 V, 1040.96 Hz, duty 50.0 %
+```
+
+The screenshot shows all four channels enabled, 1.00 ms/div and 1.04128 kHz.
+Afterwards `SCPI.identify` still answered and `:ALLEv?` returned
+"No events to report".
+
+### Four-channel full record, CH1-CH4
+
+With a 1,000,000-point record and `trigger=single`, all four channels were
+captured:
+
+```text
+status:    complete
+samples:   4,000,000 (4 x 1,000,000)
+streams:   analog-ch1, analog-ch2, analog-ch3, analog-ch4
+window:    100.199299 ms .. 102.199299 ms (2 ns/sample)
+artifacts: waveform-ch1.csv ... waveform-ch4.csv (15-17 MB each)
+           screenshot.png (480x234)
+plot:      scope.svg
+duration:  13.4 s
+```
+
+`waveform measure`:
+
+```text
+CH1: 1,000,000 samples, vpp 5.24 V, 1041.12 Hz, duty 50.0 %
+CH2: 1,000,000 samples, vpp 5.16 V, 1041.12 Hz, duty 50.0 %
+CH3: 1,000,000 samples, vpp 5.16 V, 1041.12 Hz, duty 50.0 %
+CH4: 1,000,000 samples, vpp 5.20 V, 1041.12 Hz, duty 50.0 %
+```
+
+The screenshot shows all four channels, 200 us/div and 1.04127 kHz. The
+device still answered afterwards and `:ALLEv?` reported no events.
+
+### Stale first channel after a single trigger
+
+The first 1 Mpoint four-channel capture produced a flat CH1 record while the
+screenshot showed a valid CH1 signal. A second `CURVe?` on CH1 returned the
+correct data, and adding a 500 ms settle after the trigger wait made the first
+capture valid. The SCPI plugin now waits `triggerSettle` for the Tektronix
+profile after a single acquisition, before starting the waveform transfers.
+The settle is applied before the timestamp anchor is used for the trace, so it
+does not shift the recorded time axis.
+
+### Remaining full-record limitation
+
+CH1-CH4 at **1,250,000 points** is not selectable on this unit in the current
+four-channel state: setting `HORizontal:RECOrdlength 1250000` is coerced back
+to `1000000` (observed after a reset). An earlier 1.25 Mpoint four-channel
+attempt was accepted but stored only CH1 before wedging. Use CH1-CH4 at
+1,000,000 points, CH1-CH3 at 1,250,000 points, or CH1-CH4 at 125,000 points.
+
 ### Earlier wedge causes
 
 1. **Parallel invocations.** Earlier, `channels` and `timebase`/`trigger` were
@@ -208,6 +284,8 @@ duration.
 ## Remaining unverified
 
 - DPO2000B models/options other than this DPO2024B v1.56.
+- CH1-CH4 at 1.25 Mpoints (not selectable: 1,250,000 is coerced to 1,000,000
+  with four channels, and the earlier accepted attempt stored only CH1).
 - Deep memory beyond 1.25 Mpoints.
 - 16-bit waveform transfer.
 - Absolute accuracy against a calibrated source (the screen comparison above

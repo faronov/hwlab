@@ -34,11 +34,11 @@ docs/notes/scpi-dpo2024b-phase6-results.md).
   contradictory channel naming (Siglent `C1` versus `CHAN1`), so Rigol and
   Siglent remain unvalidated end to end and are flagged `Validated=false`. The
   Tektronix DPO2000B profile has partial hardware validation: single- and
-  multi-channel capture (CH1-CH3) with trigger none and single, 1.25 Mpoint
-  waveforms, CSV, plot, screenshot and immediate measurements on one DPO2024B
-  v1.56. Other DPO2000B models/options, deep memory and 16-bit transfer are
-  still unverified. Synthetic fake sessions never report a profile as
-  validated, even when the real profile has hardware evidence.
+  multi-channel capture (CH1-CH4; CH1-CH3 at 1.25 Mpoints, CH1-CH4 at 1 Mpoint)
+  with trigger none and single, CSV, plot, screenshot and immediate measurements
+  on one DPO2024B v1.56. Other DPO2000B models/options, deep memory and 16-bit
+  transfer are still unverified. Synthetic fake sessions never report a profile
+  as validated, even when the real profile has hardware evidence.
 - **Safety.** Reads (`query`, `query_binary`, `channels`, `timebase`, `trigger`,
   `trigger_status`, `measure`, `waveform`) are SAFE. Anything that changes the
   instrument (`command`, `configure_channel`, `set_timebase`, `set_trigger`,

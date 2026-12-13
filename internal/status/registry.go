@@ -164,10 +164,10 @@ func Registry() []Entry {
 				Dependency: DepNative, Cgo: "no",
 				Verified: []string{
 					"command set against the simulator",
-					"phase 6 on one DPO2024B v1.56: single- and multi-channel capture (CH1-CH3), trigger none and single, 1,250,000 points per channel, separate analog-chN streams, CSV, plot, PNG screenshot and immediate measurements",
+					"phase 6 on one DPO2024B v1.56: single- and multi-channel capture (CH1-CH3 at 1,250,000 points each, CH1-CH4 at 1,000,000 points each), trigger none and single, separate analog-chN streams, CSV, plot, PNG screenshot and immediate measurements",
 					"screen comparison: 1.04124 kHz, 50 % duty, 4.88 V amplitude; CSV base levels 5.00/0.12 V, 1.04153 kHz, 50.0 % duty; no instrument events",
 				},
-				Unverified: []string{"other DPO2000B models and options", "deep memory beyond 1.25 Mpoints", "16-bit transfer"},
+				Unverified: []string{"other DPO2000B models and options", "CH1-CH4 at 1.25 Mpoints (coerced to 1,000,000 with four channels; the earlier accepted full-record attempt stored only CH1)", "deep memory beyond 1.25 Mpoints", "16-bit transfer"},
 			},
 		}},
 		{Plugin: "cmsisdap", Title: "CMSIS-DAP v2 (bulk) / v1 (HID) probe: native SWD + generic Cortex-M; real probes BL702-DAPLink (no target) and the LP-XDS110ET HID interface (CC2340 target)", Backends: []Backend{{

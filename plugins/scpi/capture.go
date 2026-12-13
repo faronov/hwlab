@@ -29,6 +29,11 @@ const (
 	maxChunk       = 50_000 // samples per analog event
 	defaultTrigger = 10 * time.Second
 	emitTimeout    = 5 * time.Second
+	// triggerSettle lets the acquisition memory settle before the first
+	// waveform transfer. Without it, the first CURVe? after a single trigger
+	// can return the previous (often flat) record while the later channels
+	// already show the new one.
+	triggerSettle = 500 * time.Millisecond
 )
 
 // capSettings are the capture-level settings.
@@ -207,6 +212,13 @@ func (c *capture) run(ctx context.Context) {
 		}
 		c.waited = time.Since(t0)
 		ref = c.req.Clock.Now()
+		if c.dev.scope.P.ID == "tektronix" {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(triggerSettle):
+			}
+		}
 		c.refMode = "trigger"
 	}
 	if c.cs.waveform {

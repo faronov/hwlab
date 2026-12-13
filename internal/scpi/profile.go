@@ -282,7 +282,8 @@ func Tektronix() *Profile {
 		ID: "tektronix", Name: "Tektronix DPO2000B series (DPO2024B)",
 		Validated: true,
 		Notes: []string{
-			"validated on one DPO2024B v1.56 (2026-12-13): single- and multi-channel capture (CH1-CH3), trigger none and single, full 1.25 Mpoint waveforms, CSV, plot, screenshot and immediate measurements; see docs/notes/scpi-dpo2024b-phase6-results.md",
+			"validated on one DPO2024B v1.56 (2026-12-13): single- and multi-channel capture (CH1-CH3 at 1.25 Mpoints, CH1-CH4 at 1 Mpoint), trigger none and single, CSV, plot, screenshot and immediate measurements; see docs/notes/scpi-dpo2024b-phase6-results.md",
+			"CH1-CH4 at 1.25 Mpoints is not validated: with four channels the scope coerces 1,250,000 to 1,000,000, and an earlier accepted full-record attempt stored only CH1",
 			"other DPO2000B models/options, deep-memory/RAW and 16-bit data remain unverified",
 			"waveform transfer sets DATa:RESOlution FULL and reads the 100k/1M/1.25M point record",
 			"the probe setting is CH<x>:PRObe:GAIN (gain, 0.1 for a 10x probe); the scope layer reports and accepts the ratio",
