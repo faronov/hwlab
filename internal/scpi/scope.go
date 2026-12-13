@@ -289,6 +289,10 @@ func (s *Scope) SetTimebase(scale, offset *float64) ([]string, error) {
 		if err := finite("offset", *offset); err != nil {
 			return nil, err
 		}
+		// The offset only moves the window with the delayed timebase on.
+		if s.P.DelayMode != "" {
+			cmds = append(cmds, s.P.DelayMode+" 1")
+		}
 		cmds = append(cmds, s.P.TimebaseOffset+" "+num(*offset))
 	}
 	if len(cmds) == 0 {

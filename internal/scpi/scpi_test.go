@@ -308,6 +308,31 @@ func fakeScope(t *testing.T, p *Profile) (*Scope, *Fake) {
 	return NewScope(i, p, 4), f
 }
 
+func TestSetTimebaseEnablesDelayMode(t *testing.T) {
+	s, _ := fakeScope(t, Tektronix())
+	off := 0.0005
+	cmds, err := s.SetTimebase(nil, &off)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cmds) != 2 || cmds[0] != ":HORizontal:DELay:MODe 1" || !strings.HasPrefix(cmds[1], ":HORizontal:DELay:TIMe") {
+		t.Fatalf("commands: %q", cmds)
+	}
+	if v, err := s.I.Query(":HORizontal:DELay:MODe?"); err != nil || lastValue(v) != "1" {
+		t.Fatalf("delay mode %q %v", v, err)
+	}
+	scale := 0.001
+	cmds, err = s.SetTimebase(&scale, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cmds {
+		if strings.Contains(c, "DELay:MODe") {
+			t.Fatalf("scale-only write sent %q", c)
+		}
+	}
+}
+
 func TestScopeAgainstFake(t *testing.T) {
 	for _, p := range []*Profile{Rigol(), Siglent(), Tektronix()} {
 		t.Run(p.ID, func(t *testing.T) {

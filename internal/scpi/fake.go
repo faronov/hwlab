@@ -84,6 +84,7 @@ func NewFake(p *Profile) *Fake {
 		f.set(":MEASUREMENT:IMMED:TYPE", "PERI")
 		f.set(":MEASUREMENT:IMMED:SOURCE1", p.Source(1))
 		f.set(":HORIZONTAL:DELAY:TIME", "0")
+		f.set(":HORIZONTAL:DELAY:MODE", "1")
 		f.set(":SAVE:IMAGE:FILEFORMAT", "PNG")
 		f.set(":HARDCOPY:INKSAVER", "1")
 		f.set(":FILESYSTEM:CWD", `"E:/"`)

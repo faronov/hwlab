@@ -179,6 +179,7 @@ func Registry() []Entry {
 					"acquisition modes: AVErage works after selecting the SINGULAR_YT composition; peak detect is available as COMPOSITE_ENV (PT_FMT ENV) in sample mode; ACQuire:MoDe HIRes is rejected with event 141",
 					"capture acquire_mode/average_count: sets ACQuire:MoDe and ACQuire:NUMAVg (16 when average_count is omitted), restores both afterwards; average with trigger single and waveform_bits=16 gave 311 distinct values over the full 125,000-point record",
 					"coupling GND write: read back GND, flat trace (0.12 Vpp) under an AUTO sweep against 5.28 Vpp for the live DC input, then DC restored",
+					"timebase delay mode: with HORizontal:DELay:MoDe 1 the offset moves the record (t0 = offset - 1 ms: -136 us -> -1136 us, +500 us -> -500 us); with mode 0 the offset reads 0 and is discarded, t0 at -200 us (10% pre-trigger); set_timebase now enables the mode before writing the offset (verified from mode 0: both commands sent, t0 -500 us)",
 					"screen comparison: 1.04124 kHz, 50 % duty, 4.88 V amplitude; CSV base levels 5.00/0.12 V, 1.04153 kHz, 50.0 % duty; no instrument events",
 				},
 				Unverified: []string{"other DPO2000B models and options", "CH1-CH4 at 1.25 Mpoints (coerced to 1,000,000 with four channels; the earlier accepted full-record attempt stored only CH1)", "deep memory beyond 1.25 Mpoints", "peak-detect envelope decoding (COMPOSITE_ENV min/max pairs are available but not decoded)"},

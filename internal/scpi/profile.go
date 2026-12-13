@@ -62,7 +62,10 @@ type Profile struct {
 	// empty queue; its errors are positive event codes (100 and up).
 	ErrorOK func(code int, msg string) bool
 	// Acquire selects sample or average acquisition, where supported.
-	Acquire                                     *AcquisitionSpec
+	Acquire *AcquisitionSpec
+	// DelayMode, when set, is the command that turns the delayed timebase on;
+	// SetTimebase sends it with " 1" before a timebase offset.
+	DelayMode                                   string
 	TimebaseScale, TimebaseOffset               string
 	TrigSource, TrigSlope, TrigLevel, TrigSweep string
 	Slopes, Sweeps                              map[string]string
@@ -315,7 +318,7 @@ func Tektronix() *Profile {
 			"acquisition modes are SAMple and AVErage only; HIRes is rejected, and peak detect is the COMPOSITE_ENV composition in sample mode, which this profile does not decode (min/max pairs); the capture acquire_mode/average_count settings set ACQuire:MoDe and ACQuire:NUMAVg (16 when omitted) and restore both afterwards",
 			"waveform transfer sets DATa:RESOlution FULL and reads the 100k/1M/1.25M point record",
 			"the probe setting is CH<x>:PRObe:GAIN (gain, 0.1 for a 10x probe); the scope layer reports and accepts the ratio",
-			"the timebase offset is HORizontal:DELay:TIMe (seconds); delay mode must be on for it to affect the display",
+			"the timebase offset is HORizontal:DELay:TIMe (seconds); a timebase offset write turns HORizontal:DELay:MODe on first, since the offset is ignored otherwise",
 			"screenshots use HARDCopy STARt (SAVe:IMAGe:FILEFormat PNG, HARDCopy:INKSaver OFF) and need no USB drive",
 		},
 		Match: func(i IDN) bool {
@@ -354,6 +357,7 @@ func Tektronix() *Profile {
 		EnableQuery: func(ch int) string { return fmt.Sprintf(":SELect:CH%d?", ch) },
 
 		TimebaseScale: ":HORizontal:SCAle", TimebaseOffset: ":HORizontal:DELay:TIMe",
+		DelayMode:  ":HORizontal:DELay:MODe",
 		TrigSource: ":TRIGger:A:EDGE:SOUrce", TrigSlope: ":TRIGger:A:EDGE:SLOpe",
 		TrigLevel: ":TRIGger:A:LEVel", TrigSweep: ":TRIGger:A:MODe",
 		Slopes:     map[string]string{"rising": "RISe", "falling": "FALL"},

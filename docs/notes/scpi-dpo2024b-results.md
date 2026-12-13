@@ -179,6 +179,26 @@ sent `:HORizontal:SCAle 0.001` and read back `0.001`, leaving the offset at
 `-0.000136`; `scale=0.0002` restored it. `SCPI.command check_error` then
 reported code 0.
 
+### Timebase delay mode
+
+`HORizontal:DELay:TIMe` only moves the acquisition window when
+`HORizontal:DELay:MODe` is on. With the 200 us/div (2 ms) window and a single
+acquisition:
+
+```text
+mode 1, offset -136 us -> t0 -1136 us
+mode 1, offset     0   -> t0 -1000 us
+mode 1, offset +500 us -> t0  -500 us      (t0 = offset - window/2)
+mode 0, offset +500 us -> offset reads 0, t0 -200 us (10% pre-trigger);
+                          the write is discarded
+```
+
+So the offset is meaningful only with delay mode on. The profile now sends
+`HORizontal:DELay:MODe 1` before a `DELay:TIMe` write. Rechecked from delay
+mode 0: `set_timebase offset=0.0005` sent both commands, read back mode 1 and
+`500 us`, and the trace moved to t0 `-500 us`. Restored to mode 1 with offset
+`-136 us` (t0 `-1136 us`).
+
 ### Trigger writes
 
 `Oscilloscope.set_trigger` had only been read. Setting all four values sent:

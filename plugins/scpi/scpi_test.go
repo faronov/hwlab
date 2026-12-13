@@ -202,6 +202,18 @@ func startCap(t *testing.T, p *Plugin, id string, cfg map[string]any, dir string
 	return c, sink, err
 }
 
+func waitLog(t *testing.T, f *scpi.Fake, want string) string {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		log := strings.Join(f.Log(), "\n")
+		if strings.Contains(log, want) || time.Now().After(deadline) {
+			return log
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func TestCaptureAverageMode(t *testing.T) {
 	p, f, id := fakePlugin(t, "tektronix")
 	dir := t.TempDir()
@@ -212,7 +224,8 @@ func TestCaptureAverageMode(t *testing.T) {
 	if err := c.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	log := strings.Join(f.Log(), "\n")
+	// The fake's net.Pipe may process the restore just after Wait returns.
+	log := waitLog(t, f, ":ACQuire:MODe SAM")
 	for _, want := range []string{":ACQuire:MODe AVE", ":ACQuire:NUMAVg 16", ":ACQuire:MODe SAM"} {
 		if !strings.Contains(log, want) {
 			t.Errorf("capture log lacks %q:\n%s", want, log)
