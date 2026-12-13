@@ -371,6 +371,23 @@ event 410, "Query INTERRUPTED". Use an explicit `timeout_ms` for that record;
 capture transfers with 60 s complete. The label "1.25 Mpoint actual record"
 comes from `HORizontal:ACQLENGTH?`, which reports `1.2500E+6` at 1 ms/div.
 
+### SCPI.query_binary
+
+`SCPI.query_binary` was checked with `:CURVe?` after setting the DATa source,
+composition, encoding, width and STOP:
+
+```text
+100-point window: bytes 100, prefix "", sha256 matches the base64 payload
+125,000 points:   bytes 125000, prefix "", no inline base64 (4 KiB limit
+                  note), preview_hex 64 chars
+```
+
+The 125,000-byte sha256 matched an independent raw read of the same stopped
+acquisition, stable across three reads. The method leaves the message stream
+in step: `check_error` reported code 0 straight afterwards. A raw reader that
+stops at the block end without consuming the trailing newline does leave event
+410, as the screenshot path once did.
+
 ### Error queue and check_error
 
 Tektronix does not implement the Keysight-style `:SYSTem:ERRor?`. Pending
