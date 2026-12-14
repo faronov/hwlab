@@ -17,23 +17,34 @@ import (
 	"github.com/faronov/hwlab/pkg/pluginsdk"
 )
 
-// StreamAnalog is the stream id of every waveform event.
+// StreamAnalog is the base stream id of waveform events. Each channel uses its
+// own stream (analog-ch1, analog-ch2, ...) so that sequential transfers are not
+// merged into one signal.
 const StreamAnalog = "analog"
+
+func analogStreamID(ch int) string { return fmt.Sprintf("%s-ch%d", StreamAnalog, ch) }
 
 const (
 	pollEvery      = 50 * time.Millisecond
 	maxChunk       = 50_000 // samples per analog event
 	defaultTrigger = 10 * time.Second
 	emitTimeout    = 5 * time.Second
+	// triggerSettle lets the acquisition memory settle before the first
+	// waveform transfer. Without it, the first CURVe? after a single trigger
+	// can return the previous (often flat) record while the later channels
+	// already show the new one.
+	triggerSettle = 500 * time.Millisecond
 )
 
 // capSettings are the capture-level settings.
 type capSettings struct {
-	channels   []int
-	trigger    string // "none" reads what the instrument holds; "single" arms and waits
-	trigWait   time.Duration
-	screenshot bool
-	waveform   bool
+	channels     []int
+	trigger      string // "none" reads what the instrument holds; "single" arms and waits
+	trigWait     time.Duration
+	screenshot   bool
+	waveform     bool
+	acquireMode  string // "" leaves the instrument's mode alone; "sample" or "average"
+	averageCount int    // 0 uses the profile default (16) in average mode
 }
 
 func parseCapture(cfg map[string]any, nch int) (capSettings, error) {
@@ -87,6 +98,28 @@ func parseCapture(cfg map[string]any, nch int) (capSettings, error) {
 		return cs, err
 	} else if b != nil {
 		cs.waveform = *b
+	}
+	if m, err := optString(cfg, "acquire_mode"); err != nil {
+		return cs, err
+	} else if m != "" {
+		if m != "sample" && m != "average" {
+			return cs, fmt.Errorf("acquire_mode %q: want sample or average", m)
+		}
+		cs.acquireMode = m
+	}
+	if v, ok, err := optNumber(cfg, "average_count"); err != nil {
+		return cs, err
+	} else if ok {
+		if cs.acquireMode != "average" {
+			return cs, errors.New("average_count needs acquire_mode: average")
+		}
+		if v != math.Trunc(v) || v < 2 || v > 512 {
+			return cs, fmt.Errorf("average_count %v: want an integer 2..512", v)
+		}
+		if n := int(v); n&(n-1) != 0 {
+			return cs, fmt.Errorf("average_count %v: want a power of two", v)
+		}
+		cs.averageCount = int(v)
 	}
 	if !cs.waveform && !cs.screenshot {
 		return cs, errors.New("nothing to capture: waveform and screenshot are both off")
@@ -160,13 +193,23 @@ func (p *Plugin) StartCapture(ctx context.Context, req pluginsdk.CaptureRequest,
 
 	go c.run(ctx)
 
-	attrs := map[string]string{"profile": d.scope.P.ID, "profile_validated": fmt.Sprint(d.scope.P.Validated), "unit": "V"}
+	attrs := map[string]string{"profile": d.scope.P.ID, "profile_validated": fmt.Sprint(d.scope.P.Validated && !c.synth), "unit": "V"}
+	if d.scope.P.WaveformBits != 0 {
+		attrs["waveform_bits"] = fmt.Sprint(d.scope.P.WaveformBits)
+	}
 	if c.synth {
 		attrs["synthetic"] = "true"
 	}
 	streams := []*pluginv1.StreamInfo{}
 	if cs.waveform {
-		streams = append(streams, &pluginv1.StreamInfo{StreamId: StreamAnalog, Kind: "analog", Attributes: attrs})
+		for _, ch := range cs.channels {
+			attrsForChannel := map[string]string{}
+			for k, v := range attrs {
+				attrsForChannel[k] = v
+			}
+			attrsForChannel["channel"] = fmt.Sprintf("CH%d", ch)
+			streams = append(streams, &pluginv1.StreamInfo{StreamId: analogStreamID(ch), Kind: "analog", Attributes: attrsForChannel})
+		}
 	}
 	return c, &pluginsdk.CaptureStart{Streams: streams}, nil
 }
@@ -184,6 +227,22 @@ func (c *capture) run(ctx context.Context) {
 	sc := c.dev.scope
 	ref := c.req.Clock.Now()
 	c.refMode = "read"
+	if c.cs.acquireMode != "" {
+		origMode, origAvg, err := sc.Acquisition()
+		if err != nil {
+			c.fail(fmt.Errorf("acquisition: %w", err))
+			return
+		}
+		if origMode == "average" {
+			defer func() { _ = sc.SetAcquisition(origMode, origAvg) }()
+		} else {
+			defer func() { _ = sc.SetAcquisition(origMode, 0) }()
+		}
+		if err := sc.SetAcquisition(c.cs.acquireMode, c.cs.averageCount); err != nil {
+			c.fail(fmt.Errorf("acquisition: %w", err))
+			return
+		}
+	}
 	if c.cs.trigger == "single" {
 		t0 := time.Now()
 		if _, err := sc.Acquire("single"); err != nil {
@@ -196,6 +255,13 @@ func (c *capture) run(ctx context.Context) {
 		}
 		c.waited = time.Since(t0)
 		ref = c.req.Clock.Now()
+		if c.dev.scope.P.ID == "tektronix" {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(triggerSettle):
+			}
+		}
 		c.refMode = "trigger"
 	}
 	if c.cs.waveform {
@@ -239,7 +305,7 @@ func (c *capture) oneChannel(ctx context.Context, ch int, ref int64) error {
 		if end > len(w.Volts) {
 			end = len(w.Volts)
 		}
-		ev := &pluginv1.Event{TimestampNs: first + int64(off)*periodNs, StreamId: StreamAnalog,
+		ev := &pluginv1.Event{TimestampNs: first + int64(off)*periodNs, StreamId: analogStreamID(ch),
 			Payload: &pluginv1.Event_Analog{Analog: &pluginv1.AnalogBatch{
 				SamplePeriodNs: periodNs, Channels: []string{name}, Unit: "V", Samples: w.Volts[off:end]}}}
 		ectx, cancel := context.WithTimeout(ctx, emitTimeout)
@@ -269,7 +335,7 @@ func (c *capture) oneChannel(ctx context.Context, ch int, ref int64) error {
 		return err
 	}
 	meta := map[string]string{"channel": fmt.Sprint(ch), "source": w.Source, "samples": fmt.Sprint(len(w.Volts)), "dt_s": fmt.Sprint(w.DT),
-		"t0_s": fmt.Sprint(w.T0), "profile": c.dev.scope.P.ID, "profile_validated": fmt.Sprint(c.dev.scope.P.Validated), "unit": "V"}
+		"t0_s": fmt.Sprint(w.T0), "profile": c.dev.scope.P.ID, "profile_validated": fmt.Sprint(c.dev.scope.P.Validated && !c.synth), "unit": "V"}
 	if w.Note != "" {
 		meta["note"] = w.Note
 	}

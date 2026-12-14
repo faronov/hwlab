@@ -141,6 +141,24 @@ func TestValidateArgs(t *testing.T) {
 	}
 }
 
+func TestValidateArgsSchemaNumber(t *testing.T) {
+	schema := `{"type":"object","properties":{"offset":{"type":"number"},"start":{"type":"integer"}}}`
+	if err := ValidateArgsWithSchema(schema, map[string]any{"offset": 0.2, "start": float64(5)}); err != nil {
+		t.Fatalf("number offset rejected: %v", err)
+	}
+	if err := ValidateArgsWithSchema(schema, map[string]any{"offset": 0.2, "start": 0.5}); err == nil {
+		t.Fatal("fractional integer-typed address accepted")
+	}
+	if err := ValidateArgs(map[string]any{"offset": 0.2}); err == nil {
+		t.Fatal("fractional offset accepted without a schema")
+	}
+	// The schema only re-types top-level arguments.
+	nested := map[string]any{"target": map[string]any{"offset": 0.2}}
+	if err := ValidateArgsWithSchema(schema, nested); err == nil {
+		t.Fatal("nested fractional offset accepted")
+	}
+}
+
 func TestResolveCLITextFollowsTheSchema(t *testing.T) {
 	schema := `{"type":"object","properties":{"address":{},"data":{"type":"string"},"length":{"type":"number"},"verify":{"type":"boolean"}}}`
 	args := map[string]any{

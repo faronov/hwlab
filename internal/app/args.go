@@ -52,7 +52,19 @@ func ParseUint64(s string) (uint64, error) {
 // negative or fractional addresses, unparsable address strings, address+length
 // overflowing 64 bits and oversized strings.
 func ValidateArgs(args map[string]any) error {
-	if err := walkArgs("args", args); err != nil {
+	return validateArgs(args, nil)
+}
+
+// ValidateArgsWithSchema is ValidateArgs, except that a top-level property the
+// schema declares as "number" is read as a number, not an address. A timebase
+// or channel offset may be fractional, while an address may not; with no
+// schema, or a property typed "integer", the address reading is kept.
+func ValidateArgsWithSchema(schema string, args map[string]any) error {
+	return validateArgs(args, schemaNumberKeys(schema))
+}
+
+func validateArgs(args map[string]any, numeric map[string]bool) error {
+	if err := walkArgs("args", args, numeric); err != nil {
 		return err
 	}
 	a, aok := addrValue(args, "address", "addr")
@@ -61,6 +73,26 @@ func ValidateArgs(args map[string]any) error {
 		return apperr.Newf(apperr.BadAddress, "args: address 0x%x + length 0x%x overflows the 64-bit address space", a, l)
 	}
 	return nil
+}
+
+// schemaNumberKeys returns the top-level properties a method schema declares
+// with type "number" (not "integer").
+func schemaNumberKeys(schema string) map[string]bool {
+	var props struct {
+		Properties map[string]struct {
+			Type any `json:"type"`
+		} `json:"properties"`
+	}
+	if strings.TrimSpace(schema) == "" || json.Unmarshal([]byte(schema), &props) != nil {
+		return nil
+	}
+	out := map[string]bool{}
+	for k, p := range props.Properties {
+		if p.Type == "number" {
+			out[k] = true
+		}
+	}
+	return out
 }
 
 func addrValue(args map[string]any, keys ...string) (uint64, bool) {
@@ -85,7 +117,7 @@ func addrValue(args map[string]any, keys ...string) (uint64, bool) {
 	return 0, false
 }
 
-func walkArgs(path string, v any) error {
+func walkArgs(path string, v any, numeric map[string]bool) error {
 	switch x := v.(type) {
 	case map[string]any:
 		keys := make([]string, 0, len(x))
@@ -95,19 +127,21 @@ func walkArgs(path string, v any) error {
 		sort.Strings(keys)
 		for _, k := range keys {
 			p := path + "." + k
-			if addressKeys[k] {
+			// Only top-level arguments can be re-typed by the schema; a
+			// nested "offset" is still an address.
+			if addressKeys[k] && !(path == "args" && numeric[k]) {
 				if err := checkAddress(p, x[k]); err != nil {
 					return err
 				}
 				continue
 			}
-			if err := walkArgs(p, x[k]); err != nil {
+			if err := walkArgs(p, x[k], numeric); err != nil {
 				return err
 			}
 		}
 	case []any:
 		for i, e := range x {
-			if err := walkArgs(fmt.Sprintf("%s[%d]", path, i), e); err != nil {
+			if err := walkArgs(fmt.Sprintf("%s[%d]", path, i), e, numeric); err != nil {
 				return err
 			}
 		}
@@ -366,7 +400,7 @@ func (a *App) prepareArgs(spec interface{ GetArgsSchemaJson() string }, args *ma
 		}
 		*args = c
 	}
-	if err := ValidateArgs(*args); err != nil {
+	if err := ValidateArgsWithSchema(spec.GetArgsSchemaJson(), *args); err != nil {
 		return err
 	}
 	return validateSchema(spec.GetArgsSchemaJson(), *args)

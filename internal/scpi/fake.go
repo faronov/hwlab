@@ -38,12 +38,14 @@ type Fake struct {
 // FakeFreq is the frequency of the fake's test signal.
 const FakeFreq = 1000.0
 
-// NewFake builds a fake of the given profile (rigol or siglent).
+// NewFake builds a fake of the given profile (rigol, siglent or tektronix).
 func NewFake(p *Profile) *Fake {
 	f := &Fake{p: p, vals: map[string]string{}, state: "STOP", src: p.Source(1)}
 	switch p.ID {
 	case "siglent":
 		f.idn = "Siglent Technologies,SDS1104X-E,SDSSYNTHETIC0001,1.0.0.0 (SYNTHETIC)"
+	case "tektronix":
+		f.idn = "TEKTRONIX,DPO2024B,C012345,CF:91.1CT FV:v1.56 DPO2AUTO:V1.00 DPO2EMBD:V1.00 (SYNTHETIC)"
 	default:
 		f.idn = "RIGOL TECHNOLOGIES,DS1054Z,DS1ZASYNTHETIC0001,00.00.00 (SYNTHETIC)"
 	}
@@ -52,7 +54,11 @@ func NewFake(p *Profile) *Fake {
 		f.set(b+p.ChanScale, "1.0")
 		f.set(b+p.ChanOffset, "0")
 		f.set(b+p.ChanCoupling, "DC")
-		f.set(b+p.ChanEnable, "1")
+		if p.EnableQuery != nil {
+			f.set(strings.TrimSuffix(p.EnableQuery(ch), "?"), "1")
+		} else {
+			f.set(b+p.ChanEnable, "1")
+		}
 		f.set(b+p.ChanProbe, "1")
 	}
 	f.set(p.TimebaseScale, "0.0005")
@@ -61,6 +67,30 @@ func NewFake(p *Profile) *Fake {
 	f.set(p.TrigSlope, shortForm(p.Slopes["rising"]))
 	f.set(p.TrigLevel, "0.5")
 	f.set(p.TrigSweep, shortForm(p.Sweeps["auto"]))
+	if p.ID == "tektronix" {
+		f.state = "SAVE"
+		f.set(":ACQUIRE:STOPAFTER", "RUNST")
+		f.set(":ACQUIRE:STATE", "STOP")
+		f.set(":ACQUIRE:MODE", "SAM")
+		f.set(":ACQUIRE:NUMAVG", "16")
+		f.set(":DATA:SOURCE", p.Source(1))
+		f.set(":DATA:RESOLUTION", "REDU")
+		f.set(":DATA:COMPOSITION", "COMPOSITE_YT")
+		f.set(":DATA:ENCDG", "SRI")
+		f.set(":DATA:WIDTH", "1")
+		f.set(":DATA:START", "1")
+		f.set(":DATA:STOP", "125000")
+		f.set(":HORIZONTAL:RECORDLENGTH", "1250000")
+		f.set(":MEASUREMENT:IMMED:TYPE", "PERI")
+		f.set(":MEASUREMENT:IMMED:SOURCE1", p.Source(1))
+		f.set(":HORIZONTAL:DELAY:TIME", "0")
+		f.set(":HORIZONTAL:DELAY:MODE", "1")
+		f.set(":SAVE:IMAGE:FILEFORMAT", "PNG")
+		f.set(":HARDCOPY:INKSAVER", "1")
+		f.set(":FILESYSTEM:CWD", `"E:/"`)
+		f.set(":FILESYSTEM:FREESPACE", "128000000")
+		f.set(":FILESYSTEM:DIR", `"tek00000.png"`)
+	}
 	return f
 }
 
@@ -188,13 +218,80 @@ func (f *Fake) handle(msg string) []byte {
 	switch up {
 	case "*IDN?":
 		return str(f.idn)
-	case ":SYSTEM:ERROR?", ":SYST:ERR?":
+	case "*ESR?":
+		if len(f.errs) > 0 {
+			return str("180")
+		}
+		return str("0")
+	case ":SYSTEM:ERROR?", ":SYST:ERR?", ":ALLEV?":
 		if len(f.errs) == 0 {
+			if up == ":ALLEV?" {
+				return str(`1,"No events to report - new events pending *ESR?"`)
+			}
 			return str(`0,"No error"`)
 		}
 		e := f.errs[0]
 		f.errs = f.errs[1:]
+		if up == ":ALLEV?" && f.p.ID == "tektronix" {
+			e = strings.TrimPrefix(e, "-")
+		}
 		return str(e)
+	case ":ACQUIRE:STATE":
+		f.set(up, arg)
+		switch strings.ToUpper(arg) {
+		case "OFF", "STOP", "0":
+			f.state = "SAVE"
+		default:
+			f.state, f.polls = "READY", 0
+		}
+		return nil
+	case ":ACQUIRE:STOPAFTER":
+		f.set(up, arg)
+		return nil
+	case ":ACQUIRE:MODE", ":ACQUIRE:NUMAVG":
+		f.set(up, arg)
+		return nil
+	case ":DATA:COMPOSITION:AVAILABLE?":
+		if strings.Contains(strings.ToUpper(f.vals[":ACQUIRE:MODE"]), "AVE") {
+			return str("SINGULAR_YT")
+		}
+		return str("COMPOSITE_YT, COMPOSITE_ENV")
+	case ":DATA:SOURCE":
+		f.src = arg
+		f.set(up, arg)
+		return nil
+	case ":DATA:ENCDG", ":DATA:WIDTH", ":DATA:START", ":DATA:STOP", ":DATA:RESOLUTION", ":DATA:COMPOSITION":
+		f.set(up, arg)
+		return nil
+	case ":MEASUREMENT:IMMED:TYPE", ":MEASUREMENT:IMMED:SOURCE1":
+		f.set(up, arg)
+		return nil
+	case ":MEASUREMENT:IMMED:VALUE?":
+		return str(f.measure(f.vals[":MEASUREMENT:IMMED:TYPE"] + "," + f.vals[":MEASUREMENT:IMMED:SOURCE1"]))
+	case ":WFMOUTPRE?":
+		return str(f.tekPreamble())
+	case ":CURVE?":
+		return block(f.tekWaveform())
+	case "*OPC?":
+		return str("1")
+	case ":SAVE:IMAGE:FILEFORMAT", ":SAVE:IMAGE", ":HARDCOPY:INKSAVER":
+		f.set(up, arg)
+		return nil
+	case ":HARDCOPY":
+		if strings.EqualFold(arg, "START") {
+			return block(fakePNG())
+		}
+	case ":FILESYSTEM:READFILE":
+		return fakePNG()
+	case ":FILESYSTEM:DELETE":
+		return nil
+	case ":TRIGGER":
+		if strings.EqualFold(arg, "FORCE") {
+			if f.state == "READY" {
+				f.state = "TRIGGER"
+			}
+			return nil
+		}
 	case strings.ToUpper(f.p.Run), strings.ToUpper(f.p.Stop):
 		f.state = "RUN"
 		if up == strings.ToUpper(f.p.Stop) {
@@ -213,6 +310,9 @@ func (f *Fake) handle(msg string) []byte {
 			return nil
 		}
 	case strings.ToUpper(f.p.TrigStatus):
+		if f.p.ID == "tektronix" {
+			return str(f.tekStatus())
+		}
 		return str(f.status(isRigol))
 	case ":WAVEFORM:SOURCE":
 		f.src = arg
@@ -284,6 +384,80 @@ func (f *Fake) status(rigol bool) string {
 	return map[string]string{"WAIT": "Ready", "RUN": "Auto", "STOP": "Stop"}[f.state]
 }
 
+// tekStatus walks READY -> TRIGGER -> SAVE for a Tektronix single sequence.
+func (f *Fake) tekStatus() string {
+	switch f.state {
+	case "READY":
+		f.polls++
+		if f.polls >= 2 && !f.never {
+			f.state = "TRIGGER"
+			return "TRIGGER"
+		}
+		return "READY"
+	case "TRIGGER":
+		f.polls++
+		if f.polls >= 4 {
+			f.state = "SAVE"
+		}
+		return "TRIGGER"
+	}
+	return f.state
+}
+
+// tekPreamble answers WFMOutpre? in the positional form the real instrument
+// uses with HEADer OFF.
+func (f *Fake) tekPreamble() string {
+	ch := f.channelOf(f.src)
+	scale := f.num(f.p.Chan(ch) + f.p.ChanScale)
+	if scale == 0 {
+		scale = 1
+	}
+	bits := f.p.WaveformBits
+	if bits == 0 {
+		bits = 8
+	}
+	width := bits / 8
+	ymul, yoff := scale/25, 127.0
+	if bits == 16 {
+		ymul, yoff = ymul/256, 127*256
+	}
+	return fmt.Sprintf("%d;%d;BIN;RP;MSB;\"%s, DC coupling, 1.000V/div, 1.000ms/div, %d points, Sample mode\";%d;Y;\"s\";1.0E-6;-6.0E-4;0;\"V\";%.9E;%.4f;0.0E0;COMPOSITE_YT;%d;200000000",
+		width, bits, f.src, fakePoints, fakePoints, ymul, yoff, fakePoints)
+}
+
+// tekWaveform answers CURVe? with RP binary samples (8 or 16 bit).
+func (f *Fake) tekWaveform() []byte {
+	ch := f.channelOf(f.src)
+	amp := f.amp(f.src)
+	scale := f.num(f.p.Chan(ch) + f.p.ChanScale)
+	if scale == 0 {
+		scale = 1
+	}
+	step := scale / 25
+	bits := f.p.WaveformBits
+	if bits == 0 {
+		bits = 8
+	}
+	if bits == 16 {
+		out := make([]byte, fakePoints*2)
+		for i := 0; i < fakePoints; i++ {
+			v := amp * math.Sin(2*math.Pi*FakeFreq*(float64(i)*1e-6))
+			code := math.Round(v/(step/256)) + 127*256
+			code = math.Max(0, math.Min(65535, code))
+			out[2*i] = byte(int(code) >> 8)
+			out[2*i+1] = byte(int(code))
+		}
+		return out
+	}
+	out := make([]byte, fakePoints)
+	for i := range out {
+		v := amp * math.Sin(2*math.Pi*FakeFreq*(float64(i)*1e-6))
+		code := math.Round(v/step) + 127
+		out[i] = byte(math.Max(0, math.Min(255, code)))
+	}
+	return out
+}
+
 func (f *Fake) waveform(rigol bool) []byte {
 	ch := f.channelOf(f.src)
 	amp := f.amp(f.src)
@@ -310,20 +484,24 @@ func (f *Fake) measure(arg string) string {
 	item, src, _ := strings.Cut(arg, ",")
 	amp := f.amp(src)
 	switch strings.ToUpper(item) {
-	case "VPP", "PKPK":
+	case "VPP", "PKPK", "PK2PK":
 		return strconv.FormatFloat(2*amp, 'E', 6, 64)
-	case "VMAX", "MAX":
+	case "VMAX", "MAX", "MAXIMUM":
 		return strconv.FormatFloat(amp, 'E', 6, 64)
-	case "VMIN", "MIN":
+	case "VMIN", "MIN", "MINIMUM":
 		return strconv.FormatFloat(-amp, 'E', 6, 64)
 	case "VAVG", "MEAN":
 		return "0.000000E+00"
-	case "VRMS", "RMS":
+	case "VRMS", "RMS", "CRMS":
 		return strconv.FormatFloat(amp/math.Sqrt2, 'E', 6, 64)
 	case "FREQUENCY", "FREQ":
 		return strconv.FormatFloat(FakeFreq, 'E', 6, 64)
 	case "PERIOD", "PER":
 		return strconv.FormatFloat(1/FakeFreq, 'E', 6, 64)
+	case "PDUTY", "NDUTY":
+		if f.p.ID == "tektronix" {
+			return "5.000000E+01"
+		}
 	}
 	return "9.9E37"
 }

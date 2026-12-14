@@ -13,7 +13,7 @@
 | fake devices | `fake` | working | drives CI |
 | generic serial (any port) | `uart` | **TX validated on a real port; RX over pty/fakes only** | see below, [ADR 0017](adr/0017-generic-uart.md), [results](notes/phase5-uart-results.md) |
 | CAN / CAN-FD (SocketCAN, virtual bus) | `can` | **unvalidated on real hardware** (synthetic virtual bus + socketpair tests, tshark-decoded pcapng, replay) | see below, [ADR 0019](adr/0019-generic-can.md), [results](notes/phase6-can-results.md) |
-| SCPI oscilloscopes (Rigol, Siglent, generic) | `scpi` | **unvalidated on real hardware** (synthetic fake instrument, replay) | see below, [ADR 0020](adr/0020-generic-scpi.md), [results](notes/phase7-scpi-results.md) |
+| SCPI oscilloscopes (Rigol, Siglent, Tektronix DPO2000B, generic) | `scpi` | **DPO2024B real-hardware-partial** (single- and multi-channel capture CH1-CH4, trigger none/single, screenshot, measurements, plot); **Rigol/Siglent unvalidated**; other Tektronix models unverified | see below, [ADR 0020](adr/0020-generic-scpi.md), [phase 0](notes/scpi-tektronix-dso20xx.md), [phase 6](notes/scpi-dpo2024b-results.md), [results](notes/phase7-scpi-results.md) |
 | TI XDS110 (LP-XDS110ET, LaunchPad on-board XDS110) | `xds110` | probe side **real-hardware verified** on one standalone LP-XDS110ET; native SWD debug (attach, identify, halt/resume, registers read/write, SRAM write/restore, 100 steps, 4 hardware breakpoints, reset via SACI, flash backup/erase/program/verify/restore) verified on a user-owned CC2340 (Cortex-M0+), with results matching the same probe's HID CMSIS-DAP interface; DWT absent on that core (UNSUPPORTED_BY_ATTACHED_HW); target power switch UNSUPPORTED_BY_ATTACHED_HW (3V3 pin = probe rail, jumper P9; see [phase 27](notes/phase27-lp-xds110et-target-power.md)); EnergyTrace range 0 PROTOCOL_PARTIAL (current only, accuracy unverified); target-memory RTT **verified on hardware** on the CC2340 (`rtt_info` and capture; `rtt_write` simulator-only); **two-pin cJTAG to TI CC13xx/CC26xx through the ICEPick** (`interface=cjtag`) **real-hardware verified** with a stand-alone XDS110 on a CC2652P ZBDongle-P (ICEPick/DAP routing, identify, CCFG, halt/resume, full flash backup); program + verify of a full image and reset over cJTAG (sysreset, nRESET, reset-and-halt) **real-hardware verified** on the same dongle; region/bank erase, restore and the ICEPick chip erase **simulator-only** | [docs/xds110.md](xds110.md), [cJTAG section](xds110.md#cc13xxcc26xx-over-two-pin-cjtag-interfacecjtag), [cJTAG results](notes/xds110-cjtag-cc2652p-results.md), [phase 24 results](notes/phase24-xds110-results.md), [phase 25 results](notes/phase25-cc2340-m0plus-acceptance.md), [phase 26 results](notes/phase26-cc2340-saci-flash.md) |
 | CMSIS-DAP probes (DAPLink, Pi Debug Probe, BL702-DAPLink, ...) | `cmsisdap` | probe side **real-hardware verified** on one BL702-DAPLink (v2 bulk, no target attached) and, for the target side (SWD, identify, halt/resume, registers read/write, memory read/write, 100 steps, hardware breakpoints, reset, CC23xx flash) and v1 HID, on a CC2340 through the LP-XDS110ET's HID interface; target-memory RTT implemented and simulator-tested, **not yet verified on hardware**; no SWO/JTAG debug | see below, [ADR 0021](adr/0021-cmsis-dap.md), [phase 22 results](notes/phase22-cmsisdap-results.md) |
 | Modbus RTU / TCP devices | `modbus` | **unvalidated on real hardware** (synthetic slave, replay) | see below, [ADR 0022](adr/0022-modbus.md), [results](notes/phase9-modbus-results.md) |
@@ -411,19 +411,31 @@ the synthetic virtual bus and a socketpair-based test of the socket layer.
 ## SCPI instruments (oscilloscopes)
 
 The `scpi` plugin offers raw SCPI (`SCPI`) on any instrument and scope
-semantics (`Oscilloscope`) for the Rigol DS1000Z and Siglent SDS1000X-E
-profiles. See [ADR 0020](adr/0020-generic-scpi.md). **No instrument has been
-tried:** the profiles come from public programming guides and are reported
-`profile_validated=false`.
+semantics (`Oscilloscope`) for the Rigol DS1000Z, Siglent SDS1000X-E and
+Tektronix DPO2000B/DPO2024B profiles. See [ADR 0020](adr/0020-generic-scpi.md).
+The DPO2024B profile is **real-hardware-partial**: phase 0 checked the command
+set, and phase 6 validated single- and multi-channel capture (CH1-CH4) with
+trigger none and single, full 1.25 Mpoint waveforms for CH1-CH3 and 1 Mpoint
+waveforms for CH1-CH4, CSV, plot, screenshot and immediate measurements on one
+DPO2024B v1.56 ([phase 6](notes/scpi-dpo2024b-results.md)). Other
+DPO2000B models/options and deep memory remain unverified. `waveform_bits=16`
+works in sample mode but the low byte is zero; in average mode `SINGULAR_YT`
+carries real sub-LSB resolution, while the 8-bit average transfer pads the
+last 20% of the record. Rigol and Siglent remain unvalidated end to end.
 
 - `export HWLAB_SCPI_HOSTS="scope=tcp://192.168.1.50,psu=serial:/dev/ttyUSB1@9600"`
   (TCP defaults to port 5025, serial to 9600 baud); `/dev/usbtmc*` are listed
-  automatically. `HWLAB_SCPI_FAKE=rigol|siglent` adds the synthetic
+  automatically. `HWLAB_SCPI_FAKE=rigol|siglent|tektronix` adds the synthetic
   `fake-<profile>`. `hwlab devices` shows them as `scpi/<name>`.
-- Device config: `timeout_ms`, `profile` (`rigol`, `siglent`, `generic`; default
-  detected from `*IDN?`), `channel_count`. Capture config: `channels`, `trigger`
-  (`none` reads the instrument's current memory, `single` arms and waits),
-  `trigger_timeout_s`, `waveform`, `screenshot`.
+- Device config: `timeout_ms`, `profile` (`rigol`, `siglent`, `tektronix`,
+  `generic`; default detected from `*IDN?`), `channel_count`, `waveform_bits`
+  (`8` or `16`). Capture config: `channels`, `trigger` (`none` reads the
+  instrument's current memory, `single` arms and waits), `trigger_timeout_s`,
+  `waveform`, `screenshot`. Tektronix screenshots use `HARDCopy STARt` and need
+  no USB drive. Capture can also set the acquisition mode: `acquire_mode`
+  (`sample` or `average`; omitted leaves the instrument alone) and
+  `average_count` (2..512, a power of two; 16 when omitted in average mode).
+  The mode and count are restored after the capture.
 - `query`, `query_binary` and all reads are safe and refuse anything that is not
   a query. `command`, `configure_channel`, `set_timebase`, `set_trigger` and
   `acquire` change the instrument and need `--yes`.

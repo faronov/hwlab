@@ -73,7 +73,7 @@ func TestListDevices(t *testing.T) {
 }
 
 func TestIdentifyAndProfiles(t *testing.T) {
-	for _, prof := range []string{"rigol", "siglent"} {
+	for _, prof := range []string{"rigol", "siglent", "tektronix"} {
 		p, _, id := fakePlugin(t, prof)
 		if err := p.OpenDevice(context.Background(), id, nil); err != nil {
 			t.Fatal(err)
@@ -147,8 +147,28 @@ func TestQueryCommandSafety(t *testing.T) {
 	}
 }
 
+func TestCommandCheckError(t *testing.T) {
+	for _, prof := range []string{"rigol", "tektronix"} {
+		t.Run(prof, func(t *testing.T) {
+			p, _, id := fakePlugin(t, prof)
+			r, err := invoke(t, p, id, pluginv1.CapSCPI, "command", map[string]any{"command": ":BOGUS 1", "check_error": true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			eq, ok := r["error_queue"].(map[string]any)
+			want := float64(-113)
+			if prof == "tektronix" {
+				want = 113
+			}
+			if !ok || eq["code"] != want {
+				t.Fatalf("error_queue = %v (result %v)", r["error_queue"], r)
+			}
+		})
+	}
+}
+
 func TestWaveformIsSummarised(t *testing.T) {
-	for _, prof := range []string{"rigol", "siglent"} {
+	for _, prof := range []string{"rigol", "siglent", "tektronix"} {
 		p, _, id := fakePlugin(t, prof)
 		r, err := invoke(t, p, id, pluginv1.CapOscilloscope, "waveform", map[string]any{"channel": 2, "points": 100})
 		if err != nil {
@@ -182,8 +202,66 @@ func startCap(t *testing.T, p *Plugin, id string, cfg map[string]any, dir string
 	return c, sink, err
 }
 
+func waitLog(t *testing.T, f *scpi.Fake, want string) string {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		log := strings.Join(f.Log(), "\n")
+		if strings.Contains(log, want) || time.Now().After(deadline) {
+			return log
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestCaptureAverageMode(t *testing.T) {
+	p, f, id := fakePlugin(t, "tektronix")
+	dir := t.TempDir()
+	c, _, err := startCap(t, p, id, map[string]any{"channels": []any{1.0}, "trigger": "none", "acquire_mode": "average"}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	// The fake's net.Pipe may process the restore just after Wait returns.
+	log := waitLog(t, f, ":ACQuire:MODe SAM")
+	for _, want := range []string{":ACQuire:MODe AVE", ":ACQuire:NUMAVg 16", ":ACQuire:MODe SAM"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("capture log lacks %q:\n%s", want, log)
+		}
+	}
+
+	p, f, id = fakePlugin(t, "tektronix")
+	c, _, err = startCap(t, p, id, map[string]any{"channels": []any{1.0}, "trigger": "none", "acquire_mode": "average", "average_count": 32.0}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if log := strings.Join(f.Log(), "\n"); !strings.Contains(log, ":ACQuire:NUMAVg 32") {
+		t.Errorf("average_count 32 not sent:\n%s", log)
+	}
+}
+
+func TestCaptureAcquireValidation(t *testing.T) {
+	p, _, id := fakePlugin(t, "tektronix")
+	for _, cfg := range []map[string]any{
+		{"acquire_mode": "hi-res"},
+		{"average_count": 16.0},
+		{"acquire_mode": "average", "average_count": 12.0},
+		{"acquire_mode": "average", "average_count": 1024.0},
+		{"acquire_mode": "average", "average_count": 16.5},
+	} {
+		if _, _, err := startCap(t, p, id, cfg, t.TempDir()); err == nil {
+			t.Errorf("%v accepted", cfg)
+		}
+	}
+}
+
 func TestCaptureSingleTrigger(t *testing.T) {
-	for _, prof := range []string{"rigol", "siglent"} {
+	for _, prof := range []string{"rigol", "siglent", "tektronix"} {
 		p, _, id := fakePlugin(t, prof)
 		dir := t.TempDir()
 		c, sink, err := startCap(t, p, id, map[string]any{"channels": []any{1.0, 2.0}, "trigger": "single", "screenshot": true}, dir)
@@ -227,6 +305,41 @@ func TestCaptureSingleTrigger(t *testing.T) {
 		if !strings.HasPrefix(string(csv), "time_s,ch1_volts") {
 			t.Errorf("%s: csv header %.40q", prof, csv)
 		}
+	}
+}
+
+func TestCaptureUsesOneStreamPerChannel(t *testing.T) {
+	p, _, id := fakePlugin(t, "rigol")
+	c, start, err := p.StartCapture(context.Background(), pluginsdk.CaptureRequest{
+		DeviceID: id, Config: map[string]any{"channels": []any{1.0, 2.0}, "trigger": "none", "screenshot": false},
+		ArtifactDir: t.TempDir(), Clock: pluginsdk.NewClock(0),
+	}, pluginsdk.NewTestSink(64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(start.Streams) != 2 || start.Streams[0].StreamId != "analog-ch1" || start.Streams[1].StreamId != "analog-ch2" {
+		t.Fatalf("streams: %+v", start.Streams)
+	}
+	if err := c.Wait(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWaveformBitsOption(t *testing.T) {
+	o, err := parseOptions(map[string]any{"waveform_bits": 16.0})
+	if err != nil || o.waveformBits != 16 {
+		t.Fatalf("waveform_bits: %+v %v", o, err)
+	}
+	if _, err := parseOptions(map[string]any{"waveform_bits": 12.0}); err == nil {
+		t.Fatal("waveform_bits 12 accepted")
+	}
+	p, _, id := fakePlugin(t, "tektronix")
+	if err := p.OpenDevice(context.Background(), id, map[string]any{"waveform_bits": 16.0}); err != nil {
+		t.Fatal(err)
+	}
+	d := p.device(id)
+	if d == nil || d.scope.P.WaveformBits != 16 {
+		t.Fatalf("profile bits: %+v", d)
 	}
 }
 

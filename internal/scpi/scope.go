@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -32,16 +33,27 @@ func NewScope(i *Instrument, p *Profile, channels int) *Scope {
 
 func (s *Scope) ready() error {
 	if s.P.Scopeless() {
-		return fmt.Errorf("no oscilloscope profile for this instrument (profile %q): use identify/command/query, or set profile: rigol|siglent in the device config", s.P.ID)
+		return fmt.Errorf("no oscilloscope profile for this instrument (profile %q): use identify/command/query, or set profile: rigol|siglent|tektronix in the device config", s.P.ID)
 	}
 	return nil
 }
 
 func (s *Scope) chanOK(ch int) error {
 	if ch < 1 || ch > s.Channels {
-		return fmt.Errorf("channel %d out of range 1..%d (set channels: N in the device config for other models)", ch, s.Channels)
+		return fmt.Errorf("channel %d out of range 1..%d (set channel_count: N in the device config for other models)", ch, s.Channels)
 	}
 	return nil
+}
+
+// lastValue returns the final whitespace-delimited token of a reply, without
+// quotes. Some instruments echo the query header (":CH1:COUPLING AC"), while
+// others answer with the bare value.
+func lastValue(raw string) string {
+	s := strings.TrimSpace(raw)
+	if i := strings.LastIndexAny(s, " \t"); i >= 0 {
+		s = strings.TrimSpace(s[i+1:])
+	}
+	return strings.Trim(s, `"`)
 }
 
 // reply is one parsed instrument reply.
@@ -72,28 +84,93 @@ func (s *Scope) ChannelState(ch int) (map[string]any, error) {
 	}
 	out := map[string]any{"channel": float64(ch), "source": s.P.Source(ch)}
 	errs := map[string]any{}
-	for name, node := range map[string]string{"scale_v_per_div": s.P.ChanScale, "offset_v": s.P.ChanOffset,
-		"coupling": s.P.ChanCoupling, "enabled": s.P.ChanEnable, "probe_ratio": s.P.ChanProbe} {
-		r, err := s.ask(s.P.Chan(ch) + node + "?")
+
+	if s.P.ChanScale != "" {
+		r, err := s.ask(s.P.Chan(ch) + s.P.ChanScale + "?")
 		if err != nil {
-			errs[name] = err.Error()
-			continue
-		}
-		if name == "enabled" {
-			up := strings.ToUpper(r["raw"].(string))
-			out[name] = up == "1" || up == "ON"
-			continue
-		}
-		if v, ok := r["value"]; ok && name != "coupling" {
-			out[name] = v
+			errs["scale_v_per_div"] = err.Error()
+		} else if v, ok := r["value"]; ok {
+			out["scale_v_per_div"] = v
 		} else {
-			out[name] = r["raw"]
+			out["scale_v_per_div"] = r["raw"]
+		}
+	}
+	if s.P.ChanOffset != "" {
+		r, err := s.ask(s.P.Chan(ch) + s.P.ChanOffset + "?")
+		if err != nil {
+			errs["offset_v"] = err.Error()
+		} else if v, ok := r["value"]; ok {
+			out["offset_v"] = v
+		} else {
+			out["offset_v"] = r["raw"]
+		}
+	}
+	if s.P.ChanCoupling != "" {
+		r, err := s.ask(s.P.Chan(ch) + s.P.ChanCoupling + "?")
+		if err != nil {
+			errs["coupling"] = err.Error()
+		} else {
+			out["coupling"] = lastValue(fmt.Sprint(r["raw"]))
+		}
+	}
+	if s.P.ChanEnable != "" || s.P.EnableQuery != nil {
+		r, err := s.ask(s.enableQuery(ch))
+		if err != nil {
+			errs["enabled"] = err.Error()
+		} else {
+			raw := fmt.Sprint(r["raw"])
+			enabled := false
+			if n, err := parseFloat(raw); err == nil {
+				enabled = n != 0
+			} else {
+				enabled = strings.EqualFold(lastValue(raw), "ON")
+			}
+			out["enabled"] = enabled
+		}
+	}
+	if s.P.ChanProbe != "" {
+		r, err := s.ask(s.P.Chan(ch) + s.P.ChanProbe + "?")
+		switch {
+		case err != nil:
+			errs["probe_ratio"] = err.Error()
+		default:
+			v, ok := r["value"].(float64)
+			if ok && s.P.ProbeGain {
+				if v == 0 {
+					errs["probe_ratio"] = "probe gain is zero"
+				} else {
+					out["probe_ratio"] = 1 / v
+				}
+			} else if ok {
+				out["probe_ratio"] = v
+			} else {
+				out["probe_ratio"] = r["raw"]
+			}
 		}
 	}
 	if len(errs) > 0 {
 		out["errors"] = errs
 	}
 	return out, nil
+}
+
+// enableQuery and enableCommand hide the two channel-enable command shapes.
+func (s *Scope) enableQuery(ch int) string {
+	if s.P.EnableQuery != nil {
+		return s.P.EnableQuery(ch)
+	}
+	return s.P.Chan(ch) + s.P.ChanEnable + "?"
+}
+
+func (s *Scope) enableCommand(ch int, on bool) string {
+	if s.P.EnableCmd != nil {
+		return s.P.EnableCmd(ch, on)
+	}
+	v := "OFF"
+	if on {
+		v = "ON"
+	}
+	return s.P.Chan(ch) + s.P.ChanEnable + " " + v
 }
 
 // ChannelSettings are the values ConfigureChannel may change; nil leaves a
@@ -114,6 +191,25 @@ func (s *Scope) ConfigureChannel(ch int, cs ChannelSettings) ([]string, error) {
 	}
 	var cmds []string
 	base := s.P.Chan(ch)
+	// Probe first: changing the probe gain rescales the channel's volts per
+	// division (the scale is a probe-tip quantity), so a scale sent before the
+	// probe would not be the final scale the caller asked for.
+	if cs.Probe != nil {
+		if err := finite("probe", *cs.Probe); err != nil {
+			return nil, err
+		}
+		if *cs.Probe <= 0 {
+			return nil, errors.New("probe ratio must be > 0")
+		}
+		if s.P.ChanProbe == "" {
+			return nil, errors.New("probe ratio is not supported by this profile")
+		}
+		v := *cs.Probe
+		if s.P.ProbeGain {
+			v = 1 / v
+		}
+		cmds = append(cmds, base+s.P.ChanProbe+" "+num(v))
+	}
 	if cs.Scale != nil {
 		if err := finite("scale", *cs.Scale); err != nil {
 			return nil, err
@@ -129,15 +225,6 @@ func (s *Scope) ConfigureChannel(ch int, cs ChannelSettings) ([]string, error) {
 		}
 		cmds = append(cmds, base+s.P.ChanOffset+" "+num(*cs.Offset))
 	}
-	if cs.Probe != nil {
-		if err := finite("probe", *cs.Probe); err != nil {
-			return nil, err
-		}
-		if *cs.Probe <= 0 {
-			return nil, errors.New("probe ratio must be > 0")
-		}
-		cmds = append(cmds, base+s.P.ChanProbe+" "+num(*cs.Probe))
-	}
 	if cs.Coupling != "" {
 		c := strings.ToUpper(cs.Coupling)
 		if c != "DC" && c != "AC" && c != "GND" {
@@ -146,11 +233,7 @@ func (s *Scope) ConfigureChannel(ch int, cs ChannelSettings) ([]string, error) {
 		cmds = append(cmds, base+s.P.ChanCoupling+" "+c)
 	}
 	if cs.Enabled != nil {
-		v := "OFF"
-		if *cs.Enabled {
-			v = "ON"
-		}
-		cmds = append(cmds, base+s.P.ChanEnable+" "+v)
+		cmds = append(cmds, s.enableCommand(ch, *cs.Enabled))
 	}
 	if len(cmds) == 0 {
 		return nil, errors.New("nothing to configure: give scale, offset, probe, coupling or enabled")
@@ -206,6 +289,10 @@ func (s *Scope) SetTimebase(scale, offset *float64) ([]string, error) {
 		if err := finite("offset", *offset); err != nil {
 			return nil, err
 		}
+		// The offset only moves the window with the delayed timebase on.
+		if s.P.DelayMode != "" {
+			cmds = append(cmds, s.P.DelayMode+" 1")
+		}
 		cmds = append(cmds, s.P.TimebaseOffset+" "+num(*offset))
 	}
 	if len(cmds) == 0 {
@@ -256,12 +343,12 @@ func (s *Scope) Trigger() (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out["source"] = src
+	out["source"] = lastValue(src)
 	slope, err := s.I.Query(s.P.TrigSlope + "?")
 	if err != nil {
 		return nil, err
 	}
-	out["slope"] = normalise(slope, s.P.Slopes)
+	out["slope"] = normalise(lastValue(slope), s.P.Slopes)
 	lvl, err := s.ask(s.P.TrigLevel + "?")
 	if err != nil {
 		return nil, err
@@ -275,7 +362,7 @@ func (s *Scope) Trigger() (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out["sweep"] = normalise(sweep, s.P.Sweeps)
+	out["sweep"] = normalise(lastValue(sweep), s.P.Sweeps)
 	return out, nil
 }
 
@@ -356,6 +443,7 @@ func (s *Scope) TriggerState() (state, raw string, err error) {
 	if err != nil {
 		return "", "", err
 	}
+	raw = lastValue(raw)
 	if st, ok := s.P.TrigStates[strings.ToUpper(raw)]; ok {
 		return st, raw, nil
 	}
@@ -386,6 +474,81 @@ func (s *Scope) WaitDone(ctx context.Context, timeout, poll time.Duration) (stri
 	}
 }
 
+// ErrorQueue reads the profile's error or event queue; code 0 means empty.
+func (s *Scope) ErrorQueue() (int, string, error) {
+	if err := s.ready(); err != nil {
+		return 0, "", err
+	}
+	return s.I.ErrorQueueOf(s.P.ErrorPre, s.P.ErrorQuery, s.P.ErrorOK)
+}
+
+// Acquisition reads the acquisition mode ("sample" or "average") and the
+// average count, where the profile supports acquisition modes.
+func (s *Scope) Acquisition() (mode string, average int, err error) {
+	sp := s.P.Acquire
+	if sp == nil {
+		return "", 0, errors.New("acquisition mode is not supported by this profile")
+	}
+	if err := s.ready(); err != nil {
+		return "", 0, err
+	}
+	raw, err := s.I.Query(sp.ModeQuery)
+	if err != nil {
+		return "", 0, err
+	}
+	reply := strings.ToUpper(lastValue(raw))
+	mode = strings.ToLower(reply)
+	for k, v := range sp.Modes {
+		if reply == strings.ToUpper(v) {
+			mode = k
+		}
+	}
+	if sp.AverageQuery != "" {
+		raw, err := s.I.Query(sp.AverageQuery)
+		if err != nil {
+			return "", 0, err
+		}
+		if n, err := strconv.Atoi(lastValue(raw)); err == nil {
+			average = n
+		}
+	}
+	return mode, average, nil
+}
+
+// SetAcquisition selects sample or average acquisition. In average mode the
+// count is set too, using 16 when average is 0, and must be a power of two in
+// the profile's range.
+func (s *Scope) SetAcquisition(mode string, average int) error {
+	sp := s.P.Acquire
+	if sp == nil {
+		return errors.New("acquisition mode is not supported by this profile")
+	}
+	if err := s.ready(); err != nil {
+		return err
+	}
+	key := strings.ToLower(mode)
+	vendor, ok := sp.Modes[key]
+	if !ok {
+		return fmt.Errorf("acquire mode %q: want sample or average", mode)
+	}
+	cmds := []string{sp.ModeCmd + " " + vendor}
+	if key == "average" {
+		if average == 0 {
+			average = 16
+		}
+		if average < sp.MinAverage || average > sp.MaxAverage {
+			return fmt.Errorf("average_count %d: want %d..%d", average, sp.MinAverage, sp.MaxAverage)
+		}
+		if average&(average-1) != 0 {
+			return fmt.Errorf("average_count %d: want a power of two", average)
+		}
+		cmds = append(cmds, sp.AverageCmd+" "+strconv.Itoa(average))
+	} else if average != 0 {
+		return errors.New("average_count needs average mode")
+	}
+	return s.send(cmds)
+}
+
 // MeasureNames lists the normalised measurement names of the profile.
 func (s *Scope) MeasureNames() []string { return sortedKeys(s.P.Measures) }
 
@@ -405,7 +568,7 @@ func (s *Scope) Measure(item string, ch int) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{"item": strings.ToLower(item), "channel": float64(ch), "raw": r["raw"]}
+	out := map[string]any{"item": strings.ToLower(item), "channel": float64(ch), "raw": lastValue(fmt.Sprint(r["raw"]))}
 	if f, ok := r["value"].(float64); ok {
 		// Instruments answer 9.9E37 for "no valid measurement".
 		if math.Abs(f) >= 9e37 {

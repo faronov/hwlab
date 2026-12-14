@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"math"
+	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -68,7 +71,7 @@ func TestParseIDN(t *testing.T) {
 	if p := ParseIDN("garbage"); p.Manufacturer != "garbage" || p.Model != "" {
 		t.Fatalf("%+v", p)
 	}
-	if Detect(i).ID != "rigol" || Detect(ParseIDN("Siglent Technologies,SDS1104X-E,1,2")).ID != "siglent" || Detect(ParseIDN("ACME,X,1,2")).ID != "generic" {
+	if Detect(i).ID != "rigol" || Detect(ParseIDN("Siglent Technologies,SDS1104X-E,1,2")).ID != "siglent" || Detect(ParseIDN("TEKTRONIX,DPO2024B,C032245,CF:91.1CT")).ID != "tektronix" || Detect(ParseIDN("ACME,X,1,2")).ID != "generic" {
 		t.Fatal("profile detection")
 	}
 }
@@ -206,11 +209,70 @@ func TestQueryRawIdle(t *testing.T) {
 	}
 }
 
+func TestErrorQueueProfiles(t *testing.T) {
+	for _, p := range []*Profile{Rigol(), Siglent(), Tektronix()} {
+		t.Run(p.ID, func(t *testing.T) {
+			s, _ := fakeScope(t, p)
+			if code, msg, err := s.ErrorQueue(); err != nil || code != 0 {
+				t.Fatalf("empty queue: %d %q %v", code, msg, err)
+			}
+			if err := s.I.Command(":BOGUS 1"); err != nil {
+				t.Fatal(err)
+			}
+			want := -113
+			if p.ID == "tektronix" {
+				want = 113 // Tek reports event codes without a minus sign
+			}
+			code, msg, err := s.ErrorQueue()
+			if err != nil || code != want || !strings.Contains(msg, "Undefined header") {
+				t.Fatalf("queued error: %d %q %v", code, msg, err)
+			}
+			if code, msg, err := s.ErrorQueue(); err != nil || code != 0 {
+				t.Fatalf("drained queue: %d %q %v", code, msg, err)
+			}
+		})
+	}
+}
+
 func TestErrorQueueParse(t *testing.T) {
 	i, _ := inst("-113,\"Undefined header\"\n")
 	c, m, err := i.ErrorQueue()
 	if err != nil || c != -113 || m != "Undefined header" {
 		t.Fatalf("%d %q %v", c, m, err)
+	}
+
+	// Tektronix :ALLEv? marks an empty queue with event code 0 or 1.
+	tekOK := func(code int, _ string) bool { return code <= 1 }
+	i = NewInstrument(&scripted{chunks: [][]byte{[]byte("1,\"No events to report - new events pending *ESR?\"\n")}})
+	if c, _, err := i.ErrorQueueOf("", ":ALLEv?", tekOK); err != nil || c != 0 {
+		t.Fatalf("empty :ALLEv?: %d %v", c, err)
+	}
+
+	// Several pairs, comma- or newline-separated: the first real error wins.
+	// Tek reports positive event codes, so 222 is an error there.
+	i = NewInstrument(&scripted{chunks: [][]byte{[]byte("1,\"No events to report\",222,\"Data out of range\"\n141,\"Invalid character data\"\n")}})
+	if c, m, err := i.ErrorQueueOf("", ":ALLEv?", tekOK); err != nil || c != 222 || m != "Data out of range" {
+		t.Fatalf("multi-event :ALLEv?: %d %q %v", c, m, err)
+	}
+
+	// The pre-query (Tektronix *ESR?) is sent before the queue query.
+	rec := &scripted{chunks: [][]byte{[]byte("180\n"), []byte("0,\"No events to report - queue empty\"\n")}}
+	i = NewInstrument(rec)
+	if c, _, err := i.ErrorQueueOf("*ESR?", ":ALLEv?", tekOK); err != nil || c != 0 {
+		t.Fatalf("pre-query: %d %v", c, err)
+	}
+	var sent []string
+	for _, w := range rec.wrote {
+		sent = append(sent, strings.TrimSpace(w))
+	}
+	if len(sent) != 2 || sent[0] != "*ESR?" || sent[1] != ":ALLEv?" {
+		t.Fatalf("pre-query order: %q", sent)
+	}
+
+	// A reply with no code,"message" pair is an error, not an empty queue.
+	i = NewInstrument(&scripted{chunks: [][]byte{[]byte("nonsense\n")}})
+	if _, _, err := i.ErrorQueue(); err == nil {
+		t.Fatal("unparseable reply accepted")
 	}
 }
 
@@ -246,8 +308,33 @@ func fakeScope(t *testing.T, p *Profile) (*Scope, *Fake) {
 	return NewScope(i, p, 4), f
 }
 
+func TestSetTimebaseEnablesDelayMode(t *testing.T) {
+	s, _ := fakeScope(t, Tektronix())
+	off := 0.0005
+	cmds, err := s.SetTimebase(nil, &off)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cmds) != 2 || cmds[0] != ":HORizontal:DELay:MODe 1" || !strings.HasPrefix(cmds[1], ":HORizontal:DELay:TIMe") {
+		t.Fatalf("commands: %q", cmds)
+	}
+	if v, err := s.I.Query(":HORizontal:DELay:MODe?"); err != nil || lastValue(v) != "1" {
+		t.Fatalf("delay mode %q %v", v, err)
+	}
+	scale := 0.001
+	cmds, err = s.SetTimebase(&scale, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cmds {
+		if strings.Contains(c, "DELay:MODe") {
+			t.Fatalf("scale-only write sent %q", c)
+		}
+	}
+}
+
 func TestScopeAgainstFake(t *testing.T) {
-	for _, p := range []*Profile{Rigol(), Siglent()} {
+	for _, p := range []*Profile{Rigol(), Siglent(), Tektronix()} {
 		t.Run(p.ID, func(t *testing.T) {
 			s, f := fakeScope(t, p)
 			idn, err := s.I.Identify()
@@ -267,6 +354,17 @@ func TestScopeAgainstFake(t *testing.T) {
 			st, _ = s.ChannelState(2)
 			if st["scale_v_per_div"] != 0.5 || st["offset_v"] != 0.1 || st["probe_ratio"] != 10.0 || st["coupling"] != "AC" {
 				t.Fatalf("settings did not stick: %v", st)
+			}
+			if p.ID == "tektronix" {
+				if _, err := s.Waveform(2); err == nil || !strings.Contains(err.Error(), "is off") {
+					t.Fatalf("disabled channel waveform: %v", err)
+				}
+			}
+			// The waveform transfer needs the channel enabled; the test above
+			// turned it off to exercise configure_channel.
+			on := true
+			if _, err := s.ConfigureChannel(2, ChannelSettings{Enabled: &on}); err != nil {
+				t.Fatalf("re-enable CH2: %v", err)
 			}
 			if _, err := s.I.Query(":SYSTem:ERRor?"); err != nil {
 				t.Fatal(err)
@@ -318,7 +416,11 @@ func TestScopeAgainstFake(t *testing.T) {
 			if err != nil || m["valid"] != true || math.Abs(m["value"].(float64)-3.0) > 1e-6 {
 				t.Fatalf("%v %v", m, err)
 			}
-			if m, _ := s.Measure("duty", 1); m["valid"] != false {
+			if p.ID == "tektronix" {
+				if m, err := s.Measure("duty", 1); err != nil || m["valid"] != true || m["value"] != 50.0 {
+					t.Fatalf("DPO duty: %v %v", m, err)
+				}
+			} else if m, _ := s.Measure("duty", 1); m["valid"] != false {
 				t.Fatalf("9.9E37 must be invalid: %v", m)
 			}
 			img, mime, err := s.Screenshot()
@@ -384,6 +486,309 @@ func TestWaitDoneTimeoutAndCancel(t *testing.T) {
 	cancel()
 	if _, err := s.WaitDone(cctx, time.Second, time.Second); !errors.Is(err, context.Canceled) {
 		t.Fatalf("%v", err)
+	}
+}
+
+func TestHeaderReplyNormalisation(t *testing.T) {
+	p := *Rigol()
+	p.ID = "test"
+	i := NewInstrument(&seqTransport{replies: []string{
+		":CHAN1:SCALE 2.0000\n",
+		":CHAN1:OFFSET 100.0E-3\n",
+		":CHAN1:COUPLING AC\n",
+		":CHAN1:DISPLAY 1\n",
+		":CHAN1:PROBE 10\n",
+	}})
+	s := NewScope(i, &p, 4)
+	st, err := s.ChannelState(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st["scale_v_per_div"] != 2.0 || st["offset_v"] != 0.1 || st["coupling"] != "AC" ||
+		st["enabled"] != true || st["probe_ratio"] != 10.0 {
+		t.Fatalf("header replies not normalised: %v", st)
+	}
+
+	i = NewInstrument(&seqTransport{replies: []string{
+		":TRIGGER:MAIN:EDGE:SOURCE CHAN2\n",
+		":TRIGGER:MAIN:EDGE:SLOPE NEG\n",
+		":TRIGGER:MAIN:LEVEL 1.5\n",
+		":TRIGGER:MAIN:SWEEP NORM\n",
+	}})
+	s = NewScope(i, &p, 4)
+	tr, err := s.Trigger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr["source"] != "CHAN2" || tr["slope"] != "falling" || tr["level_v"] != 1.5 || tr["sweep"] != "normal" {
+		t.Fatalf("trigger header replies not normalised: %v", tr)
+	}
+
+	i = NewInstrument(&seqTransport{replies: []string{":TRIGGER:STATUS TD\n"}})
+	s = NewScope(i, &p, 4)
+	if state, raw, err := s.TriggerState(); err != nil || state != "triggered" || raw != "TD" {
+		t.Fatalf("trigger state: %q %q %v", state, raw, err)
+	}
+
+	i = NewInstrument(&seqTransport{replies: []string{"SAV\n"}})
+	s = NewScope(i, Tektronix(), 4)
+	if state, raw, err := s.TriggerState(); err != nil || state != "stopped" || raw != "SAV" {
+		t.Fatalf("DPO stopped state: %q %q %v", state, raw, err)
+	}
+
+	i = NewInstrument(&seqTransport{replies: []string{":MEASURE:ITEM 1.5\n"}})
+	s = NewScope(i, &p, 4)
+	m, err := s.Measure("vpp", 1)
+	if err != nil || m["value"] != 1.5 || m["raw"] != "1.5" {
+		t.Fatalf("measurement header reply: %v %v", m, err)
+	}
+}
+
+func TestEnableHooksAndProbeGain(t *testing.T) {
+	p := *Rigol()
+	p.ID = "test"
+	p.ChanProbe = ":PROBE:GAIN"
+	p.ChanEnable = ""
+	p.ProbeGain = true
+	p.EnableQuery = func(ch int) string { return fmt.Sprintf(":SELect:CH%d?", ch) }
+	p.EnableCmd = func(ch int, on bool) string {
+		v := "OFF"
+		if on {
+			v = "ON"
+		}
+		return fmt.Sprintf(":SELect:CH%d %s", ch, v)
+	}
+	i := NewInstrument(&seqTransport{replies: []string{
+		":CHAN1:SCALE 2.0000\n",
+		":CHAN1:OFFSET 0.0E+0\n",
+		":CHAN1:COUPLING DC\n",
+		":SELECT:CH1 1\n",
+		":CH1:PROBE:GAIN 100.0E-3\n",
+	}})
+	s := NewScope(i, &p, 4)
+	st, err := s.ChannelState(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st["enabled"] != true || st["probe_ratio"] != 10.0 {
+		t.Fatalf("enable/probe hooks: %v", st)
+	}
+
+	ratio, on := 10.0, false
+	rec := &scripted{}
+	si := NewInstrument(rec)
+	ss := NewScope(si, &p, 4)
+	cmds, err := ss.ConfigureChannel(1, ChannelSettings{Probe: &ratio, Enabled: &on})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cmds) != 2 || cmds[0] != ":CHANnel1:PROBE:GAIN 0.1" || cmds[1] != ":SELect:CH1 OFF" {
+		t.Fatalf("commands: %q", cmds)
+	}
+}
+
+func TestConfigureChannelProbeBeforeScale(t *testing.T) {
+	rec := &scripted{}
+	s := NewScope(NewInstrument(rec), Tektronix(), 4)
+	scale, probe, off := 0.5, 1.0, 0.2
+	cmds, err := s.ConfigureChannel(1, ChannelSettings{Scale: &scale, Offset: &off, Probe: &probe})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cmds) != 3 ||
+		!strings.HasPrefix(cmds[0], ":CH1:PRObe:GAIN") ||
+		!strings.HasPrefix(cmds[1], ":CH1:SCAle") ||
+		!strings.HasPrefix(cmds[2], ":CH1:OFFSet") {
+		t.Fatalf("probe must precede scale and offset: %q", cmds)
+	}
+}
+
+func TestParseFloatEchoedHeader(t *testing.T) {
+	for in, want := range map[string]float64{
+		"1.0E-3":                  1e-3,
+		":CH1:OFFSET 1.0E-3":      1e-3,
+		":TRIGGER:MAIN:LEVEL 1.5": 1.5,
+	} {
+		got, err := parseFloat(in)
+		if err != nil || got != want {
+			t.Fatalf("parseFloat(%q) = %v, %v; want %v", in, got, err, want)
+		}
+	}
+	if _, err := parseFloat("OFF"); err == nil {
+		t.Fatal("OFF parsed as a number")
+	}
+}
+
+func TestDPOPreamble(t *testing.T) {
+	positional := `1;8;BIN;RP;MSB;"Ch1, DC coupling, 2.000V/div, 1.000ms/div, 1250000 points, Sample mode";1250000;Y;"s";8.0000E-9;-4.9824E-3;0;"V";80.0000E-3;98.5000;0.0E+0;COMPOSITE_YT;1250000;200000000`
+	m := parseDPOPreamble(positional)
+	if m["BYT_NR"] != "1" || m["ENCDG"] != "BIN" || m["BN_FMT"] != "RP" || m["NR_PT"] != "1250000" ||
+		m["XUNIT"] != "s" || m["YUNIT"] != "V" || m["COMPOSITION"] != "COMPOSITE_YT" {
+		t.Fatalf("positional parse: %v", m)
+	}
+	if x, err := dpoNumber(m, "XINCR"); err != nil || x != 8e-9 {
+		t.Fatalf("XINCR %v %v", x, err)
+	}
+	keyed := `:WFMOUTPRE:BYT_NR 1;BIT_NR 8;ENCDG BINARY;BN_FMT RP;BYT_OR MSB;WFID "Ch1, DC coupling";NR_PT 1250000;PT_FMT Y;XUNIT "s";XINCR 8.0000E-9;XZERO -4.9824E-3;PT_OFF 0;YUNIT "V";YMULT 80.0000E-3;YOFF 98.5000;YZERO 0.0E+0;COMPOSITION COMPOSITE_YT;RECORDLENGTH 1250000;FILTERFREQ 200000000`
+	k := parseDPOPreamble(keyed)
+	if k["BYT_NR"] != "1" || k["ENCDG"] != "BINARY" || k["WFID"] != "Ch1, DC coupling" || k["YOFF"] != "98.5000" {
+		t.Fatalf("keyed parse: %v", k)
+	}
+	if parts := splitSCPIList(`a;"b;c";d`); len(parts) != 3 || parts[1] != `"b;c"` {
+		t.Fatalf("split: %q", parts)
+	}
+}
+
+func TestDPOPreambleRejections(t *testing.T) {
+	pre := `1;8;ASC;RP;MSB;"Ch1";1200;Y;"s";1.0E-6;-6.0E-4;0;"V";40.0E-3;127;0;COMPOSITE_YT;1200;200000000`
+	i := NewInstrument(&seqTransport{replies: []string{"1\n", "SAM\n", "COMPOSITE_YT\n", "1250000\n", pre + "\n"}})
+	if _, err := dpoWaveform(i, Tektronix(), 1); err == nil || !strings.Contains(err.Error(), "encoding") {
+		t.Fatalf("ASCII encoding accepted: %v", err)
+	}
+}
+
+func TestPNGEnd(t *testing.T) {
+	png := fakePNG()
+	if n := pngEnd(png); n != len(png) {
+		t.Fatalf("complete PNG end = %d, want %d", n, len(png))
+	}
+	if n := pngEnd(png[:len(png)-1]); n != -1 {
+		t.Fatalf("truncated PNG end = %d, want -1", n)
+	}
+	withTail := append(append([]byte(nil), png...), '\n')
+	if n := pngEnd(withTail); n != len(png) {
+		t.Fatalf("PNG with tail end = %d, want %d", n, len(png))
+	}
+	if n := pngEnd([]byte("not a png")); n != -1 {
+		t.Fatalf("non-PNG end = %d", n)
+	}
+	// The scope appends a newline after the image; the reader must consume it.
+	if n := pngAnywhereEnd(withTail); n != len(withTail) {
+		t.Fatalf("PNG plus newline end = %d, want %d", n, len(withTail))
+	}
+	withHeader := append(append([]byte("#9ABCDEFGH"), png...), '\n')
+	if n := pngAnywhereEnd(withHeader); n != len(withHeader) {
+		t.Fatalf("header plus PNG end = %d, want %d", n, len(withHeader))
+	}
+	// A bare PNG is not complete until the terminating byte arrives.
+	if n := pngAnywhereEnd(png); n != -1 {
+		t.Fatalf("unterminated PNG end = %d, want -1", n)
+	}
+	if n := pngAnywhereEnd(png[:len(png)-1]); n != -1 {
+		t.Fatalf("truncated pngAnywhereEnd = %d", n)
+	}
+}
+
+func TestQueryRawUntil(t *testing.T) {
+	png := fakePNG()
+	// Split the file so the completion predicate is exercised across chunks.
+	i := NewInstrument(&seqTransport{replies: []string{string(png[:7]), string(png[7:])}})
+	got, err := i.QueryRawUntil("READ?", pngEnd, 1<<20)
+	if err != nil || string(got) != string(png) {
+		t.Fatalf("QueryRawUntil: %d bytes, %v", len(got), err)
+	}
+}
+
+func TestTektronixAcquisition(t *testing.T) {
+	s, _ := fakeScope(t, Tektronix())
+	mode, avg, err := s.Acquisition()
+	if err != nil || mode != "sample" || avg != 16 {
+		t.Fatalf("initial: %q %d %v", mode, avg, err)
+	}
+	if err := s.SetAcquisition("average", 0); err != nil {
+		t.Fatal(err)
+	}
+	if mode, avg, err = s.Acquisition(); err != nil || mode != "average" || avg != 16 {
+		t.Fatalf("average default: %q %d %v", mode, avg, err)
+	}
+	if err := s.SetAcquisition("average", 32); err != nil {
+		t.Fatal(err)
+	}
+	if _, avg, _ = s.Acquisition(); avg != 32 {
+		t.Fatalf("count 32: %d", avg)
+	}
+	for name, f := range map[string]func() error{
+		"non power of two": func() error { return s.SetAcquisition("average", 12) },
+		"too large":        func() error { return s.SetAcquisition("average", 1024) },
+		"count with sample": func() error {
+			return s.SetAcquisition("sample", 16)
+		},
+		"bad mode": func() error { return s.SetAcquisition("hires", 0) },
+	} {
+		if err := f(); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	if err := s.SetAcquisition("sample", 0); err != nil {
+		t.Fatal(err)
+	}
+	if mode, _, _ := s.Acquisition(); mode != "sample" {
+		t.Fatalf("back to sample: %q", mode)
+	}
+}
+
+func TestTektronixAverageComposition(t *testing.T) {
+	s, _ := fakeScope(t, Tektronix())
+	if err := s.I.Command(":ACQuire:MODe AVErage"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Waveform(1); err != nil {
+		t.Fatalf("average waveform: %v", err)
+	}
+	if v, err := s.I.Query(":DATA:COMPosition?"); err != nil || lastValue(v) != "SINGULAR_YT" {
+		t.Fatalf("composition %q %v, want SINGULAR_YT", v, err)
+	}
+}
+
+func TestDPOScreenshotHardcopy(t *testing.T) {
+	p := Tektronix()
+	s, _ := fakeScope(t, p)
+	img, mime, err := s.Screenshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mime != "image/png" || len(img) < 8 || string(img[:8]) != string(pngSignature) {
+		t.Fatalf("screenshot: %d bytes, %q", len(img), mime)
+	}
+	// The image is transferred as a HARDCopy block and the ink saver is put
+	// back afterwards.
+	if v, err := s.I.Query(":HARDCopy:INKSaver?"); err != nil || !strings.EqualFold(lastValue(v), "ON") {
+		t.Fatalf("ink saver not restored: %q %v", v, err)
+	}
+	if v, err := s.I.Query(":SAVe:IMAGe:FILEFormat?"); err != nil || lastValue(v) != "PNG" {
+		t.Fatalf("format not PNG: %q %v", v, err)
+	}
+}
+
+func TestReadTimeoutClassification(t *testing.T) {
+	etimedout := &os.PathError{Op: "read", Path: "/dev/usbtmc0", Err: syscall.ETIMEDOUT}
+	if !isReadTimeout(etimedout) {
+		t.Fatal("ETIMEDOUT from usbtmc must be classified as a read timeout")
+	}
+	if !isReadTimeout(os.ErrDeadlineExceeded) {
+		t.Fatal("os.ErrDeadlineExceeded must be classified as a read timeout")
+	}
+	if isReadTimeout(errors.New("other")) {
+		t.Fatal("unrelated error classified as a read timeout")
+	}
+}
+
+func TestTektronix16BitFake(t *testing.T) {
+	p := Tektronix()
+	p.WaveformBits = 16
+	s, f := fakeScope(t, p)
+	w, err := s.Waveform(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(w.Volts) != fakePoints || w.DT <= 0 {
+		t.Fatalf("%d points dt %v", len(w.Volts), w.DT)
+	}
+	if sp := w.Stats(); math.Abs(sp.Max-1.0) > 0.05 || math.Abs(sp.Min+1.0) > 0.05 {
+		t.Fatalf("16-bit amplitude %+v", sp)
+	}
+	if q, _, err := s.I.ErrorQueue(); err != nil || q != 0 {
+		t.Fatalf("unexpected instrument errors %d %v (log %v)", q, err, f.Log())
 	}
 }
 

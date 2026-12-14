@@ -35,6 +35,7 @@ Code, fixtures and passing tests are not hardware validation.
 | scpi: generic SCPI over TCP/serial | complete | synthetic | synthetic | native | no (TCP never needed cgo; serial is pure Go since the uart split) |
 | scpi: Rigol profile | partial | synthetic | synthetic | native | no |
 | scpi: Siglent profile | partial | synthetic | synthetic | native | no |
+| scpi: Tektronix DPO2000B profile (DPO2024B) | partial | real-hardware-partial | synthetic | native | no |
 | stlink: native Go ST-Link V2 protocol (Linux usbfs or macOS IOKit) + SWD/JTAG + generic Cortex-M (ADIv5 DP/MEM-AP, SCB, FPB, DWT) + STM32 F1 and WB55 (real silicon) and F4 (simulator only) flash layers + STM32WB coprocessor FUS | partial | real-hardware-partial | real | native | no |
 | stm32dfu: native USB DFU 1.1 + ST DfuSe control transfers | complete | synthetic | synthetic | native | no |
 | telink: native SWS/SWire over UART | complete | real-hardware-partial | real | native | no (was inherited from plugins/uart on darwin) |
@@ -608,7 +609,7 @@ Code, fixtures and passing tests are not hardware validation.
   - IEEE 488.2 framing against an in-process simulated instrument
 - unverified:
   - any real instrument
-  - USBTMC transport (not written)
+  - USBTMC transport (implemented; the plugin path was not run against an instrument)
 
 **Rigol profile**
 
@@ -627,6 +628,42 @@ Code, fixtures and passing tests are not hardware validation.
 - unverified:
   - every model
   - waveform transfer on real firmware
+
+**Tektronix DPO2000B profile (DPO2024B)**
+
+- implementation: partial; validation: real-hardware-partial; dependency: native
+- verified:
+  - command set against the simulator
+  - phase 6 on one DPO2024B v1.56: single- and multi-channel capture (CH1-CH3 at 1,250,000 points each, CH1-CH4 at 1,000,000 points each), trigger none and single, separate analog-chN streams, CSV, plot, PNG screenshot and immediate measurements
+  - 16-bit sample-mode capture path (waveform_bits=16; low byte is zero, so no extra resolution)
+  - configure_channel writes on the DPO2024B: scale, offset, probe and coupling read back, enable/disable toggles enabled; the probe is sent before the scale so the instrument's probe-gain rescaling cannot change the requested scale
+  - SCPI.command check_error through the profile error queue: *ESR? then :ALLEv? reported event 141 for a bad coupling value and code 0 when clean; :SYSTem:ERRor? is not answered by this scope
+  - fractional channel and timebase offsets through hwlab invoke: configure_channel offset=0.2 and set_timebase offset=0.0002 sent and read back after schema-aware argument validation
+  - timebase writes: set_timebase scale=0.001 sent :HORizontal:SCAle 0.001 and read back 0.001 without changing the offset, then restored
+  - trigger writes: set_trigger sent source, slope, level and mode and read back; the level quantizes to 0.04 V at 1 V/div (0.5 -> 0.52), and slope=either is refused, leaving the trigger unchanged
+  - trigger types at the SCPI level: EDGe, PULSe, LOGic and VIDeo were accepted (EDG/PULS/LOG/VID readback) with no events; the profile exposes edge only and trigger() keeps returning the edge fields while another type is active
+  - acquire actions run, stop and force on the DPO2024B (:ACQuire:STATE? 1/0 and TRIG; force leaves it running; trigger_status keeps TRIG after stop)
+  - immediate measurements beyond vpp/frequency/duty/period: vmax 5.12 V, vmin -0.04 V, vavg 2.4242 V, vrms 3.56 V, rise 325 ns, fall 439 ns, positive/negative pulse width 480 us; all valid; the call leaves the immediate type set and can queue event 543 (low resolution)
+  - screenshot over HARDCopy STARt: SAVe:IMAGe:FILEFormat PNG, HARDCopy:INKSaver OFF (read back, restored), then HARDCopy STARt; 480x234 PNG of 10,573 bytes with a black background and no USB drive attached
+  - screenshot formats: PNG is forced and the previous setting restored (BMP and TIF tested); a raw BMP hardcopy sent 224,694 bytes (480x234, 24-bit, declared size matches); the PNG reply's trailing newline is consumed so no event 410 follows a capture
+  - SCPI.query_binary: :CURVe? returned 100 bytes whose base64 and sha256 agree, and 125,000 bytes with no inline data (4 KiB limit note), a 32-byte preview and a sha256 that matched an independent raw read of the same stopped acquisition; check_error reported code 0 afterwards
+  - replay: a real four-channel 500,000-sample session replayed offline (summary and --rerun), producing four CSVs byte-identical to the originals and the same waveform measurements; no hardware
+  - long-transfer resilience: a first 1 Mpoint Oscilloscope.waveform transfer completed, but a second consecutive one wedged USBTMC and needed a physical reset
+  - Oscilloscope.waveform at 125,000 points: single-channel statistics and 200-bucket envelope (16 ns/sample, vpp 5.16 V) and a four-channel call through the plugin API (vpp 5.12-5.20 V, 125,000 points each); at the full 1,000,000-point record a single channel transferred in 2.54 s under the default 5 s timeout (2 ns/sample, vpp 5.28 V); the 1.25 Mpoint actual record (ACQLENGTH 1.2500E+6 at 1 ms/div) does not fit and CURVe? is cut short at 5.7 s (event 410), so it needs an explicit timeout_ms
+  - 16-bit average waveform transfer through SINGULAR_YT: 125,000 points, 306 distinct values, full record (use waveform_bits=16 in AVErage mode; the 8-bit average transfer pads the last 20% with a flat value)
+  - acquisition modes: AVErage works after selecting the SINGULAR_YT composition; peak detect is available as COMPOSITE_ENV (PT_FMT ENV) in sample mode; ACQuire:MoDe HIRes is rejected with event 141
+  - capture acquire_mode/average_count: sets ACQuire:MoDe and ACQuire:NUMAVg (16 when average_count is omitted), restores both afterwards; average with trigger single and waveform_bits=16 gave 311 distinct values over the full 125,000-point record
+  - coupling GND write: read back GND, flat trace (0.12 Vpp) under an AUTO sweep against 5.28 Vpp for the live DC input, then DC restored
+  - timebase delay mode: with HORizontal:DELay:MoDe 1 the offset moves the record (t0 = offset - 1 ms: -136 us -> -1136 us, +500 us -> -500 us); with mode 0 the offset reads 0 and is discarded, t0 at -200 us (10% pre-trigger); set_timebase now enables the mode before writing the offset (verified from mode 0: both commands sent, t0 -500 us)
+  - screen comparison: 1.04124 kHz, 50 % duty, 4.88 V amplitude; CSV base levels 5.00/0.12 V, 1.04153 kHz, 50.0 % duty; no instrument events
+- unverified:
+  - other DPO2000B models and options
+  - CH1-CH4 at 1.25 Mpoints (coerced to 1,000,000 with four channels; the earlier accepted full-record attempt stored only CH1)
+  - deep memory beyond 1.25 Mpoints
+  - trigger types other than edge through the plugin (the instrument accepts PULSe/LOGic/VIDeo; the profile exposes edge only and trigger() does not report the active type)
+  - peak-detect envelope decoding (COMPOSITE_ENV min/max pairs are available but not decoded)
+  - TIFF hardcopy transfer (the format is accepted and restored, but HARDCopy STARt returned no data and wedged USBTMC)
+  - repeated full-record transfers (a second consecutive 1 Mpoint transfer wedged USBTMC; a reset is needed)
 
 ### stlink — ST-LINK/V2 (V2J39S7) native SWD + generic Cortex-M + STM32 F1 flash (real) and F4 flash (simulated)
 

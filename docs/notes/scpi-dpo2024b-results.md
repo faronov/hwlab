@@ -1,0 +1,716 @@
+# Tektronix DPO2024B — phase 6 verification
+
+Date: 2026-12-13
+
+Hardware: **Tektronix DPO2024B**, USB serial `C032245`, firmware `v1.56`,
+options `DPO2AUTO` and `DPO2EMBD`.
+
+Status: **phase 6 complete for single- and multi-channel hardware validation.**
+The DPO2024B profile is `Validated=true` and reported as
+`real-hardware-partial` in the support matrix. Other DPO2000B models/options,
+deep memory and 16-bit transfer remain unverified.
+
+## Automated checks
+
+The following passed:
+
+```text
+gofmt -l .
+go build ./...
+go vet ./...
+go test ./...
+go test -race ./internal/scpi ./plugins/scpi
+```
+
+## Synthetic DPO2024B capture
+
+A temporary copy of `examples/scpi-fake.yaml` with `device: fake-tektronix` was
+run with:
+
+```sh
+HWLAB_SCPI_FAKE=tektronix HWLAB_HOME=<temp> hwlab run --yes <temp>.yaml
+```
+
+Result:
+
+```text
+status:    complete
+samples:   2400
+timeline:  invoke=2
+artifact:  artifacts/scope/screenshot.png
+artifact:  artifacts/scope/waveform-ch1.csv
+artifact:  artifacts/scope/waveform-ch2.csv
+plot:      plots/scope.svg
+```
+
+The session contains two analog streams:
+
+```text
+scope  analog  analog-ch1  1200 samples
+scope  analog  analog-ch2  1200 samples
+```
+
+`hwlab waveform measure` reported them separately:
+
+```text
+source scope channel CH1 (V), 1 segment:
+  1200 samples, 1000 ns/sample
+  min -0.52  max 0.52  vpp 1.04
+
+source scope channel CH2 (V), 1 segment:
+  1200 samples, 1000 ns/sample
+  min -1  max 1  vpp 2
+```
+
+The screenshot is a valid PNG; the plot is an SVG; the CSV headers are
+`time_s,ch1_volts` and `time_s,ch2_volts`.
+
+### Bug found and fixed
+
+Before this phase, every channel was emitted with the same stream id
+`analog`. The core merged the two sequential channel transfers into one
+2400-sample stream labelled `CH1`, and `waveform measure` split it into two
+bogus segments. Multi-channel scope data was therefore mislabelled and mixed.
+
+The capture now emits one stream per channel (`analog-ch1`, `analog-ch2`, ...)
+and declares one `StreamInfo` per channel. A regression test,
+`TestCaptureUsesOneStreamPerChannel`, checks the stream ids and count. The
+synthetic capture above confirms that the session, CSV, plot and
+`waveform measure` now keep the channels separate.
+
+## Real-hardware checks
+
+After a reset, these ran sequentially (one `hwlab invoke` at a time):
+
+| Check | Result |
+|---|---|
+| `SCPI.identify` | pass: `TEKTRONIX,DPO2024B,C032245`, firmware `v1.56`, profile `tektronix`, `profile_validated=false` |
+| `Oscilloscope.channels` | pass: CH1 on, 2 V/div, 10x, DC, 0 V offset; CH2 on, 0.5 V/div, 10x, DC, 0 V; CH3 off, 5 V/div, 1x; CH4 off, 5 V/div, 10x |
+| `Oscilloscope.timebase` | pass: `scale_s_per_div=0.001`, `offset_s=0.00046` |
+| `Oscilloscope.trigger` | pass: source CH1, level 0.4 V, rising, auto |
+| `Oscilloscope.trigger_status` | pass: raw `TRIG`, state `triggered` |
+| `Oscilloscope.measure vpp` | pass: `5.0400` V |
+| `Oscilloscope.measure frequency` | pass: `1041.7` Hz |
+| `Oscilloscope.measure duty` | pass: `50.1585` % |
+| `Oscilloscope.measure period` | pass: `959.9871` µs (leaves the immediate type at period) |
+| `Oscilloscope.waveform` | **failed**: `CURVe?` wanted 1,250,000 bytes but the default 5 s timeout cut it short at 5.75 s |
+
+The identify, channel, timebase, trigger and measurement paths are therefore
+verified through the real plugin/profile.
+
+### Channel setting writes
+
+`Oscilloscope.configure_channel` had only been exercised with enable/disable.
+A direct check of the same `Scope.ConfigureChannel` path (the front end rejects
+a fractional `offset`, see below) first sent `:CH1:SCAle 0.5`,
+`:CH1:OFFSet 0.2`, `:CH1:PRObe:GAIN 1` and `:CH1:COUPling AC`. The readback
+was `scale=0.05 offset=0.2 coupling=AC probe=1x`, and CH4 `:SELect:CH4 OFF/ON`
+toggled `enabled`. Every write took effect, but the scale was off by the
+probe-gain ratio.
+
+The scale is a probe-tip quantity and the instrument keeps the input range
+when the probe gain changes, so applying the probe after the scale rescales
+it: `0.5 V/div` at 10x became `0.05 V/div` after switching to 1x, and restoring
+`1 V/div` at 1x became `10 V/div` after switching to 10x. `ConfigureChannel`
+now sends the probe before the scale and offset. Rechecked on hardware:
+
+```text
+sent:     :CH1:PRObe:GAIN 1  :CH1:SCAle 0.5  :CH1:OFFSet 0.2
+readback: scale=0.5  offset=0.2  coupling=DC  probe=1x  enabled
+restore:  :CH1:PRObe:GAIN 0.1  :CH1:SCAle 1  :CH1:OFFSet 0
+readback: scale=1  offset=0  coupling=DC  probe=10x  enabled
+```
+
+The final scale is now the requested one, and `:ALLEv?` reported no events.
+
+GND coupling was checked as well: `configure_channel coupling=gnd` sent
+`:CH1:COUPling GND` and read back GND. With the sweep in `AUTO` the transferred
+trace was flat (vpp 0.12 V, mean -0.004 V) against 5.28 Vpp for the live DC
+input. `DC` and `NORMal` were restored and the waveform returned to 5.28 Vpp.
+
+With the front end fixed (below), the same writes were repeated end-to-end
+through `hwlab invoke`:
+
+```text
+configure_channel channel=1 scale=0.5 offset=0.2 coupling=ac probe=1 enabled=true
+  sent:     :CH1:PRObe:GAIN 1  :CH1:SCAle 0.5  :CH1:OFFSet 0.2
+            :CH1:COUPling AC  :SELect:CH1 ON
+  readback: scale=0.5  offset=0.2  coupling=AC  probe=1x  enabled=true
+configure_channel channel=4 enabled=false / true -> enabled false / true
+restore probe=10 scale=1 offset=0 coupling=dc
+  readback: scale=1  offset=0  coupling=DC  probe=10x  enabled=true
+```
+
+`SCPI.command check_error` then reported code 0 and an empty queue, and the
+device stayed responsive.
+
+Two front-end limits surfaced in the same check:
+
+- `hwlab invoke ... configure_channel -a offset=0.2` was refused before the
+  plugin ran (`args.offset: 0.2 is not a non-negative integer`) because
+  `internal/app/args.go` treats `offset` as an address key. Fixed; see
+  "Fractional offsets" below.
+- `Instrument.ErrorQueue` sent `:SYSTem:ERRor?`, which this DPO2024B does not
+  answer; the query timed out and wedged USBTMC until a reset. This is fixed
+  by the profile error queue below.
+
+### Fractional offsets
+
+The address validation used to read every argument named `offset` (and
+`start`, `end`, `length`, ...) as a target address, so a fractional channel or
+timebase offset was rejected before the plugin ran. Validation is now
+schema-aware: a top-level property the method schema declares as `"number"`
+is read as a number, while an `"integer"` property keeps the address rules and
+nested `offset` fields are still addresses.
+
+Verified through `hwlab invoke` on the DPO2024B:
+
+```text
+configure_channel channel=1 offset=0.2 -> sent :CH1:OFFSet 0.2, read back 0.2
+set_timebase offset=0.0002             -> sent :HORizontal:DELay:TIMe 0.0002,
+                                          read back 0.0002
+```
+
+Both were restored afterwards (channel offset 0, timebase offset -0.000136),
+and `:ALLEv?` reported an empty queue.
+
+The timebase scale write was checked separately: `set_timebase scale=0.001`
+sent `:HORizontal:SCAle 0.001` and read back `0.001`, leaving the offset at
+`-0.000136`; `scale=0.0002` restored it. `SCPI.command check_error` then
+reported code 0.
+
+### Timebase delay mode
+
+`HORizontal:DELay:TIMe` only moves the acquisition window when
+`HORizontal:DELay:MODe` is on. With the 200 us/div (2 ms) window and a single
+acquisition:
+
+```text
+mode 1, offset -136 us -> t0 -1136 us
+mode 1, offset     0   -> t0 -1000 us
+mode 1, offset +500 us -> t0  -500 us      (t0 = offset - window/2)
+mode 0, offset +500 us -> offset reads 0, t0 -200 us (10% pre-trigger);
+                          the write is discarded
+```
+
+So the offset is meaningful only with delay mode on. The profile now sends
+`HORizontal:DELay:MODe 1` before a `DELay:TIMe` write. Rechecked from delay
+mode 0: `set_timebase offset=0.0005` sent both commands, read back mode 1 and
+`500 us`, and the trace moved to t0 `-500 us`. Restored to mode 1 with offset
+`-136 us` (t0 `-1136 us`).
+
+### Trigger writes
+
+`Oscilloscope.set_trigger` had only been read. Setting all four values sent:
+
+```text
+:TRIGger:A:EDGE:SOUrce CH2
+:TRIGger:A:EDGE:SLOpe FALL
+:TRIGger:A:LEVel 0.5
+:TRIGger:A:MODe AUTO
+```
+
+and read back source CH2, `falling`, `auto`, level `0.52`. The trigger level is
+quantized to about `scale/25` (0.04 V at 1 V/div), with ties rounded up:
+0.5, 1.5 and 2.5 read back as 0.52, 1.52 and 2.52, 0.1 as 0.12, while 1.0, 3.0,
+0.52 and 1.48 stay exact. The values were restored to CH1, rising, 3 V,
+normal, and `check_error` reported code 0.
+
+`slope=either` is refused (`want one of falling, rising`) and leaves the
+trigger unchanged; this profile implements rising and falling only.
+
+### Trigger types
+
+The DPO2024B accepts more than edge triggering at the SCPI level. Setting
+`:TRIGger:A:TYPe` and reading it back:
+
+```text
+EDGe   -> EDG   (the type the profile uses)
+PULSe  -> PULS
+LOGic  -> LOG
+VIDeo  -> VID
+```
+
+All writes were accepted with no instrument events. The profile exposes edge
+triggering only: `Oscilloscope.trigger` keeps returning the stored edge fields
+(source CH1, rising, 3 V, normal) even while a pulse, logic or video type is
+active, and `set_trigger` has no `type` argument (`-a type=pulse` is not
+recognised and yields "nothing to set"). `:TRIGger:A:TYPe EDGe` restored the
+edge state, and the scope resumed triggering.
+
+So the other types exist on the instrument but are not reachable through the
+plugin, and a trigger read can describe settings that are not in effect if the
+scope was switched on the front panel or by raw SCPI.
+
+### Acquire actions
+
+`Oscilloscope.acquire` had only been exercised with `single`. The other
+actions were checked on hardware:
+
+```text
+run   -> :ACQuire:STOPAfter RUNSTop;:ACQuire:STATE RUN  -> :ACQuire:STATE? 1, TRIG
+stop  -> :ACQuire:STATE STOP                           -> :ACQuire:STATE? 0
+force -> :TRIGger FORCe                                -> briefly SAV, then 1 and TRIG
+```
+
+`trigger_status` still reports `TRIG` after `stop` (the scope keeps the last
+trigger state), so the acquire state is better confirmed with
+`:ACQuire:STATE?`. `:ALLEv?` stayed clean and the scope was left running.
+
+### Immediate measurements
+
+Beyond `vpp`, `frequency`, `duty` and `period`, all remaining items were read
+on CH1 (1 V/div, 10x, about 1.041 kHz square wave):
+
+```text
+vmax             5.12 V
+vmin            -0.04 V
+vavg             2.4242 V
+vrms             3.56 V
+rise_time        325.2813 ns
+fall_time        438.9866 ns
+pulse_width      480.4555 us
+neg_pulse_width  479.8626 us
+```
+
+All returned valid values and agree with each other (Vpp 5.16 V, period about
+960 us). Two side effects were observed:
+
+- `Measure` leaves the instrument's immediate measurement type at the last
+  item (`:MEASUrement:IMMed:TYPe?` -> `NWI`); it does not restore the previous
+  type, contrary to the earlier table entry below.
+- the scope queued event 543, "Measurement warning, Low resolution", which
+  `check_error` reported afterwards. It is a warning, not a transfer error.
+
+### Screenshot over HARDCopy
+
+The screenshot no longer writes a file to a USB drive. It sets the image
+format, turns off the white-background ink-saver palette, and asks the scope to
+send the image over the current interface:
+
+```text
+:SAVe:IMAGe:FILEFormat PNG
+:HARDCopy:INKSaver OFF
+:HARDCopy STARt
+```
+
+The reply is read until IEND; a leading IEEE 488.2 block header is skipped when
+present. With no USB drive attached (`FILESystem:FREESpace?` = 0), a capture
+with `screenshot: true` produced `artifacts/scope/screenshot.png`:
+
+```text
+bytes:      10,573
+dimensions: 480 x 234
+background: black (86,091 of 112,320 pixels), so the ink saver was off
+afterwards: :HARDCopy:INKSaver? -> 1, :SAVe:IMAGe:FILEFormat? -> PNG
+:HARDCopy? -> 1;LAN;0
+```
+
+`HARDCopy:INKSaver OFF` was verified by reading it back before the transfer
+(the profile refuses to return a silently inverted image). The old
+`SAVe:IMAGe` + `FILESystem:READFile` path and its "no writable USB drive on E:"
+error are gone; the rear USB port must stay in `USBTMC` mode
+(`USBDevice:CONFigure`), which it is while the host talks to the scope.
+
+Known issue, unrelated to the transfer itself: a capture error after startup is
+still swallowed by the plugin SDK (`pkg/pluginsdk/serve.go` only returns
+`st.err` when `st.result` is nil, and every plugin returns a result), so a
+failed screenshot transfer would leave the session `complete` without the
+image. That path has not been changed here.
+
+The hardcopy reply ends with a newline after IEND. Stopping the read at IEND
+left that byte unread and the scope raised event 410, "Query INTERRUPTED",
+after every screenshot; the reader now consumes the terminator, and the queue
+is empty after a capture.
+
+### Screenshot formats
+
+`SAVe:IMAGe:FILEFormat` accepts PNG, BMP and TIFf. The profile always
+transfers PNG and restores the previous setting:
+
+```text
+format set to BMP:
+  capture -> screenshot.png (480x234), format restored to BMP
+  raw HARDCopy STARt -> 224,694 bytes, "BM", 480x234, 24-bit,
+                        declared size 224,694
+format set to TIF:
+  capture -> screenshot.png (480x234), format restored to TIF
+  raw HARDCopy STARt -> 0 bytes, EOF; USBTMC then wedged until a reset
+```
+
+So BMP works over the interface, while a TIFF hardcopy produced no data on
+this unit and is not used; the profile stays PNG-only.
+
+### Waveform method
+
+`Oscilloscope.waveform`, the invoke method that returns statistics and a
+min/max envelope, was verified at the current 125,000-point record:
+
+```text
+CH1: 125,000 points, 16 ns/sample, vpp 5.160 V, mean 2.425 V, rms 3.491 V
+     envelope 200 buckets of 10 us, min -0.04 V, max 5.12 V
+```
+
+Through the plugin API with `channels: [1,2,3,4]` and 50 buckets, all four
+channels transferred in one call:
+
+```text
+CH1 vpp 5.200  CH2 5.160  CH3 5.200  CH4 5.120 V, 125,000 points each
+```
+
+The invoke CLI cannot pass the `channels` array (the schema wants an array and
+`-a` supplies a string), so the four-channel call ran through the plugin API
+directly. The method leaves `DATa:SOUrce` at the last channel.
+
+At the full 1,000,000-point record the invoke method also works with the
+default 5 s device timeout: 1,000,000 points at 2 ns/sample, vpp 5.28 V, and
+the whole call took 2.54 s. The 1,250,000-point actual record (nominal 1M at
+1 ms/div) does not fit: the retry failed with
+`CURVe?: binary block cut short (want 1250000 bytes)` after 5.7 s and left
+event 410, "Query INTERRUPTED". Use an explicit `timeout_ms` for that record;
+capture transfers with 60 s complete. The label "1.25 Mpoint actual record"
+comes from `HORizontal:ACQLENGTH?`, which reports `1.2500E+6` at 1 ms/div.
+
+### SCPI.query_binary
+
+`SCPI.query_binary` was checked with `:CURVe?` after setting the DATa source,
+composition, encoding, width and STOP:
+
+```text
+100-point window: bytes 100, prefix "", sha256 matches the base64 payload
+125,000 points:   bytes 125000, prefix "", no inline base64 (4 KiB limit
+                  note), preview_hex 64 chars
+```
+
+The 125,000-byte sha256 matched an independent raw read of the same stopped
+acquisition, stable across three reads. The method leaves the message stream
+in step: `check_error` reported code 0 straight afterwards. A raw reader that
+stops at the block end without consuming the trailing newline does leave event
+410, as the screenshot path once did.
+
+### Replay
+
+A real four-channel SCPI session (500,000 samples, four `analog-chN` streams)
+was opened offline with `hwlab replay`: it listed all four streams, their time
+envelope and the CSV artifacts. `hwlab replay --rerun --plot` replayed it
+through the pipeline into a new session with 500,000 samples, four CSVs and a
+plot; the replayed CSVs are byte-identical to the originals (sha256 per
+channel), and `waveform measure` on the replay reports the same vpp 5.2 V,
+1040.9 Hz and 50 % duty. No hardware was needed for the replay.
+
+### Error queue and check_error
+
+Tektronix does not implement the Keysight-style `:SYSTem:ERRor?`. Pending
+events are released by reading `*ESR?`, and `:ALLEv?` then returns the whole
+event queue as `code,"message"` pairs:
+
+```text
+*ESR?    -> 180
+:ALLEv?  -> 141,"Invalid character data; Invalid enumeration; :CH1:COUPling BOGUS"
+:ALLEv?  -> 0,"No events to report - queue empty"
+```
+
+Without the `*ESR?` read, `:ALLEv?` only answers
+`1,"No events to report - new events pending *ESR?"` and hides the errors. Tek
+event codes are positive (100 command errors, 200 execution, 400 query); codes
+0 and 1 mean "no events". The profile therefore queries `*ESR?` first, uses
+`:ALLEv?`, and treats `code <= 1` as empty.
+
+Verified through `SCPI.command check_error=true` on the DPO2024B:
+
+```text
+:CH1:COUPling BOGUS -> code 141, "Invalid character data; Invalid enumeration"
+:CH1:COUPling DC    -> code 0,   "No events to report - queue empty"
+```
+
+The device stayed responsive and the queue drained cleanly after each check.
+
+### Long waveform and capture
+
+`invoke` has no device-config argument, so it uses the default 5 s timeout. A
+full 1.25 Mpoint transfer does not fit (`CURVe?` was cut short at 5.75 s).
+
+A capture was then run with a larger timeout:
+
+```sh
+hwlab lab capture --device scope=scpi/scope \
+  --set scope.timeout_ms=60000 --set scope.screenshot=true --duration 60s
+```
+
+The final run, using the IEND-terminated screenshot read, succeeded in about
+17 s:
+
+```text
+status:    complete
+samples:   1250000
+streams:   analog-ch1, 1250000 samples, 11.254885 ms .. 21.254885 ms
+artifacts: waveform-ch1.csv (20 MB), screenshot.png (480x234 PNG)
+plots:     overview.svg, overview.png
+```
+
+Immediately afterwards `SCPI.identify` still answered, so the new screenshot
+read does not wedge the instrument. `:ALLEv?` returned `No events to report`.
+
+`waveform measure` on the recorded data:
+
+```text
+CH1: 1250000 samples, 8 ns/sample
+min -0.12  max 5.24  mean 2.57  rms 3.545  vpp 5.36
+1041.13 Hz, period 0.0009605 s, duty 50.0 %
+rise 1.781e-07 s, fall 1.311e-07 s
+```
+
+The screenshot shows CH1 2.00 V/div, CH2 500 mV/div, 1.00 ms/div, 1.04124 kHz,
+50.00 % duty and 4.88 V amplitude. The CSV base levels are 5.00 V and 0.12 V
+(4.88 V difference), 1.04153 kHz and 50.0 % duty, matching the screen. The CSV
+peak values (5.24 V / -0.12 V) include ringing/overshoot, so its 5.36 V
+peak-to-peak differs from the scope's 4.88 V amplitude and 5.04 V Vpp
+measurement; this is a measurement-definition difference, not a scaling error.
+
+A second capture with `trigger=single` also completed: 1,250,000 samples in
+about 11 s. Its `trigger_status` afterwards was raw `SAV`; the profile now maps
+`SAV` (as well as `SAVE`) to `stopped`.
+
+### Multi-channel capture, CH1-CH3
+
+CH3 was enabled through `Oscilloscope.configure_channel` and a second experiment
+captured channels 1, 2 and 3:
+
+```yaml
+devices:
+  scope:
+    plugin: scpi
+    device: scope
+    timeout_ms: 60000
+    channels: [1, 2, 3]
+    screenshot: true
+```
+
+Result:
+
+```text
+status:    complete
+samples:   3,750,000 (3 x 1,250,000)
+streams:   analog-ch1, analog-ch2, analog-ch3, same 10 ms window
+artifacts: waveform-ch1.csv, waveform-ch2.csv, waveform-ch3.csv (20 MB each)
+           screenshot.png (480x234)
+plot:      scope.svg
+duration:  43 s
+```
+
+`waveform measure` reported three independent channels:
+
+```text
+CH1: 1,250,000 samples, 8 ns/sample, vpp 5.44 V, 1041.16 Hz, duty 50.0 %
+CH2: 1,250,000 samples, 8 ns/sample, vpp 5.80 V, 1041.28 Hz, duty 50.0 %
+CH3: 1,250,000 samples, 8 ns/sample, vpp 6.00 V, 1040.98 Hz, duty 50.0 %
+```
+
+The screenshot shows CH1, CH2 and CH3 enabled, 1.00 ms/div, 1.04110 kHz,
+50.00 % duty, 4.96 V amplitude and 5.20 V peak-to-peak. The separately stored
+streams and CSVs confirm the per-channel fix on real hardware.
+
+After the capture, `SCPI.identify` still answered and `:ALLEv?` returned
+"No events to report". CH3 was then disabled again.
+
+### Four-channel capture, CH1-CH4
+
+All four channels were enabled (2 V/div each) and the scope's record length
+was 125,000 points. A four-channel experiment produced:
+
+```text
+status:    complete
+samples:   500,000 (4 x 125,000)
+streams:   analog-ch1, analog-ch2, analog-ch3, analog-ch4
+window:    6.333161 ms .. 16.333161 ms (80 ns/sample)
+artifacts: waveform-ch1.csv, waveform-ch2.csv,
+           waveform-ch3.csv, waveform-ch4.csv (about 1.9 MB each)
+           screenshot.png (480x234)
+plot:      scope.svg
+duration:  5.3 s
+```
+
+`waveform measure` kept all four channels separate:
+
+```text
+CH1: 125,000 samples, 80 ns/sample, vpp 5.28 V, 1041.28 Hz, duty 50.0 %
+CH2: 125,000 samples, 80 ns/sample, vpp 5.20 V, 1041.28 Hz, duty 50.0 %
+CH3: 125,000 samples, 80 ns/sample, vpp 5.12 V, 1041.40 Hz, duty 50.0 %
+CH4: 125,000 samples, 80 ns/sample, vpp 5.20 V, 1040.96 Hz, duty 50.0 %
+```
+
+The screenshot shows all four channels enabled, 1.00 ms/div and 1.04128 kHz.
+Afterwards `SCPI.identify` still answered and `:ALLEv?` returned
+"No events to report".
+
+### Four-channel full record, CH1-CH4
+
+With a 1,000,000-point record and `trigger=single`, all four channels were
+captured:
+
+```text
+status:    complete
+samples:   4,000,000 (4 x 1,000,000)
+streams:   analog-ch1, analog-ch2, analog-ch3, analog-ch4
+window:    100.199299 ms .. 102.199299 ms (2 ns/sample)
+artifacts: waveform-ch1.csv ... waveform-ch4.csv (15-17 MB each)
+           screenshot.png (480x234)
+plot:      scope.svg
+duration:  13.4 s
+```
+
+`waveform measure`:
+
+```text
+CH1: 1,000,000 samples, vpp 5.24 V, 1041.12 Hz, duty 50.0 %
+CH2: 1,000,000 samples, vpp 5.16 V, 1041.12 Hz, duty 50.0 %
+CH3: 1,000,000 samples, vpp 5.16 V, 1041.12 Hz, duty 50.0 %
+CH4: 1,000,000 samples, vpp 5.20 V, 1041.12 Hz, duty 50.0 %
+```
+
+The screenshot shows all four channels, 200 us/div and 1.04127 kHz. The
+device still answered afterwards and `:ALLEv?` reported no events.
+
+### Stale first channel after a single trigger
+
+The first 1 Mpoint four-channel capture produced a flat CH1 record while the
+screenshot showed a valid CH1 signal. A second `CURVe?` on CH1 returned the
+correct data, and adding a 500 ms settle after the trigger wait made the first
+capture valid. The SCPI plugin now waits `triggerSettle` for the Tektronix
+profile after a single acquisition, before starting the waveform transfers.
+The settle is applied before the timestamp anchor is used for the trace, so it
+does not shift the recorded time axis.
+
+### Remaining full-record limitation
+
+CH1-CH4 at **1,250,000 points** is not selectable on this unit in the current
+four-channel state: setting `HORizontal:RECOrdlength 1250000` is coerced back
+to `1000000` (observed after a reset). An earlier 1.25 Mpoint four-channel
+attempt was accepted but stored only CH1 before wedging. Use CH1-CH4 at
+1,000,000 points, CH1-CH3 at 1,250,000 points, or CH1-CH4 at 125,000 points.
+
+### Long-transfer resilience
+
+Repeating a full-record transfer did not survive a second attempt:
+
+```text
+1st: set REC 1,000,000, single, waveform -> 1,000,000 points, 2 ns, OK
+2nd: set REC 1,000,000, single, waveform -> no reply; *IDN? timed out
+```
+
+A single 1 Mpoint transfer is reliable (2.54 s), but a second consecutive one
+wedged USBTMC; recovery again needed a physical reset. Record length and the
+session settings were restored to 125,000 points, 200 us/div, offset -136 us,
+CH1 rising 3 V normal.
+
+### Earlier wedge causes
+
+1. **Parallel invocations.** Earlier, `channels` and `timebase`/`trigger` were
+   launched as parallel CLI processes. Each opened `/dev/usbtmc0`; USBTMC is
+   single-session. The kernel logged repeated
+   `usbtmc ... Unable to send data, error -110`.
+2. **Short capture duration.** A 2 s capture cancels a 1.25 Mpoint transfer
+   before it completes, leaving the USBTMC transfer broken. The duration must
+   exceed the acquisition/export time.
+3. **Screenshot idle read (fixed).** The old screenshot path used `QueryRaw`,
+   which performs an extra idle read after the image bytes. The usbtmc driver
+   ignored the short deadline and blocked for its own timeout, wedging the
+   endpoint after the capture. `dpoScreenshot` now reads with `QueryRawUntil`
+   and a PNG chunk-end predicate (and uses `HARDCopy STARt`, not a file on a
+   USB drive), so it stops at IEND without an extra read. The final capture
+   above confirms the fix.
+
+Run one invocation at a time and give acquire-and-export captures enough
+duration.
+
+### 16-bit waveform transfer
+
+A `waveform_bits: 16` option was added to the capture config. In sample mode
+the instrument returns a valid 16-bit RP-binary block:
+
+```text
+:WFMOutpre:BYT_Nr? -> 2
+:WFMOutpre:BIT_Nr? -> 16
+:WFMOutpre:BYT_Or? -> MSB
+```
+
+A 125,000-point capture with `waveform_bits=16` completed and its stream
+metadata recorded `waveform_bits=16`. However, the low byte was zero: sampling
+the CSV gave only 66 distinct values, the same effective resolution as the
+8-bit transfer. The 16-bit option is therefore wired through and works, but
+sample mode adds no resolution.
+
+Retesting with averaging enabled:
+
+```text
+:ACQuire:MODe AVErage
+:ACQuire:NUMAVg 16
+```
+
+first produced only the transmission parameters (`2;16;BIN;RP;MSB`) because the
+profile forced `DATa:COMPosition COMPOSITE_YT`; average waveforms are
+`SINGULAR_YT`. After the composition fix (see "Acquisition modes") the 16-bit
+average capture completed with the full record and real sub-LSB resolution
+(306 distinct values over 125,000 samples). Averaging was restored to `SAMple`
+afterwards.
+
+### Acquisition modes
+
+`ACQuire:MODe` accepts only `SAMple` and `AVErage` on this model. High
+resolution and envelope acquisition modes are not supported (the manual says
+so); `:ACQuire:MODe HIRes` is rejected with event 141, "Invalid enumeration",
+and leaves the mode unchanged. Peak detect is not an acquisition mode: in
+sample mode `DATa:COMPosition:AVAILable?` returned
+`COMPOSITE_YT,COMPOSITE_ENV`, and `COMPOSITE_ENV` reads as `PT_FMT ENV` with
+125,000 points (min/max pairs). The profile does not decode envelope pairs.
+
+Average mode initially failed to transfer because the profile forced
+`DATa:COMPosition COMPOSITE_YT`; average waveforms are `SINGULAR_YT`, so
+`WFMOutpre?` returned only `1;8;BIN;RP;MSB` ("Branch query failed"). The
+profile now chooses the composition the scope reports as available.
+
+With that fix:
+
+```text
+8-bit average:  125,000 points, vpp 5.08 V, but the last ~20% (from sample
+                100,000) is a flat 2.96 V pad, reproduced after a completed
+                single acquisition
+16-bit average: 125,000 points, min -0.0155 V, max 5.0503 V, 306 distinct
+                values, full record (no pad)
+```
+
+SINGULAR_YT is natively 16-bit, so `waveform_bits=16` is the working average
+path; 8-bit average transfers are not reliable. Sample mode is unchanged after
+the composition change (vpp 5.200 V).
+
+The capture config exposes the mode: `acquire_mode` (`sample` or `average`)
+and `average_count` (2..512, a power of two; 16 when omitted in average mode).
+The capture sets `ACQuire:MoDe` and `ACQuire:NUMAVg` before acquiring and
+restores the original mode and count afterwards. Verified on the DPO2024B:
+
+```text
+acquire_mode=average, waveform_bits=16, trigger=single
+  -> 125,000 points, 311 distinct values, full record
+acquire_mode=sample with the scope at AVE/8   -> restored to AVE/8
+acquire_mode=average, average_count=32 from AVE/8 -> restored to AVE/8
+```
+
+A `trigger: none` capture taken right after switching to average is not a
+converged average: its 16-bit data was quantized to 8-bit steps (71 distinct
+values). Use `trigger: single` or a settled/stopped average for average
+waveform data.
+
+## Remaining unverified
+
+- DPO2000B models/options other than this DPO2024B v1.56.
+- CH1-CH4 at 1.25 Mpoints (not selectable: 1,250,000 is coerced to 1,000,000
+  with four channels, and the earlier accepted attempt stored only CH1).
+- Deep memory beyond 1.25 Mpoints.
+- Trigger types other than edge through the plugin: the instrument accepts `PULSe`, `LOGic` and `VIDeo`, but the profile exposes edge only and `Oscilloscope.trigger` does not report the active type.
+- Peak-detect envelope decoding: `COMPOSITE_ENV` is available in sample mode as min/max pairs, but the profile does not decode it.
+- TIFF hardcopy transfer: `SAVe:IMAGe:FILEFormat TIFf` is accepted and restored, but `HARDCopy STARt` returned no data and wedged USBTMC.
+- Repeated full-record transfers: a second consecutive 1 Mpoint `Oscilloscope.waveform` wedged USBTMC and needed a physical reset.
+- Absolute accuracy against a calibrated source (the screen comparison above
+  is consistency evidence, not calibration).
+
+

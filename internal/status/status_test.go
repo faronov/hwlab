@@ -14,7 +14,7 @@ func TestRegistryIsConsistent(t *testing.T) {
 }
 
 func TestRegistryHasNoOverclaim(t *testing.T) {
-	for _, plugin := range []string{"can", "scpi", "modbus", "picoscope", "usbcap"} {
+	for _, plugin := range []string{"can", "modbus", "picoscope", "usbcap"} {
 		e, ok := Lookup(plugin)
 		if !ok {
 			t.Fatalf("%s missing", plugin)

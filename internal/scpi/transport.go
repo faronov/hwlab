@@ -152,13 +152,19 @@ func (t *fileTransport) Write(p []byte) error {
 	return err
 }
 
+// isReadTimeout reports whether err is the usbtmc driver's own ETIMEDOUT or a
+// deadline error from a transport that honours SetReadDeadline.
+func isReadTimeout(err error) bool {
+	return err != nil && (errors.Is(err, os.ErrDeadlineExceeded) || os.IsTimeout(err))
+}
+
 func (t *fileTransport) Read(p []byte, timeout time.Duration) (int, error) {
 	_ = t.f.SetReadDeadline(time.Now().Add(timeout))
 	n, err := t.f.Read(p)
 	if n > 0 {
 		return n, nil
 	}
-	if errors.Is(err, os.ErrDeadlineExceeded) {
+	if isReadTimeout(err) {
 		return 0, ErrTimeout
 	}
 	return 0, err

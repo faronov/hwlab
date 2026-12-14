@@ -28,8 +28,8 @@ const (
 	// HostsEnv lists instruments as comma-separated name=address pairs, e.g.
 	// "scope=tcp://192.168.1.50,psu=serial:/dev/ttyUSB1@9600".
 	HostsEnv = "HWLAB_SCPI_HOSTS"
-	// FakeEnv ("rigol" or "siglent") offers an in-process SYNTHETIC oscilloscope
-	// for demos and fixtures.
+	// FakeEnv ("rigol", "siglent" or "tektronix") offers an in-process SYNTHETIC
+	// oscilloscope for demos and fixtures.
 	FakeEnv = "HWLAB_SCPI_FAKE"
 )
 
@@ -236,9 +236,12 @@ func (p *Plugin) connect(e Entry, o options) (*device, error) {
 		pr, ok := scpi.ProfileByID(o.profile)
 		if !ok {
 			_ = inst.Close()
-			return nil, status.Errorf(codes.InvalidArgument, "profile %q: want rigol, siglent or generic", o.profile)
+			return nil, status.Errorf(codes.InvalidArgument, "profile %q: want rigol, siglent, tektronix or generic", o.profile)
 		}
 		prof = pr
+	}
+	if o.waveformBits == 16 {
+		prof.WaveformBits = 16
 	}
 	return &device{id: e.ID, entry: e, inst: inst, idn: idn, scope: scpi.NewScope(inst, prof, o.channels), opts: o}, nil
 }
@@ -302,17 +305,18 @@ func (p *Plugin) lease(id string, cfg map[string]any) (*device, func(), error) {
 
 // options are the device-level settings.
 type options struct {
-	timeout  time.Duration
-	profile  string
-	channels int
+	timeout      time.Duration
+	profile      string
+	channels     int
+	waveformBits int
 }
 
 // deviceKeys and captureKeys are the settings of the plugin. The core hands the
 // same configuration map to open and to capture, so each side tolerates the
 // other's keys, but a key in neither set is a typo.
 var (
-	deviceKeys  = []string{"timeout_ms", "profile", "channel_count"}
-	captureKeys = []string{"channels", "trigger", "trigger_timeout_s", "screenshot", "waveform"}
+	deviceKeys  = []string{"timeout_ms", "profile", "channel_count", "waveform_bits"}
+	captureKeys = []string{"channels", "trigger", "trigger_timeout_s", "screenshot", "waveform", "acquire_mode", "average_count"}
 )
 
 func knownKey(k string) bool {
@@ -360,6 +364,14 @@ func parseOptions(cfg map[string]any) (options, error) {
 		o.profile = strings.ToLower(s)
 	} else if _, present := cfg["profile"]; present {
 		return o, fmt.Errorf("profile must be a string")
+	}
+	if v, ok, err := optNumber(cfg, "waveform_bits"); err != nil {
+		return o, err
+	} else if ok {
+		if v != 8 && v != 16 {
+			return o, fmt.Errorf("waveform_bits %v: want 8 or 16", v)
+		}
+		o.waveformBits = int(v)
 	}
 	return o, nil
 }

@@ -227,9 +227,10 @@ func scpiTimeout(err error) bool {
 
 func (d *device) identify() map[string]any {
 	pr := d.scope.P
+	validated := pr.Validated && d.entry.Fake == nil
 	return map[string]any{
 		"manufacturer": d.idn.Manufacturer, "model": d.idn.Model, "serial": d.idn.Serial, "firmware": d.idn.Firmware, "idn": d.idn.Raw,
-		"endpoint": d.inst.Describe(), "profile": pr.ID, "profile_name": pr.Name, "profile_validated": pr.Validated,
+		"endpoint": d.inst.Describe(), "profile": pr.ID, "profile_name": pr.Name, "profile_validated": validated,
 		"profile_notes": strs(pr.Notes), "scope_semantics": !pr.Scopeless(), "channels": float64(d.scope.Channels),
 		"stale_reply_bytes": float64(d.inst.StaleBytes()),
 	}
@@ -304,7 +305,7 @@ func (d *device) command(a map[string]any) (map[string]any, error) {
 	}
 	res := map[string]any{"command": c, "sent": true}
 	if chk != nil && *chk {
-		code, msg, qerr := d.inst.ErrorQueue()
+		code, msg, qerr := d.scope.ErrorQueue()
 		switch {
 		case qerr != nil:
 			res["error_queue"] = "unavailable: " + qerr.Error()
