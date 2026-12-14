@@ -21,6 +21,7 @@ import (
 	"github.com/faronov/hwlab/internal/cortexm"
 	"github.com/faronov/hwlab/internal/policy"
 	"github.com/faronov/hwlab/internal/usb"
+	scpiplugin "github.com/faronov/hwlab/plugins/scpi"
 )
 
 func internalApp(t *testing.T) *App {
@@ -142,11 +143,23 @@ func TestValidateArgs(t *testing.T) {
 }
 
 func TestValidateArgsSchemaNumber(t *testing.T) {
-	schema := `{"type":"object","properties":{"offset":{"type":"number"},"start":{"type":"integer"}}}`
-	if err := ValidateArgsWithSchema(schema, map[string]any{"offset": 0.2, "start": float64(5)}); err != nil {
-		t.Fatalf("number offset rejected: %v", err)
+	marked := `{"type":"object","properties":{"offset":{"type":"number","x-hwlab-number":true},"start":{"type":"integer"}}}`
+	if err := ValidateArgsWithSchema(marked, map[string]any{"offset": 0.2, "start": float64(5)}); err != nil {
+		t.Fatalf("marked number offset rejected: %v", err)
 	}
-	if err := ValidateArgsWithSchema(schema, map[string]any{"offset": 0.2, "start": 0.5}); err == nil {
+	// A number-typed key without the marker keeps the address rules: probe and
+	// flash plugins declare length/count as numbers but they are addresses.
+	unmarked := `{"type":"object","properties":{"offset":{"type":"number"},"length":{"type":"number"},"count":{"type":"number"}}}`
+	if err := ValidateArgsWithSchema(unmarked, map[string]any{"offset": 0.2}); err == nil {
+		t.Fatal("unmarked fractional offset accepted")
+	}
+	if err := ValidateArgsWithSchema(unmarked, map[string]any{"length": 4.5}); err == nil {
+		t.Fatal("unmarked fractional length accepted")
+	}
+	if err := ValidateArgsWithSchema(unmarked, map[string]any{"count": 2.5}); err == nil {
+		t.Fatal("unmarked fractional count accepted")
+	}
+	if err := ValidateArgsWithSchema(marked, map[string]any{"offset": 0.2, "start": 0.5}); err == nil {
 		t.Fatal("fractional integer-typed address accepted")
 	}
 	if err := ValidateArgs(map[string]any{"offset": 0.2}); err == nil {
@@ -154,8 +167,35 @@ func TestValidateArgsSchemaNumber(t *testing.T) {
 	}
 	// The schema only re-types top-level arguments.
 	nested := map[string]any{"target": map[string]any{"offset": 0.2}}
-	if err := ValidateArgsWithSchema(schema, nested); err == nil {
+	if err := ValidateArgsWithSchema(marked, nested); err == nil {
 		t.Fatal("nested fractional offset accepted")
+	}
+}
+
+// TestSCPIOffsetSchemasAreMarked pins the opt-in: only the SCPI offset
+// properties carry the marker, so the rest of the core address checks stay on
+// for every other plugin.
+func TestSCPIOffsetSchemasAreMarked(t *testing.T) {
+	info := (&scpiplugin.Plugin{}).Info()
+	checked := 0
+	for _, ms := range info.Methods {
+		if ms.Capability != "Oscilloscope" || (ms.Name != "configure_channel" && ms.Name != "set_timebase") {
+			continue
+		}
+		checked++
+		args := map[string]any{"offset": 0.2}
+		if ms.Name == "configure_channel" {
+			args["channel"] = 1.0
+		}
+		if err := ValidateArgsWithSchema(ms.ArgsSchemaJson, args); err != nil {
+			t.Errorf("%s.%s offset rejected: %v", ms.Capability, ms.Name, err)
+		}
+		if err := validateSchema(ms.ArgsSchemaJson, args); err != nil {
+			t.Errorf("%s.%s schema rejects offset: %v", ms.Capability, ms.Name, err)
+		}
+	}
+	if checked != 2 {
+		t.Fatalf("checked %d SCPI methods, want configure_channel and set_timebase", checked)
 	}
 }
 

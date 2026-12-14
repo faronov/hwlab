@@ -158,10 +158,13 @@ Two front-end limits surfaced in the same check:
 
 The address validation used to read every argument named `offset` (and
 `start`, `end`, `length`, ...) as a target address, so a fractional channel or
-timebase offset was rejected before the plugin ran. Validation is now
-schema-aware: a top-level property the method schema declares as `"number"`
-is read as a number, while an `"integer"` property keeps the address rules and
-nested `offset` fields are still addresses.
+timebase offset was rejected before the plugin ran. Validation is now opt-in
+schema-aware: a top-level property must be typed `"number"` and carry the
+explicit marker `"x-hwlab-number": true` to be read as a free number. Only the
+SCPI `configure_channel` and `set_timebase` `offset` properties set it, so the
+core address rules stay in force for every other plugin (`length`, `count`,
+`address`, and unmarked numbers). Integer-typed properties and nested `offset`
+fields are still addresses.
 
 Verified through `hwlab invoke` on the DPO2024B:
 

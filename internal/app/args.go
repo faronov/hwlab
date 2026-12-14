@@ -56,10 +56,12 @@ func ValidateArgs(args map[string]any) error {
 	return validateArgs(args, nil)
 }
 
-// ValidateArgsWithSchema is ValidateArgs, except that a top-level property the
-// schema declares as "number" is read as a number, not an address. A timebase
-// or channel offset may be fractional, while an address may not; with no
-// schema, or a property typed "integer", the address reading is kept.
+// ValidateArgsWithSchema is ValidateArgs, except that a top-level property
+// typed "number" and explicitly marked "x-hwlab-number": true is read as a
+// free number, not an address. Only marked properties are exempt: a timebase
+// or channel offset may be fractional, while addresses and sizes (length,
+// count, start, end, ...) keep the address rules even when a schema types
+// them as numbers.
 func ValidateArgsWithSchema(schema string, args map[string]any) error {
 	return validateArgs(args, schemaNumberKeys(schema))
 }
@@ -90,12 +92,15 @@ func rejectCoreArgs(args map[string]any) error {
 	return nil
 }
 
-// schemaNumberKeys returns the top-level properties a method schema declares
-// with type "number" (not "integer").
+// schemaNumberKeys returns the top-level properties a schema marks as free
+// numbers: type "number" plus "x-hwlab-number": true. Without the marker a
+// number-typed property that happens to be named like an address or size keeps
+// the core address checks.
 func schemaNumberKeys(schema string) map[string]bool {
 	var props struct {
 		Properties map[string]struct {
-			Type any `json:"type"`
+			Type   any  `json:"type"`
+			Number bool `json:"x-hwlab-number"`
 		} `json:"properties"`
 	}
 	if strings.TrimSpace(schema) == "" || json.Unmarshal([]byte(schema), &props) != nil {
@@ -103,7 +108,7 @@ func schemaNumberKeys(schema string) map[string]bool {
 	}
 	out := map[string]bool{}
 	for k, p := range props.Properties {
-		if p.Type == "number" {
+		if p.Type == "number" && p.Number {
 			out[k] = true
 		}
 	}

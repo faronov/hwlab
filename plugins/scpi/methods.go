@@ -48,9 +48,9 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 
 			m(O, safe, "channels", "settings of one channel or of all channels (scale, offset, coupling, enabled, probe)", `{"type":"object","properties":{`+chProp+`}}`),
 			m(O, confirm, "configure_channel", "set vertical scale (V/div), offset (V), probe ratio, coupling (dc|ac|gnd) and/or enabled of one channel",
-				`{"type":"object","required":["channel"],"properties":{`+chProp+`,"scale":{"type":"number"},"offset":{"type":"number"},"probe":{"type":"number"},"coupling":{"enum":["dc","ac","gnd"]},"enabled":{"type":"boolean"}}}`),
+				`{"type":"object","required":["channel"],"properties":{`+chProp+`,"scale":{"type":"number"},"offset":{"type":"number","x-hwlab-number":true},"probe":{"type":"number"},"coupling":{"enum":["dc","ac","gnd"]},"enabled":{"type":"boolean"}}}`),
 			m(O, safe, "timebase", "horizontal scale (s/div) and offset", `{"type":"object"}`),
-			m(O, confirm, "set_timebase", "set horizontal scale (s/div) and/or offset (s)", `{"type":"object","properties":{"scale":{"type":"number"},"offset":{"type":"number"}}}`),
+			m(O, confirm, "set_timebase", "set horizontal scale (s/div) and/or offset (s)", `{"type":"object","properties":{"scale":{"type":"number"},"offset":{"type":"number","x-hwlab-number":true}}}`),
 			m(O, safe, "trigger", "edge-trigger source, slope, level and sweep", `{"type":"object"}`),
 			m(O, confirm, "set_trigger", "set edge-trigger channel, slope (rising|falling|either), level (V) and/or sweep (auto|normal|single)",
 				`{"type":"object","properties":{`+chProp+`,"slope":{"enum":["rising","falling","either"]},"level":{"type":"number"},"sweep":{"enum":["auto","normal","single"]}}}`),
