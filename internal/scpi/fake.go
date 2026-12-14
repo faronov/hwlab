@@ -40,7 +40,13 @@ const FakeFreq = 1000.0
 
 // NewFake builds a fake of the given profile (rigol, siglent or tektronix).
 func NewFake(p *Profile) *Fake {
-	f := &Fake{p: p, vals: map[string]string{}, state: "STOP", src: p.Source(1)}
+	f := &Fake{p: p, vals: map[string]string{}, state: "STOP"}
+	if p.Scopeless() {
+		// Raw SCPI instruments need only the identity and error queue.
+		f.idn = "GENERIC,SYNTHETIC,GSYNTH0001,0.0 (SYNTHETIC)"
+		return f
+	}
+	f.src = p.Source(1)
 	switch p.ID {
 	case "siglent":
 		f.idn = "Siglent Technologies,SDS1104X-E,SDSSYNTHETIC0001,1.0.0.0 (SYNTHETIC)"

@@ -209,6 +209,19 @@ func TestQueryRawIdle(t *testing.T) {
 	}
 }
 
+func TestGenericErrorQueue(t *testing.T) {
+	s, _ := fakeScope(t, Generic())
+	if code, msg, err := s.ErrorQueue(); err != nil || code != 0 {
+		t.Fatalf("empty queue: %d %q %v", code, msg, err)
+	}
+	if err := s.I.Command(":BOGUS 1"); err != nil {
+		t.Fatal(err)
+	}
+	if code, msg, err := s.ErrorQueue(); err != nil || code != -113 || !strings.Contains(msg, "Undefined header") {
+		t.Fatalf("queued error: %d %q %v", code, msg, err)
+	}
+}
+
 func TestErrorQueueProfiles(t *testing.T) {
 	for _, p := range []*Profile{Rigol(), Siglent(), Tektronix()} {
 		t.Run(p.ID, func(t *testing.T) {

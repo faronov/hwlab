@@ -148,7 +148,7 @@ func TestQueryCommandSafety(t *testing.T) {
 }
 
 func TestCommandCheckError(t *testing.T) {
-	for _, prof := range []string{"rigol", "tektronix"} {
+	for _, prof := range []string{"generic", "rigol", "tektronix"} {
 		t.Run(prof, func(t *testing.T) {
 			p, _, id := fakePlugin(t, prof)
 			r, err := invoke(t, p, id, pluginv1.CapSCPI, "command", map[string]any{"command": ":BOGUS 1", "check_error": true})

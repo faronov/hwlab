@@ -475,9 +475,11 @@ func (s *Scope) WaitDone(ctx context.Context, timeout, poll time.Duration) (stri
 }
 
 // ErrorQueue reads the profile's error or event queue; code 0 means empty.
+// It is profile-agnostic: raw SCPI instruments have an error queue even though
+// they have no oscilloscope semantics, so this skips the scope readiness check.
 func (s *Scope) ErrorQueue() (int, string, error) {
-	if err := s.ready(); err != nil {
-		return 0, "", err
+	if s.P == nil {
+		return 0, "", errors.New("no profile")
 	}
 	return s.I.ErrorQueueOf(s.P.ErrorPre, s.P.ErrorQuery, s.P.ErrorOK)
 }
