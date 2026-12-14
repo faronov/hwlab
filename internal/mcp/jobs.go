@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"sort"
 	"strings"
@@ -62,20 +64,28 @@ type job struct {
 }
 
 type jobs struct {
-	mu   sync.Mutex
-	seq  int
-	m    map[string]*job
-	wg   sync.WaitGroup
-	kept []string // finished job ids, oldest first
+	mu sync.Mutex
+	// prefix is random per server process, so a job id kept across a
+	// reconnect is NOT_FOUND instead of naming another call.
+	prefix string
+	seq    int
+	m      map[string]*job
+	wg     sync.WaitGroup
+	kept   []string // finished job ids, oldest first
 }
 
-// start runs fn detached from the request context (its values are kept) so
-// that an expired wait does not stop it; cancel stops it.
-func (js *jobs) start(ctx context.Context, tool, what string, fn func(context.Context) (obj, error)) *job {
+// start runs fn with the job id, detached from the request context (its
+// values are kept) so that an expired wait does not stop it; cancel stops it.
+func (js *jobs) start(ctx context.Context, tool, what string, fn func(context.Context, string) (obj, error)) *job {
 	jctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	js.mu.Lock()
+	if js.prefix == "" {
+		var b [4]byte
+		_, _ = rand.Read(b[:])
+		js.prefix = "job-" + hex.EncodeToString(b[:])
+	}
 	js.seq++
-	j := &job{id: fmt.Sprintf("job-%d", js.seq), tool: tool, what: what, started: time.Now(), cancel: cancel, done: make(chan struct{})}
+	j := &job{id: fmt.Sprintf("%s-%d", js.prefix, js.seq), tool: tool, what: what, started: time.Now(), cancel: cancel, done: make(chan struct{})}
 	if js.m == nil {
 		js.m = map[string]*job{}
 	}
@@ -85,7 +95,7 @@ func (js *jobs) start(ctx context.Context, tool, what string, fn func(context.Co
 	go func() {
 		defer js.wg.Done()
 		defer cancel()
-		out, err := fn(jctx)
+		out, err := fn(jctx, j.id)
 		js.mu.Lock()
 		j.out, j.err, j.ended = out, err, time.Now()
 		js.kept = append(js.kept, j.id)
@@ -183,7 +193,7 @@ func callName(plugin, device, call string) string {
 // call answers as if it had run directly. Otherwise it answers state=running
 // with the job id and the call goes on in the background (job_status). A
 // request cancelled while waiting cancels the call, as before.
-func (t *tools) waitFor(ctx context.Context, req *sdk.CallToolRequest, waitArg, tool, what string, fn func(context.Context) (obj, error)) (*sdk.CallToolResult, obj, error) {
+func (t *tools) waitFor(ctx context.Context, req *sdk.CallToolRequest, waitArg, tool, what string, fn func(context.Context, string) (obj, error)) (*sdk.CallToolResult, obj, error) {
 	wait, err := parseWait(waitArg)
 	if err != nil {
 		return nil, nil, err

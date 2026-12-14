@@ -436,3 +436,49 @@ func TestDeviceInvokeCancelStopsTheCall(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+// A call to a device that a background job still uses is refused as BUSY
+// (naming the job) instead of re-opening the device under it: plugins keep
+// one session per device, so a second open or close would end the job's.
+func TestOverlappingCallsOnABusyDeviceAreRefused(t *testing.T) {
+	cs := connect(t)
+	// The wait lets the job reach the device before the next calls.
+	slow := map[string]any{"plugin": "fake", "device": "debug0", "op": "flash-read", "args": map[string]any{"delay_ms": 2000}, "wait": "500ms"}
+	_, out := call(t, cs, "target_op", slow)
+	id, _ := out["job_id"].(string)
+	if id == "" {
+		t.Fatalf("no job: %v", out)
+	}
+	busy := func(name string, args map[string]any) {
+		t.Helper()
+		res, out := call(t, cs, name, args)
+		e, _ := out["error"].(map[string]any)
+		if !res.IsError || e["code"] != "BUSY" || !strings.Contains(e["message"].(string), id) {
+			t.Fatalf("%s on the busy device: %v", name, out)
+		}
+	}
+	busy("target_op", map[string]any{"plugin": "fake", "device": "debug0", "op": "flash-read"})
+	busy("device_invoke", map[string]any{"plugin": "fake", "device": "debug0", "capability": "FlashProgramming", "method": "read"})
+	// Another device of the same plugin is not held.
+	if res, out := call(t, cs, "target_op", map[string]any{"plugin": "fake", "device": "power0", "op": "flash-read"}); res.IsError {
+		t.Fatalf("another device: %v", out)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		_, st := call(t, cs, "job_status", map[string]any{"job": id})
+		j := st["job"].(map[string]any)
+		if j["state"] == "finished" {
+			if j["error"] != nil || j["result"].(map[string]any)["result"].(map[string]any)["waited_ms"] != 2000.0 {
+				t.Fatalf("the job was disturbed: %v", j)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the job never finished: %v", j)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if res, out := call(t, cs, "target_op", map[string]any{"plugin": "fake", "device": "debug0", "op": "flash-read"}); res.IsError {
+		t.Fatalf("the device stayed busy after the job: %v", out)
+	}
+}

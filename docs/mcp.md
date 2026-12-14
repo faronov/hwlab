@@ -94,15 +94,18 @@ error with any `partial` result). A longer one, such as a full flash backup,
 read, program or restore, answers `state: running` with a `job_id` and keeps
 going in the background, detached from the request: poll `job_status` with
 `{"job": "<id>"}`; once `state` is `finished` the job carries the same `result`
-(or `error`/`error_info` and `partial`). The device stays open by the call
-until it ends, so another call to it meets it like any concurrent request (a
-second open of a probe returns `BUSY`). Cancelling the
+(or `error`/`error_info` and `partial`). The device stays in use by the call
+until it ends: another `target_op` or `device_invoke` on the same device in
+this server process returns `BUSY` naming the job (plugins keep one session
+per device, so it is never re-opened under a running call); other devices,
+also of the same plugin, are not held. Cancelling the
 request while it waits cancels the call, as before; there is no cancel once
 it runs in the background (an interrupted flash write would be worse than a
 finished one). Progress notifications (elapsed seconds) go out every 5 s while
 waiting when the client sends a progress token. Without `job`, `job_status`
 lists the jobs of this server process without results; the last 64 finished
-jobs are kept. When the client disconnects, the server waits for running jobs
+jobs are kept. Job ids carry a random per-process prefix (`job-<8 hex>-<n>`),
+so an id from an earlier server process is `NOT_FOUND`. When the client disconnects, the server waits for running jobs
 before it exits (they are cancelled on SIGINT/SIGTERM).
 
 Step file arguments of an MCP experiment (`path`, `backup`, …) are confined to

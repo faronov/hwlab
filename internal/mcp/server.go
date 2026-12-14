@@ -105,7 +105,7 @@ func (t *tools) register(s *sdk.Server) {
 // ---- status / discovery ----
 
 // longCall describes the wait/job behaviour of target_op and device_invoke.
-const longCall = "Waits up to `wait` (default 45s, so a client's request timeout is not hit; 0s returns at once, max 1h) and answers with the result when the call finished by then. Otherwise (a full flash backup, read, program or restore can take minutes) it answers state=running with a job_id and the call keeps going in the background: poll job_status with that job until state is finished (the result or error is included). Cancelling the request while it waits cancels the call. Progress notifications are sent while waiting when the client asks for them."
+const longCall = "Waits up to `wait` (default 45s, so a client's request timeout is not hit; 0s returns at once, max 1h) and answers with the result when the call finished by then. Otherwise (a full flash backup, read, program or restore can take minutes) it answers state=running with a job_id and the call keeps going in the background: poll job_status with that job until state is finished (the result or error is included); meanwhile other target_op/device_invoke calls on that device return BUSY. Cancelling the request while it waits cancels the call. Progress notifications are sent while waiting when the client asks for them."
 
 type noInput struct{}
 
@@ -150,9 +150,9 @@ type invokeIn struct {
 
 func (t *tools) deviceInvoke(ctx context.Context, req *sdk.CallToolRequest, in invokeIn) (*sdk.CallToolResult, obj, error) {
 	what := callName(in.Plugin, in.Device, in.Capability+"."+in.Method)
-	return t.waitFor(ctx, req, in.Wait, "device_invoke", what, func(ctx context.Context) (obj, error) {
+	return t.waitFor(ctx, req, in.Wait, "device_invoke", what, func(ctx context.Context, job string) (obj, error) {
 		res, err := t.app.Invoke(ctx, app.InvokeRequest{Plugin: in.Plugin, Device: in.Device, Capability: in.Capability,
-			Method: in.Method, Args: in.Args, Confirm: in.Confirm, ConfineFiles: true})
+			Method: in.Method, Args: in.Args, Confirm: in.Confirm, ConfineFiles: true, Holder: "device_invoke " + job})
 		if err != nil {
 			return nil, err
 		}
@@ -187,9 +187,9 @@ func (t *tools) targetOp(ctx context.Context, req *sdk.CallToolRequest, in targe
 		return out
 	}
 	what := callName(in.Plugin, in.Device, in.Op)
-	return t.waitFor(ctx, req, in.Wait, "target_op", what, func(ctx context.Context) (obj, error) {
+	return t.waitFor(ctx, req, in.Wait, "target_op", what, func(ctx context.Context, job string) (obj, error) {
 		res, err := t.app.Target(ctx, app.TargetRequest{Plugin: in.Plugin, Device: in.Device, Config: in.Config, Op: in.Op, Args: in.Args,
-			Pre: conv(in.Pre), Post: conv(in.Post), Confirm: in.Confirm, ConfineFiles: true})
+			Pre: conv(in.Pre), Post: conv(in.Post), Confirm: in.Confirm, ConfineFiles: true, Holder: "target_op " + job})
 		if err != nil {
 			if res != nil {
 				return obj{"partial": res}, err

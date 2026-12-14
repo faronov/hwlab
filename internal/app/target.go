@@ -98,6 +98,9 @@ type TargetRequest struct {
 	// ConfineFiles restricts file arguments to the artifacts directory
 	// (set by the MCP frontend, which must not read or write arbitrary host files).
 	ConfineFiles bool `json:"-"`
+	// Holder names this call in the BUSY error of an overlapping call
+	// (MCP: its job id).
+	Holder string `json:"-"`
 }
 
 // TargetStep is the outcome of one call.
@@ -223,6 +226,11 @@ func (a *App) Target(ctx context.Context, req TargetRequest) (*TargetResult, err
 			return nil, err
 		}
 	}
+	release, err := a.useDevice(d.ID, req.Holder)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	if err := b.OpenDevice(ctx, d.LocalID, req.Config); err != nil {
 		return nil, fmt.Errorf("open %s: %w", d.ID, err)
 	}

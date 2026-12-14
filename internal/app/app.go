@@ -35,6 +35,8 @@ type App struct {
 
 	mu   sync.Mutex
 	runs map[string]*Run
+	// inUse maps a device id to the Target/Invoke call using it.
+	inUse map[string]string
 }
 
 // New creates the services and discovers plugins.
@@ -46,8 +48,30 @@ func New(cfg config.Config, log *slog.Logger) *App {
 	return &App{
 		Cfg: cfg, Log: log, Policy: policy.RequireConfirmation{},
 		Plugins: plugin.NewManager(plugin.Options{Paths: cfg.PluginPaths, CoreVersion: config.Version, Logger: log}),
-		baseCtx: ctx, cancel: cancel, runs: map[string]*Run{},
+		baseCtx: ctx, cancel: cancel, runs: map[string]*Run{}, inUse: map[string]string{},
 	}
+}
+
+// useDevice marks a device as used by one Target or Invoke call of this
+// process until release is called. Plugins keep one session per device and
+// a second open replaces the first, so an overlapping call (an MCP call that
+// went on in the background meanwhile) is refused as BUSY instead of taking
+// over or closing the first call's session.
+func (a *App) useDevice(id, holder string) (release func(), err error) {
+	if holder == "" {
+		holder = "another call"
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if h, ok := a.inUse[id]; ok {
+		return nil, apperr.Newf(apperr.Busy, "%s is in use by %s in this process; retry when it has finished", id, h)
+	}
+	a.inUse[id] = holder
+	return func() {
+		a.mu.Lock()
+		delete(a.inUse, id)
+		a.mu.Unlock()
+	}, nil
 }
 
 // Close finalises running captures and shuts plugins down.
@@ -219,6 +243,9 @@ type InvokeRequest struct {
 	Confirm    bool           `json:"confirm,omitempty"`
 	// ConfineFiles restricts file arguments to the artifacts directory (MCP).
 	ConfineFiles bool `json:"-"`
+	// Holder names this call in the BUSY error of an overlapping call
+	// (MCP: its job id).
+	Holder string `json:"-"`
 }
 
 // Invoke calls a declared plugin method. Undeclared methods are refused and
@@ -260,6 +287,11 @@ func (a *App) Invoke(ctx context.Context, req InvokeRequest) (map[string]any, er
 			return nil, err
 		}
 	}
+	release, err := a.useDevice(dev.ID, req.Holder)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	resp, err := b.Invoke(ctx, pb)
 	if err != nil {
 		return nil, err
