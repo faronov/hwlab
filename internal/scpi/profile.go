@@ -63,6 +63,12 @@ type Profile struct {
 	ErrorOK func(code int, msg string) bool
 	// Acquire selects sample or average acquisition, where supported.
 	Acquire *AcquisitionSpec
+	// AcquireDone, when set, is a query whose reply reports that the
+	// acquisition has finished (AcquireDoneOK interprets it). It is needed
+	// where a triggered trigger state does not mean the record is complete,
+	// as with Tektronix single sequences.
+	AcquireDone   string
+	AcquireDoneOK func(reply string) bool
 	// DelayMode, when set, is the command that turns the delayed timebase on;
 	// SetTimebase sends it with " 1" before a timebase offset.
 	DelayMode                                   string
@@ -347,6 +353,12 @@ func Tektronix() *Profile {
 			AverageCmd: ":ACQuire:NUMAVg", AverageQuery: ":ACQuire:NUMAVg?",
 			MinAverage: 2, MaxAverage: 512,
 		},
+
+		// TRIGger:STATE? returns TRIGgered while post-trigger data is still
+		// being acquired; only ACQuire:STATE? = 0 means the sequence (or the
+		// whole average group) has finished.
+		AcquireDone:   ":ACQuire:STATE?",
+		AcquireDoneOK: func(reply string) bool { return strings.TrimSpace(lastValue(reply)) == "0" },
 		EnableCmd: func(ch int, on bool) string {
 			v := "OFF"
 			if on {

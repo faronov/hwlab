@@ -574,12 +574,25 @@ device still answered afterwards and `:ALLEv?` reported no events.
 ### Stale first channel after a single trigger
 
 The first 1 Mpoint four-channel capture produced a flat CH1 record while the
-screenshot showed a valid CH1 signal. A second `CURVe?` on CH1 returned the
-correct data, and adding a 500 ms settle after the trigger wait made the first
-capture valid. The SCPI plugin now waits `triggerSettle` for the Tektronix
-profile after a single acquisition, before starting the waveform transfers.
-The settle is applied before the timestamp anchor is used for the trace, so it
-does not shift the recorded time axis.
+screenshot showed a valid CH1 signal. The cause is the completion semantics:
+on this firmware `TRIGger:STATE? = TRIG` means the post-trigger record is still
+being acquired, and only `ACQuire:STATE? = 0` means the sequence (or the whole
+average group) has finished. A fixed 500 ms settle made the fast case work but
+could not cover slow timebases or `acquire_mode: average`.
+
+The profile now supplies a completion query (`ACQuire:STATE?`, done at 0) and
+`WaitDone` polls it before the waveform transfers; the 500 ms Tektronix settle
+and the profile-ID special case are gone. Verified on hardware:
+
+```text
+100 ms/div, trigger single: 125,000 points at 8 us/sample over a 1 s
+  window, live 1041 Hz signal (the record could not have completed in 500 ms)
+average + single, 16-bit: 125,000 points, 230 distinct values, mode
+  restored to SAM
+```
+
+The completion wait runs before the timestamp anchor is used for the trace,
+so it does not shift the recorded time axis.
 
 ### Remaining full-record limitation
 

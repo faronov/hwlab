@@ -222,6 +222,26 @@ func TestGenericErrorQueue(t *testing.T) {
 	}
 }
 
+func TestWaitDoneTekNeedsCompletion(t *testing.T) {
+	// TRIGger:STATE? reports triggered while the record is still being
+	// acquired; only ACQuire:STATE? = 0 means done.
+	rec := &scripted{chunks: [][]byte{
+		[]byte("TRIG\n"), []byte("1\n"),
+		[]byte("TRIG\n"), []byte("1\n"),
+		[]byte("TRIG\n"), []byte("0\n"),
+	}}
+	s := NewScope(NewInstrument(rec), Tektronix(), 4)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	st, err := s.WaitDone(ctx, time.Second, time.Millisecond)
+	if err != nil || st != "triggered" {
+		t.Fatalf("WaitDone: %q %v", st, err)
+	}
+	if len(rec.wrote) != 6 {
+		t.Fatalf("polled %d commands, want 6 (a trigger alone is not completion): %q", len(rec.wrote), rec.wrote)
+	}
+}
+
 func TestErrorQueueProfiles(t *testing.T) {
 	for _, p := range []*Profile{Rigol(), Siglent(), Tektronix()} {
 		t.Run(p.ID, func(t *testing.T) {
@@ -492,7 +512,7 @@ func TestWaitDoneTimeoutAndCancel(t *testing.T) {
 	if _, err := s.Acquire("run"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.WaitDone(ctx, 30*time.Millisecond, 5*time.Millisecond); err == nil || !strings.Contains(err.Error(), "no trigger within") {
+	if _, err := s.WaitDone(ctx, 30*time.Millisecond, 5*time.Millisecond); err == nil || !strings.Contains(err.Error(), "acquisition did not complete within") {
 		t.Fatalf("%v", err)
 	}
 	cctx, cancel := context.WithCancel(ctx)

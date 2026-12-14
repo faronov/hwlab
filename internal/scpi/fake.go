@@ -253,6 +253,12 @@ func (f *Fake) handle(msg string) []byte {
 		return nil
 	case ":ACQUIRE:STOPAFTER":
 		f.set(up, arg)
+		// The profile arms a single sequence with STOPAfter SEQuence and
+		// STATE ON in one message; model the start so ACQuire:STATE? reads 1.
+		if strings.Contains(strings.ToUpper(arg), "SEQUENCE") {
+			f.state, f.polls = "READY", 0
+			f.set(":ACQUIRE:STATE", "1")
+		}
 		return nil
 	case ":ACQUIRE:MODE", ":ACQUIRE:NUMAVG":
 		f.set(up, arg)
@@ -404,6 +410,7 @@ func (f *Fake) tekStatus() string {
 		f.polls++
 		if f.polls >= 4 {
 			f.state = "SAVE"
+			f.set(":ACQUIRE:STATE", "0")
 		}
 		return "TRIGGER"
 	}

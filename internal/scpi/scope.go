@@ -450,7 +450,10 @@ func (s *Scope) TriggerState() (state, raw string, err error) {
 	return "unknown", raw, nil
 }
 
-// WaitDone polls until the acquisition has triggered or stopped.
+// WaitDone polls until the acquisition has completed. Without a profile
+// completion query, a triggered or stopped trigger state counts as done. With
+// one (Tektronix), that query is authoritative: TRIGger:STATE? can report
+// TRIGgered while the post-trigger record is still being acquired.
 func (s *Scope) WaitDone(ctx context.Context, timeout, poll time.Duration) (string, error) {
 	deadline := time.Now().Add(timeout)
 	last := "unknown"
@@ -460,11 +463,19 @@ func (s *Scope) WaitDone(ctx context.Context, timeout, poll time.Duration) (stri
 			return last, err
 		}
 		last = st
-		if st == "triggered" || st == "stopped" {
+		done := st == "triggered" || st == "stopped"
+		if s.P.AcquireDone != "" {
+			raw, err := s.I.Query(s.P.AcquireDone)
+			if err != nil {
+				return last, err
+			}
+			done = s.P.AcquireDoneOK(raw)
+		}
+		if done {
 			return st, nil
 		}
 		if time.Now().After(deadline) {
-			return st, fmt.Errorf("no trigger within %s (state %s): check the trigger source, level and sweep", timeout, st)
+			return st, fmt.Errorf("acquisition did not complete within %s (state %s): check the trigger source, level, sweep and acquisition mode", timeout, st)
 		}
 		select {
 		case <-ctx.Done():
