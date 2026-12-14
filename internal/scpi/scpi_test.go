@@ -71,7 +71,7 @@ func TestParseIDN(t *testing.T) {
 	if p := ParseIDN("garbage"); p.Manufacturer != "garbage" || p.Model != "" {
 		t.Fatalf("%+v", p)
 	}
-	if Detect(i).ID != "rigol" || Detect(ParseIDN("Siglent Technologies,SDS1104X-E,1,2")).ID != "siglent" || Detect(ParseIDN("TEKTRONIX,DPO2024B,C032245,CF:91.1CT")).ID != "tektronix" || Detect(ParseIDN("ACME,X,1,2")).ID != "generic" {
+	if Detect(i).ID != "rigol" || Detect(ParseIDN("Siglent Technologies,SDS1104X-E,1,2")).ID != "siglent" || Detect(ParseIDN("TEKTRONIX,DPO2024B,C012345,CF:91.1CT")).ID != "tektronix" || Detect(ParseIDN("ACME,X,1,2")).ID != "generic" {
 		t.Fatal("profile detection")
 	}
 }

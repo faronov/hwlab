@@ -2,10 +2,12 @@
 
 Date: 2026-12-13
 
-Hardware: **Tektronix DPO2024B** (DPO2000B series), USB serial `C032245`,
+Serial numbers and host-local paths below are anonymized examples.
+
+Hardware: **Tektronix DPO2024B** (DPO2000B series), USB serial `C012345`,
 firmware `v1.56`, options `DPO2AUTO` and `DPO2EMBD`.
 
-Host: Linux `6.18.63-3-MANJARO`, device `/dev/usbtmc0`.
+Host: Linux 6.x, device `/dev/usbtmc0`.
 
 Reference: *MSO2000B, DPO2000B, MSO2000 and DPO2000 Series Oscilloscopes
 Programmer Manual*, Tektronix `077-0738-00`.
@@ -19,10 +21,10 @@ plot and measurement pass is recorded and `Validated` is flipped.
 
 | Item | Value |
 |---|---|
-| `*IDN?` | `TEKTRONIX,DPO2024B,C032245,CF:91.1CT FV:v1.56 DPO2AUTO:V1.00 DPO2EMBD:V1.00` |
+| `*IDN?` | `TEKTRONIX,DPO2024B,C012345,CF:91.1CT FV:v1.56 DPO2AUTO:V1.00 DPO2EMBD:V1.00` |
 | Manufacturer | `TEKTRONIX` |
 | Model | `DPO2024B` (no space) |
-| Serial | `C032245` |
+| Serial | `C012345` |
 | Firmware | `v1.56` |
 | Options | `DPO2AUTO`, `DPO2EMBD` |
 | `*OPT?` | `UNKNOWN` (use the `*IDN?` suffix for options) |
@@ -30,9 +32,9 @@ plot and measurement pass is recorded and `Validated` is flipped.
 ## USB / USBTMC
 
 ```
-Bus 001 Device 016: ID 0699:03a3 Tektronix, Inc. DPO2024B
+Bus 001 Device 0xx: ID 0699:03a3 Tektronix, Inc. DPO2024B
 Product: DPO2024B
-SerialNumber: C032245
+SerialNumber: C012345
 bcdDevice: 1.56
 bInterfaceClass 254 / SubClass 3 / Protocol 1 (USBTMC TMC)
 Bulk OUT 0x01, Bulk IN 0x82 (512 B), Interrupt IN 0x83
@@ -294,7 +296,7 @@ Results:
 | PNG dimensions | 480 × 234 |
 | PNG format | 8-bit RGB, non-interlaced, non-blank |
 | SHA-256 of the captured PNG | `f725ce816943bca0b34a8be6f12d84e093e5f48bd4096cca2811a1a20a8a668e` |
-| Local test copy | `/tmp/opencode/hwlabp0.png` |
+| Local test copy | not kept |
 | Delete | `:FILESystem:DELEte "E:/HWLABP0.PNG"` + `*OPC?` |
 | `FILESystem:DIR?` after delete | `"tek00000.png"` |
 | Restored format/layout | `PNG`, `LAN` |

@@ -2,7 +2,9 @@
 
 Date: 2026-12-13
 
-Hardware: **Tektronix DPO2024B**, USB serial `C032245`, firmware `v1.56`,
+Serial numbers and host-local paths below are anonymized examples.
+
+Hardware: **Tektronix DPO2024B**, USB serial `C012345`, firmware `v1.56`,
 options `DPO2AUTO` and `DPO2EMBD`.
 
 Status: **phase 6 complete for single- and multi-channel hardware validation.**
@@ -84,7 +86,7 @@ After a reset, these ran sequentially (one `hwlab invoke` at a time):
 
 | Check | Result |
 |---|---|
-| `SCPI.identify` | pass: `TEKTRONIX,DPO2024B,C032245`, firmware `v1.56`, profile `tektronix`, `profile_validated=false` |
+| `SCPI.identify` | pass: `TEKTRONIX,DPO2024B,C012345`, firmware `v1.56`, profile `tektronix`, `profile_validated=false` |
 | `Oscilloscope.channels` | pass: CH1 on, 2 V/div, 10x, DC, 0 V offset; CH2 on, 0.5 V/div, 10x, DC, 0 V; CH3 off, 5 V/div, 1x; CH4 off, 5 V/div, 10x |
 | `Oscilloscope.timebase` | pass: `scale_s_per_div=0.001`, `offset_s=0.00046` |
 | `Oscilloscope.trigger` | pass: source CH1, level 0.4 V, rising, auto |
