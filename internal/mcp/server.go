@@ -33,22 +33,37 @@ Addresses and lengths are strings ("0x08000000") so 64-bit values never lose pre
 Large data never travels inline: file results are artifact references (artifact_list /
 artifact_info / artifact_read, bounded to 64 KiB per read); file arguments must stay inside the
 hwlab artifacts directory. Failures are tool results with isError=true and a structured
-error {code, message, retryable, hint}; capability_registry lists methods, danger levels and codes.`
+error {code, message, retryable, hint}; capability_registry lists methods, danger levels and codes.
+Long calls answer within ` + "`wait`" + ` (default 45s): experiment_run then returns state=running with a
+session id (poll capture_status), target_op and device_invoke with a job_id (poll job_status).`
 
 // NewServer builds an MCP server around the services.
 func NewServer(a *app.App) *sdk.Server {
-	s := sdk.NewServer(&sdk.Implementation{Name: "hwlab", Version: config.Version}, &sdk.ServerOptions{Instructions: instructions})
-	t := &tools{app: a}
-	t.register(s)
+	s, _ := newServer(a)
 	return s
 }
 
-// ServeStdio runs the server on stdin/stdout until ctx ends or the client disconnects.
-func ServeStdio(ctx context.Context, a *app.App) error {
-	return NewServer(a).Run(ctx, &sdk.StdioTransport{})
+func newServer(a *app.App) (*sdk.Server, *tools) {
+	s := sdk.NewServer(&sdk.Implementation{Name: "hwlab", Version: config.Version}, &sdk.ServerOptions{Instructions: instructions})
+	t := &tools{app: a}
+	t.register(s)
+	return s, t
 }
 
-type tools struct{ app *app.App }
+// ServeStdio runs the server on stdin/stdout until ctx ends or the client
+// disconnects, then waits for target_op/device_invoke calls still running in
+// the background (they are cancelled if ctx ends).
+func ServeStdio(ctx context.Context, a *app.App) error {
+	s, t := newServer(a)
+	err := s.Run(ctx, &sdk.StdioTransport{})
+	t.jobs.drain(ctx)
+	return err
+}
+
+type tools struct {
+	app  *app.App
+	jobs jobs
+}
 
 type obj = map[string]any
 
@@ -61,8 +76,9 @@ func (t *tools) register(s *sdk.Server) {
 	add(s, &sdk.Tool{Name: "plugin_list", Description: "List discovered plugins with capabilities, methods and support status (implementation vs hardware validation).", Annotations: ro("List plugins")}, t.pluginList)
 	add(s, &sdk.Tool{Name: "doctor", Description: "Check the environment (storage, external tools, services) and report each plugin's implementation and validation status.", Annotations: ro("Environment doctor")}, t.doctor)
 	add(s, &sdk.Tool{Name: "device_list", Description: "List all devices from all plugins with their capabilities.", Annotations: ro("List devices")}, t.deviceList)
-	add(s, &sdk.Tool{Name: "device_invoke", Description: "Call a declared capability method on a device. Dangerous methods need confirm=true after user approval."}, t.deviceInvoke)
-	add(s, &sdk.Tool{Name: "target_op", Description: "Generic debug-probe/target operation in an ephemeral device session (info, identify, halt, resume, step, harts, reset, registers, memory-read/write, breakpoint-set/clear/list, watchpoint-set/clear/list, set-speed, flash-info/read/backup/erase/program/verify/restore, TI CC23xx cc23xx-info/saci-status/saci-enter/saci-exit/ccfg-info/ccfg-program, STM32WB fus-info/fus-start/fus-park-cpu1/fus-upgrade/fus-delete-stack/fus-install-stack/fus-start-stack, STM32 ROM DFU dfu-leave (args.address: vector table in user flash or SRAM1; vectors are read back and checked) and SRAM1-only memory-write, TI ROM serial bootloader (plugin tibsl) bsl-identify/bsl-reset/ccfg-info with flash-*, Espressif serial bootloader (plugin esprom: ESP32 on USB-UART bridges, the ESP32-H2 behind the S3 bridge, USB-Serial/JTAG ports) bsl-identify, bsl-reset (args.mode run|bootloader; line-only, also a USB-Serial/JTAG chip reset without ROM) with flash-*, ...). The same service and safety policy as `hwlab target`. Destructive operations need confirm=true after user approval, the plugin's own confirmation token in args.confirm and the plugin's allow_* settings in config (and for flash: a verified backup in args.backup). Flash contents are never returned inline beyond 4 KiB: pass args.path to write an artifact."}, t.targetOp)
+	add(s, &sdk.Tool{Name: "device_invoke", Description: "Call a declared capability method on a device. Dangerous methods need confirm=true after user approval. " + longCall}, t.deviceInvoke)
+	add(s, &sdk.Tool{Name: "target_op", Description: "Generic debug-probe/target operation in an ephemeral device session (info, identify, halt, resume, step, harts, reset, registers, memory-read/write, breakpoint-set/clear/list, watchpoint-set/clear/list, set-speed, flash-info/read/backup/erase/program/verify/restore, TI CC23xx cc23xx-info/saci-status/saci-enter/saci-exit/ccfg-info/ccfg-program, STM32WB fus-info/fus-start/fus-park-cpu1/fus-upgrade/fus-delete-stack/fus-install-stack/fus-start-stack, STM32 ROM DFU dfu-leave (args.address: vector table in user flash or SRAM1; vectors are read back and checked) and SRAM1-only memory-write, TI ROM serial bootloader (plugin tibsl) bsl-identify/bsl-reset/ccfg-info with flash-*, Espressif serial bootloader (plugin esprom: ESP32 on USB-UART bridges, the ESP32-H2 behind the S3 bridge, USB-Serial/JTAG ports) bsl-identify, bsl-reset (args.mode run|bootloader; line-only, also a USB-Serial/JTAG chip reset without ROM) with flash-*, ...). The same service and safety policy as `hwlab target`. Destructive operations need confirm=true after user approval, the plugin's own confirmation token in args.confirm and the plugin's allow_* settings in config (and for flash: a verified backup in args.backup). Flash contents are never returned inline beyond 4 KiB: pass args.path to write an artifact. " + longCall}, t.targetOp)
+	add(s, &sdk.Tool{Name: "job_status", Description: "Status of target_op/device_invoke calls that outlived their `wait` and went on in the background (e.g. a full flash backup). With job: that call only, and once state is finished the answer the call would have given (result, or error/error_info and any partial result). Without job: every job of this server process, without results.", Annotations: ro("Job status")}, t.jobStatus)
 	add(s, &sdk.Tool{Name: "capture_start", Description: "Start a synchronized capture on one or more devices. Returns immediately with a session id; the capture ends by itself after duration or on capture_stop."}, t.captureStart)
 	add(s, &sdk.Tool{Name: "capture_stop", Description: "Stop a capture or experiment run, run analysis, render overview plots and finalize the session. Experiment steps that have not started are skipped; a step in progress completes."}, t.captureStop)
 	add(s, &sdk.Tool{Name: "capture_status", Description: "Progress of captures and experiment runs of this server process. With session: that run only, and once it has finished its result (the same summary experiment_run returns), so a run started by experiment_run with a short wait is collected here without stopping it.", Annotations: ro("Capture status")}, t.captureStatus)
@@ -87,6 +103,9 @@ func (t *tools) register(s *sdk.Server) {
 }
 
 // ---- status / discovery ----
+
+// longCall describes the wait/job behaviour of target_op and device_invoke.
+const longCall = "Waits up to `wait` (default 45s, so a client's request timeout is not hit; 0s returns at once, max 1h) and answers with the result when the call finished by then. Otherwise (a full flash backup, read, program or restore can take minutes) it answers state=running with a job_id and the call keeps going in the background: poll job_status with that job until state is finished (the result or error is included). Cancelling the request while it waits cancels the call. Progress notifications are sent while waiting when the client asks for them."
 
 type noInput struct{}
 
@@ -126,15 +145,19 @@ type invokeIn struct {
 	Method     string         `json:"method" jsonschema:"method name, e.g. set_voltage"`
 	Args       map[string]any `json:"args,omitempty"`
 	Confirm    bool           `json:"confirm,omitempty" jsonschema:"set true only after the user explicitly approved this dangerous operation"`
+	Wait       string         `json:"wait,omitempty" jsonschema:"how long to wait for the result, e.g. 30s (default 45s, max 1h; 0s returns at once). A call still going then continues in the background: poll job_status with the returned job_id"`
 }
 
-func (t *tools) deviceInvoke(ctx context.Context, _ *sdk.CallToolRequest, in invokeIn) (*sdk.CallToolResult, obj, error) {
-	res, err := t.app.Invoke(ctx, app.InvokeRequest{Plugin: in.Plugin, Device: in.Device, Capability: in.Capability,
-		Method: in.Method, Args: in.Args, Confirm: in.Confirm, ConfineFiles: true})
-	if err != nil {
-		return nil, nil, err
-	}
-	return nil, obj{"result": res}, nil
+func (t *tools) deviceInvoke(ctx context.Context, req *sdk.CallToolRequest, in invokeIn) (*sdk.CallToolResult, obj, error) {
+	what := callName(in.Plugin, in.Device, in.Capability+"."+in.Method)
+	return t.waitFor(ctx, req, in.Wait, "device_invoke", what, func(ctx context.Context) (obj, error) {
+		res, err := t.app.Invoke(ctx, app.InvokeRequest{Plugin: in.Plugin, Device: in.Device, Capability: in.Capability,
+			Method: in.Method, Args: in.Args, Confirm: in.Confirm, ConfineFiles: true})
+		if err != nil {
+			return nil, err
+		}
+		return obj{"result": res}, nil
+	})
 }
 
 type targetIn struct {
@@ -146,6 +169,7 @@ type targetIn struct {
 	Pre     []targetCall   `json:"pre,omitempty" jsonschema:"calls to run before op, e.g. DebugProbe.attach"`
 	Post    []targetCall   `json:"post,omitempty" jsonschema:"calls to run after op even on failure, e.g. DebugProbe.resume"`
 	Confirm bool           `json:"confirm,omitempty" jsonschema:"set true only after the user explicitly approved this dangerous operation"`
+	Wait    string         `json:"wait,omitempty" jsonschema:"how long to wait for the result, e.g. 30s (default 45s, max 1h; 0s returns at once). A call still going then continues in the background: poll job_status with the returned job_id"`
 }
 
 type targetCall struct {
@@ -154,7 +178,7 @@ type targetCall struct {
 	Args       map[string]any `json:"args,omitempty"`
 }
 
-func (t *tools) targetOp(ctx context.Context, _ *sdk.CallToolRequest, in targetIn) (*sdk.CallToolResult, obj, error) {
+func (t *tools) targetOp(ctx context.Context, req *sdk.CallToolRequest, in targetIn) (*sdk.CallToolResult, obj, error) {
 	conv := func(cs []targetCall) []app.TargetCall {
 		var out []app.TargetCall
 		for _, c := range cs {
@@ -162,15 +186,18 @@ func (t *tools) targetOp(ctx context.Context, _ *sdk.CallToolRequest, in targetI
 		}
 		return out
 	}
-	res, err := t.app.Target(ctx, app.TargetRequest{Plugin: in.Plugin, Device: in.Device, Config: in.Config, Op: in.Op, Args: in.Args,
-		Pre: conv(in.Pre), Post: conv(in.Post), Confirm: in.Confirm, ConfineFiles: true})
-	if err != nil {
-		if res != nil {
-			return nil, obj{"partial": res}, err
+	what := callName(in.Plugin, in.Device, in.Op)
+	return t.waitFor(ctx, req, in.Wait, "target_op", what, func(ctx context.Context) (obj, error) {
+		res, err := t.app.Target(ctx, app.TargetRequest{Plugin: in.Plugin, Device: in.Device, Config: in.Config, Op: in.Op, Args: in.Args,
+			Pre: conv(in.Pre), Post: conv(in.Post), Confirm: in.Confirm, ConfineFiles: true})
+		if err != nil {
+			if res != nil {
+				return obj{"partial": res}, err
+			}
+			return nil, err
 		}
-		return nil, nil, err
-	}
-	return nil, obj{"result": res}, nil
+		return obj{"result": res}, nil
+	})
 }
 
 // ---- capture ----
@@ -286,12 +313,6 @@ type experimentIn struct {
 	Wait    string `json:"wait,omitempty" jsonschema:"how long to wait for the result, e.g. 30s or 10m (default 45s, max 1h; 0s returns at once). A run still going then keeps running in the background (poll capture_status with the returned session id); cancelling the request instead aborts the run"`
 }
 
-const (
-	defaultExperimentWait = 45 * time.Second
-	maxExperimentWait     = time.Hour
-	progressEvery         = 5 * time.Second
-)
-
 func (t *tools) experimentRun(ctx context.Context, req *sdk.CallToolRequest, in experimentIn) (*sdk.CallToolResult, obj, error) {
 	var (
 		e   *experiment.Experiment
@@ -312,13 +333,9 @@ func (t *tools) experimentRun(ctx context.Context, req *sdk.CallToolRequest, in 
 	if err != nil {
 		return nil, nil, apperr.Wrap(apperr.InvalidArgument, err)
 	}
-	wait := defaultExperimentWait
-	if in.Wait != "" {
-		d, err := app.ParseTime(in.Wait)
-		if err != nil || d < 0 || time.Duration(d) > maxExperimentWait {
-			return nil, nil, apperr.Newf(apperr.InvalidArgument, "wait %q: want a duration from 0s to %v, e.g. 30s", in.Wait, maxExperimentWait)
-		}
-		wait = time.Duration(d)
+	wait, err := parseWait(in.Wait)
+	if err != nil {
+		return nil, nil, err
 	}
 	spec := app.ExperimentSpec(e, in.Confirm)
 	spec.ConfineFiles = true
@@ -330,13 +347,8 @@ func (t *tools) experimentRun(ctx context.Context, req *sdk.CallToolRequest, in 
 	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
-	var tick <-chan time.Time
-	token := req.Params.GetProgressToken()
-	if token != nil {
-		tk := time.NewTicker(progressEvery)
-		defer tk.Stop()
-		tick = tk.C
-	}
+	tick, token, stop := progress(req)
+	defer stop()
 	for {
 		select {
 		case <-r.Finished():

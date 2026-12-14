@@ -211,7 +211,7 @@ Client configuration (Claude Desktop, VS Code, Copilot CLI, …):
 }
 ```
 
-27 tools (`lab_status`, `device_list`, `target_op`, `capture_*`, `experiment_run`,
+28 tools (`lab_status`, `device_list`, `target_op`, `job_status`, `capture_*`, `experiment_run`,
 `timeline_*`, `artifact_*`, `capability_registry`, …) with structured error codes,
 confined file paths, 64-bit address validation and a `--replay SESSION` mode.
 See [docs/mcp.md](docs/mcp.md).

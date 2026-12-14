@@ -19,12 +19,12 @@ bin/hwlab mcp --stdio --replay SESSION_DIR  # replay only, no hardware
 
 On Linux the user needs access to the USB device nodes (udev rules / group).
 
-## Tools (27)
+## Tools (28)
 
 | Group | Tools |
 |---|---|
 | Lab | `lab_status`, `plugin_list`, `doctor`, `capability_registry` |
-| Devices | `device_list`, `device_invoke`, `target_op` |
+| Devices | `device_list`, `device_invoke`, `target_op`, `job_status` |
 | Capture | `capture_start`, `capture_stop`, `capture_status`, `capture_marker`, `experiment_run` |
 | Sessions | `session_list`, `session_info`, `timeline_query`, `timeline_nearest`, `timeline_correlate`, `timeline_explain` |
 | Analysis | `clock_calibrate`, `waveform_measure`, `usb_analyze`, `modbus_decode`, `power_analyze`, `plot_render` |
@@ -87,6 +87,23 @@ finalizes the partial session. When the client sends a
 progress token, a progress notification (elapsed and requested seconds,
 samples, events) goes out every 5 s while waiting. Without `session`,
 `capture_status` lists every run of this server process without results.
+
+`target_op` and `device_invoke` wait the same way (`wait`, default `45s`,
+`0s`..`1h`): a call that finished by then answers as before (`result`, or the
+error with any `partial` result). A longer one, such as a full flash backup,
+read, program or restore, answers `state: running` with a `job_id` and keeps
+going in the background, detached from the request: poll `job_status` with
+`{"job": "<id>"}`; once `state` is `finished` the job carries the same `result`
+(or `error`/`error_info` and `partial`). The device stays open by the call
+until it ends, so another call to it meets it like any concurrent request (a
+second open of a probe returns `BUSY`). Cancelling the
+request while it waits cancels the call, as before; there is no cancel once
+it runs in the background (an interrupted flash write would be worse than a
+finished one). Progress notifications (elapsed seconds) go out every 5 s while
+waiting when the client sends a progress token. Without `job`, `job_status`
+lists the jobs of this server process without results; the last 64 finished
+jobs are kept. When the client disconnects, the server waits for running jobs
+before it exits (they are cancelled on SIGINT/SIGTERM).
 
 Step file arguments of an MCP experiment (`path`, `backup`, …) are confined to
 `<HWLAB_HOME>/artifacts` like `device_invoke`'s (relative paths land under

@@ -52,11 +52,12 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 		Id: "fake", Name: "hwlab reference fake plugin", Vendor: "hwlab", Version: "0.1.0",
 		Capabilities: caps(pluginv1.CapPowerMeasurement, pluginv1.CapVoltageMeasurement, pluginv1.CapPowerSource,
 			pluginv1.CapDigitalCapture, pluginv1.CapPacketCapture, pluginv1.CapDebugProbe, pluginv1.CapRTT,
-			pluginv1.CapTimedCapture, pluginv1.CapLiveRawStream, pluginv1.CapArtifactExport),
+			pluginv1.CapTimedCapture, pluginv1.CapLiveRawStream, pluginv1.CapArtifactExport, pluginv1.CapFlashProgramming),
 		Methods: []*pluginv1.MethodSpec{
 			{Capability: pluginv1.CapPowerSource, Name: "set_voltage", Description: "set fake supply voltage (args: volts)", Danger: pluginv1.Danger_DANGER_CONFIRM},
 			{Capability: pluginv1.CapPowerSource, Name: "get_voltage", Description: "read fake supply voltage", Danger: pluginv1.Danger_DANGER_SAFE},
 			{Capability: pluginv1.CapDebugProbe, Name: "echo", Description: "echo args back", Danger: pluginv1.Danger_DANGER_SAFE},
+			{Capability: pluginv1.CapFlashProgramming, Name: "read", Description: "simulated slow flash read: waits delay_ms (default 0); no data", Danger: pluginv1.Danger_DANGER_SAFE},
 		},
 		DangerousConfigKeys: []string{"supply_mv"},
 	}
@@ -72,7 +73,7 @@ func (p *Plugin) ListDevices(context.Context) ([]*pluginv1.Device, error) {
 		mk(DevPower, "Fake power meter", pluginv1.CapPowerMeasurement, pluginv1.CapVoltageMeasurement, pluginv1.CapPowerSource, pluginv1.CapLiveRawStream),
 		mk(DevLogic, "Fake logic analyzer", pluginv1.CapDigitalCapture),
 		mk(DevRadio, "Fake 802.15.4 sniffer", pluginv1.CapPacketCapture, pluginv1.CapArtifactExport),
-		mk(DevDebug, "Fake debug probe", pluginv1.CapDebugProbe, pluginv1.CapRTT),
+		mk(DevDebug, "Fake debug probe", pluginv1.CapDebugProbe, pluginv1.CapRTT, pluginv1.CapFlashProgramming),
 		{Id: DevControl, Name: "Fake control probe", Serial: "FAKE-" + DevControl, Transport: "virtual",
 			Capabilities: caps(pluginv1.CapDebugProbe, pluginv1.CapPowerSource), Properties: map[string]string{"simulated": "true"}},
 	}, nil
@@ -106,7 +107,7 @@ func (p *Plugin) CloseDevice(_ context.Context, id string) error {
 }
 
 // Invoke implements pluginsdk.Plugin.
-func (p *Plugin) Invoke(_ context.Context, req *pluginv1.InvokeRequest) (*pluginv1.InvokeResponse, error) {
+func (p *Plugin) Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (*pluginv1.InvokeResponse, error) {
 	args := req.GetArgs().AsMap()
 	res := map[string]any{}
 	switch req.GetCapability() + "." + req.GetMethod() {
@@ -125,6 +126,14 @@ func (p *Plugin) Invoke(_ context.Context, req *pluginv1.InvokeRequest) (*plugin
 		p.mu.Unlock()
 	case pluginv1.CapDebugProbe + ".echo":
 		res = args
+	case pluginv1.CapFlashProgramming + ".read":
+		ms, _ := args["delay_ms"].(float64)
+		select {
+		case <-time.After(time.Duration(ms) * time.Millisecond):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		res["waited_ms"] = ms
 	default:
 		return nil, fmt.Errorf("unsupported method %s.%s", req.GetCapability(), req.GetMethod())
 	}

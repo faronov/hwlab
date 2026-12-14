@@ -13,7 +13,7 @@ import (
 )
 
 var expectedTools = []string{
-	"lab_status", "plugin_list", "doctor", "device_list", "device_invoke", "target_op",
+	"lab_status", "plugin_list", "doctor", "device_list", "device_invoke", "target_op", "job_status",
 	"capture_start", "capture_stop", "capture_status", "capture_marker", "experiment_run",
 	"session_list", "session_info", "timeline_query", "timeline_nearest", "timeline_correlate",
 	"timeline_explain", "clock_calibrate", "waveform_measure", "usb_analyze", "modbus_decode",
