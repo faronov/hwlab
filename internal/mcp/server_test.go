@@ -442,8 +442,9 @@ func TestDeviceInvokeCancelStopsTheCall(t *testing.T) {
 // one session per device, so a second open or close would end the job's.
 func TestOverlappingCallsOnABusyDeviceAreRefused(t *testing.T) {
 	cs := connect(t)
+	call(t, cs, "device_list", nil) // launch the plugin before the timed calls
 	// The wait lets the job reach the device before the next calls.
-	slow := map[string]any{"plugin": "fake", "device": "debug0", "op": "flash-read", "args": map[string]any{"delay_ms": 2000}, "wait": "500ms"}
+	slow := map[string]any{"plugin": "fake", "device": "debug0", "op": "flash-read", "args": map[string]any{"delay_ms": 5000}, "wait": "2s"}
 	_, out := call(t, cs, "target_op", slow)
 	id, _ := out["job_id"].(string)
 	if id == "" {
@@ -468,7 +469,7 @@ func TestOverlappingCallsOnABusyDeviceAreRefused(t *testing.T) {
 		_, st := call(t, cs, "job_status", map[string]any{"job": id})
 		j := st["job"].(map[string]any)
 		if j["state"] == "finished" {
-			if j["error"] != nil || j["result"].(map[string]any)["result"].(map[string]any)["waited_ms"] != 2000.0 {
+			if j["error"] != nil || j["result"].(map[string]any)["result"].(map[string]any)["waited_ms"] != 5000.0 {
 				t.Fatalf("the job was disturbed: %v", j)
 			}
 			break
@@ -480,5 +481,62 @@ func TestOverlappingCallsOnABusyDeviceAreRefused(t *testing.T) {
 	}
 	if res, out := call(t, cs, "target_op", map[string]any{"plugin": "fake", "device": "debug0", "op": "flash-read"}); res.IsError {
 		t.Fatalf("the device stayed busy after the job: %v", out)
+	}
+}
+
+// capture_start and experiment_run refuse a device that a background
+// target_op still uses (opening it would replace the job's session), for
+// streaming targets and control devices alike; free devices still capture.
+func TestCaptureRefusesADeviceAJobUses(t *testing.T) {
+	cs := connect(t)
+	call(t, cs, "device_list", nil) // launch the plugin before the timed calls
+	var ids []string
+	for _, dev := range []string{"debug0", "ctl0"} {
+		// The wait lets the job reach the device before the next calls.
+		_, out := call(t, cs, "target_op", map[string]any{"plugin": "fake", "device": dev, "op": "flash-read", "args": map[string]any{"delay_ms": 6000}, "wait": "2s"})
+		id, _ := out["job_id"].(string)
+		if id == "" {
+			t.Fatalf("no job on %s: %v", dev, out)
+		}
+		ids = append(ids, id)
+	}
+	busy := func(name, id string, args map[string]any) {
+		t.Helper()
+		res, out := call(t, cs, name, args)
+		e, _ := out["error"].(map[string]any)
+		if !res.IsError || e["code"] != "BUSY" || !strings.Contains(e["message"].(string), id) {
+			t.Fatalf("%s on a device of %s: %v", name, id, out)
+		}
+	}
+	dev := func(alias, d string) map[string]any {
+		return map[string]any{"alias": alias, "plugin": "fake", "device": d, "config": map[string]any{"realtime": false}}
+	}
+	busy("capture_start", ids[0], map[string]any{"duration": "200ms", "devices": []any{dev("power", "power0"), dev("dbg", "debug0")}})
+	busy("capture_start", ids[1], map[string]any{"duration": "200ms", "devices": []any{dev("power", "power0"), dev("ctl", "ctl0")}})
+	busy("experiment_run", ids[0], map[string]any{"yaml": "name: busy\nduration: 200ms\ndevices:\n  dbg:\n    plugin: fake\n    device: debug0\n"})
+	res, out := call(t, cs, "experiment_run", map[string]any{"yaml": "name: free\nduration: 200ms\ndevices:\n  power:\n    plugin: fake\n    device: power0\n"})
+	if res.IsError || out["state"] != "finished" {
+		t.Fatalf("a free device: %v", out)
+	}
+	for _, id := range ids {
+		deadline := time.Now().Add(20 * time.Second)
+		for {
+			_, st := call(t, cs, "job_status", map[string]any{"job": id})
+			j := st["job"].(map[string]any)
+			if j["state"] == "finished" {
+				if j["error"] != nil {
+					t.Fatalf("the job was disturbed: %v", j)
+				}
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the job never finished: %v", j)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	res, out = call(t, cs, "experiment_run", map[string]any{"yaml": "name: after\nduration: 200ms\ndevices:\n  dbg:\n    plugin: fake\n    device: debug0\n  ctl:\n    plugin: fake\n    device: ctl0\n"})
+	if res.IsError || out["state"] != "finished" {
+		t.Fatalf("the devices stayed busy after the jobs: %v", out)
 	}
 }

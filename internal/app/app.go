@@ -64,7 +64,7 @@ func (a *App) useDevice(id, holder string) (release func(), err error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if h, ok := a.inUse[id]; ok {
-		return nil, apperr.Newf(apperr.Busy, "%s is in use by %s in this process; retry when it has finished", id, h)
+		return nil, busyErr(id, h)
 	}
 	a.inUse[id] = holder
 	return func() {
@@ -72,6 +72,23 @@ func (a *App) useDevice(id, holder string) (release func(), err error) {
 		delete(a.inUse, id)
 		a.mu.Unlock()
 	}, nil
+}
+
+// checkDeviceFree refuses a device that a Target or Invoke call of this
+// process is using, without claiming it: a capture opens its devices for the
+// whole run, and a call during the capture (a reset step, the wstk reset over
+// device_invoke) must still reach them.
+func (a *App) checkDeviceFree(id string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if h, ok := a.inUse[id]; ok {
+		return busyErr(id, h)
+	}
+	return nil
+}
+
+func busyErr(id, holder string) error {
+	return apperr.Newf(apperr.Busy, "%s is in use by %s in this process; retry when it has finished", id, holder)
 }
 
 // Close finalises running captures and shuts plugins down.

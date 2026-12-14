@@ -309,6 +309,10 @@ func (a *App) resolveTargets(ctx context.Context, spec RunSpec) ([]capture.Targe
 		if err != nil {
 			return nil, fmt.Errorf("device %q: %w", ds.Alias, err)
 		}
+		// Opening it would replace the session of the call using it.
+		if err := a.checkDeviceFree(d.ID); err != nil {
+			return nil, fmt.Errorf("device %q: %w", ds.Alias, err)
+		}
 		control := ds.Control
 		if !control && !d.Has(pluginv1.CapTimedCapture) && !d.Has(pluginv1.CapLiveRawStream) && !d.Has(pluginv1.CapOfflineCapture) {
 			if !invocable(b.Info(), d) {

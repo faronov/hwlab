@@ -96,9 +96,12 @@ going in the background, detached from the request: poll `job_status` with
 `{"job": "<id>"}`; once `state` is `finished` the job carries the same `result`
 (or `error`/`error_info` and `partial`). The device stays in use by the call
 until it ends: another `target_op` or `device_invoke` on the same device in
-this server process returns `BUSY` naming the job (plugins keep one session
-per device, so it is never re-opened under a running call); other devices,
-also of the same plugin, are not held. Cancelling the
+this server process returns `BUSY` naming the job, and so do `capture_start`
+and `experiment_run` when one of their devices (streaming or control) is that
+device (plugins keep one session per device, so it is never re-opened under a
+running call); other devices, also of the same plugin, are not held. A
+capture checks this when it starts but does not hold its devices this way, so
+calls into a running capture (the wstk reset below) keep working. Cancelling the
 request while it waits cancels the call, as before; there is no cancel once
 it runs in the background (an interrupted flash write would be worse than a
 finished one). Progress notifications (elapsed seconds) go out every 5 s while
