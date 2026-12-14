@@ -53,8 +53,12 @@ Open `<session>/artifacts/sniffer/nrf802154-chN.pcapng` in Wireshark; the
 PCA10059; `cca`, `ack_wait` and `tx_power` host-tested only. `dfu_program`
 through the plugin has not yet completed on hardware:** two runs stalled at the
 first CRC request after the init object, while the same `dfu` package run
-standalone flashed the dongle. Every `dfu_program` run saves a transcript
-(requests, raw reads, write durations, timeouts) in
+standalone flashed the dongle. The transcripts showed the cause: on macOS the
+port accepted only 1024 bytes of a 1028-byte WRITE frame and the rest was never
+sent, so the bootloader's offset/CRC fell short. Every SLIP frame is now written
+in full (short writes continue, a write that makes no progress fails with a
+short-write error); a hardware re-run is pending. Every `dfu_program` run
+saves a transcript (requests, raw reads, write durations, timeouts) in
 `$HWLAB_HOME/artifacts/nrf802154-dfu/<UTC time>-<device>.log`; the path is in
 the result (`transcript`) or the error, and errors include the last 12
 entries. If `dfu_program` stalls, the fallback is

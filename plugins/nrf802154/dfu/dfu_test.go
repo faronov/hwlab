@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -212,6 +214,57 @@ func TestProgramTimesOutWithoutBootloader(t *testing.T) {
 	}
 	if time.Since(start) > 5*time.Second {
 		t.Fatal("ping retry not bounded")
+	}
+}
+
+// chunkedPort accepts at most up to the next 1024-byte boundary per write,
+// as a macOS USB CDC port did with frames just over 1 KiB.
+type chunkedPort struct {
+	*dfutest.Bootloader
+	total, writes int
+	stuck         bool // accept nothing once the first boundary is reached
+}
+
+func (p *chunkedPort) Write(b []byte) (int, error) {
+	p.writes++
+	n := min(len(b), 1024-p.total%1024)
+	if p.stuck && p.total >= 1024 {
+		n = 0
+	}
+	p.total += n
+	return p.Bootloader.Write(b[:n])
+}
+
+func TestProgramCompletesShortWrites(t *testing.T) {
+	img, err := dfu.LoadZip(fixture(t, "tiny.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fb := &dfutest.Bootloader{MTU: 2051, MaxData: 4096}
+	port := &chunkedPort{Bootloader: fb}
+	tr := &dfu.Transcript{}
+	c := &dfu.Client{Port: port, Timeout: 200 * time.Millisecond, Trace: tr}
+	if _, err := c.Program(context.Background(), img); err != nil {
+		t.Fatalf("%v\n%s", err, tr.Tail(20))
+	}
+	if !bytes.Equal(fb.Init, img.Init) || !bytes.Equal(fb.Firmware, img.Bin) {
+		t.Fatal("bootloader received a different init/image")
+	}
+	if !strings.Contains(tr.Tail(100), "writes)") {
+		t.Fatalf("no frame needed more than one write:\n%s", tr.Tail(100))
+	}
+}
+
+func TestProgramFailsWhenPortAcceptsNothing(t *testing.T) {
+	img, err := dfu.LoadZip(fixture(t, "tiny.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := &chunkedPort{Bootloader: &dfutest.Bootloader{MTU: 2051, MaxData: 4096}, stuck: true}
+	c := &dfu.Client{Port: port, Timeout: 200 * time.Millisecond}
+	_, err = c.Program(context.Background(), img)
+	if !errors.Is(err, io.ErrShortWrite) || !strings.Contains(err.Error(), "op 0x08: write SLIP frame") {
+		t.Fatalf("got %v", err)
 	}
 }
 
