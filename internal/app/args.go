@@ -149,7 +149,7 @@ func walkArgs(path string, v any, numeric map[string]bool) error {
 			p := path + "." + k
 			// Only top-level arguments can be re-typed by the schema; a
 			// nested "offset" is still an address.
-			if addressKeys[k] && !(path == "args" && numeric[k]) {
+			if addressKeys[k] && (path != "args" || !numeric[k]) {
 				if err := checkAddress(p, x[k]); err != nil {
 					return err
 				}
