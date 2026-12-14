@@ -31,6 +31,7 @@ the SHA-256 values equal the digests GitHub publishes for those assets.
 | `esp32s3.json` | 19739 | `9a8ad53a62a9db1164342d48fba2810a75bf0d1069d5973d8d521082a5756129` |
 | `esp32c6.json` | 10673 | `12f5f0d9aef5bfaafb67f1ddac4fa0263e8a9023e0c8bff181d2167976ce2cf6` |
 | `esp32h2.json` | 8336 | `8b1af9dbf666d6f53ebc3a3ef554b7904f892b02537978b36e6724627970fbd4` |
+| `esp32c5.json` | 11681 | `5be07cf30993d063aacd47426e5198836bdccb420b3f6f6e5330f7d7160994b4` |
 
 `TestStubDigestsAndUpload` (`plugins/esprom/rom/rom_test.go`) checks these
 digests, so an edited file fails the tests.
@@ -38,8 +39,8 @@ digests, so an edited file fails the tests.
 ## Format and how hwlab uses it
 
 Each JSON holds `entry`, `text`/`text_start`, `data`/`data_start` (base64,
-absolute load addresses) and `bss_start`. The ESP32-S3 and ESP32-C6 files
-also embed optional plugins (`plugins`: NAND, SPI and SDIO transports with
+absolute load addresses) and `bss_start`. The ESP32-S3, ESP32-C6 and
+ESP32-C5 files also embed optional plugins (`plugins`: NAND, SPI and SDIO transports with
 `plugin_start_offset`/`plugin_start_slots`); hwlab uploads only the base
 `text` and `data` segments, so `plugin_start[]` stays zero and no plugin
 runs. After MEM_END the stub answers with the SLIP frame `OHAI`.

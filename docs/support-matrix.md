@@ -285,6 +285,7 @@ Code, fixtures and passing tests are not hardware validation.
   | usj entry and identify (ESP32-S3) | REAL_HW_VERIFIED | S3 after the bridge's s3 usj: identify 0.6 s through the USB-Serial/JTAG download sequence; ESP32-S3, 8 MB PSRAM, 4 MB Zbit flash, MAC correct |
   | usj run reset with re-enumeration (usj_reset) | REAL_HW_VERIFIED | TRM 33.4-4 sequence: the CDC port re-enumerated, the plugin reopened it, the S3 application came back |
   | usj mode=bootloader on its own | SIMULATED_ONLY | TRM 33.4-3 sequence and SYNC check; on hardware only as part of identify |
+  | ESP32-C5 over its USB-Serial/JTAG (stub, flash read/write/erase) | REAL_HW_VERIFIED | ESP32-C5 v1.0 (ROM esp32c5-eco2-20250121) on its own 303a:1001 port: identify by GET_SECURITY_INFO chip id 23 (MAC, EUI-64 and revision equal to esptool's), esp-flasher-stub v2.0.0 esp32c5.json, XMC 8 MiB flash (204017); 8 MiB backup in 80 s with two equal reads; raw program of 3 sectors into the empty ota_1 with MD5 verify and read-back; region erase (blank verified); restore from the backup, the whole flash then equal to the backup by an independent esptool read; run reset booted the application |
   | ESP32-C6 eFuse decode | SIMULATED_ONLY | ESP-IDF v5.5.1 eFuse tables (MAC, MAC_EXT, wafer version, package) |
   | FLASH_DATA restart at a lost or corrupted block | SIMULATED_ONLY | added after one FLASH_DATA timeout on the H2 bridge: resync, new FLASH_BEGIN at the failed block (the stub ignores sequence numbers), at most 4 restarts per run, write_retries reported and journaled; simulated request loss, answer loss and corruption |
   | region restore (partition or address+length) | SIMULATED_ONLY | a partition of the backup's table or an aligned range, protected in the backup's or the chip's layout needs confirm_protected |
@@ -299,6 +300,7 @@ Code, fixtures and passing tests are not hardware validation.
   - line-only run reset with console capture and bootloader reset
   - ESP32-H2 behind the S3 bridge: identify, info, 4 MiB backup, program into ota_1, whole-flash restore, restore dry run, run reset (docs/notes/esprom-thread-br-results.md)
   - ESP32-S3 over its USB-Serial/JTAG: identify through the USJ download sequence and run reset with port re-enumeration
+  - ESP32-C5 over its USB-Serial/JTAG: identify, 8 MiB backup, raw program, region erase and restore with the vendored C5 stub
 - unverified:
   - erase on any hardware
   - usj mode=bootloader on its own
@@ -309,7 +311,7 @@ Code, fixtures and passing tests are not hardware validation.
   - Windows (no atomic DTR/RTS change)
   - CH34x and FTDI bridges
 - known gaps:
-  - flash only on ESP32, ESP32-S3, ESP32-C6 and ESP32-H2 (stubs vendored); S2/C2/C3/C5/P4 are identify-only
+  - flash only on ESP32, ESP32-S3, ESP32-C6, ESP32-H2 and ESP32-C5 (stubs vendored); S2/C2/C3/P4 are identify-only
   - no compressed or encrypted writes, no secure download mode, no USB-OTG download
   - flash with encryption or secure boot enabled is read-only; eFuses are never written
   - the esp-flasher-stub RUN_USER_CODE/FLASH_END reboot are no-ops: leaving the loader is a line reset (a manual board needs a button)

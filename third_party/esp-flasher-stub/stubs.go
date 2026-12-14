@@ -4,9 +4,9 @@ package espflasherstub
 
 import "embed"
 
-// FS holds <chip>.json for esp32, esp32s3, esp32c6 and esp32h2.
+// FS holds <chip>.json for esp32, esp32s3, esp32c6, esp32h2 and esp32c5.
 //
-//go:embed esp32.json esp32s3.json esp32c6.json esp32h2.json
+//go:embed esp32.json esp32s3.json esp32c6.json esp32h2.json esp32c5.json
 var FS embed.FS
 
 // Release is the upstream release the files come from.

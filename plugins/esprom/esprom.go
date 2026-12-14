@@ -13,7 +13,7 @@
 //	            EN/BOOT like the classic circuit and follows the host line
 //	            coding. CDC 1 (the bridge console) is never offered.
 //	usj         the chip's own USB-Serial/JTAG CDC port (303a:1001: ESP32-S3,
-//	            C3, C6, H2); its reset/boot lines follow the TRM's USJ table,
+//	            C3, C5, C6, H2); its reset/boot lines follow the TRM's USJ table,
 //	            not the classic circuit. This is also where the chip reset
 //	            without buttons ("usj_reset") lives: FlashProgramming.reset
 //	            mode=run on a usj device is the TRM's chip-reset line sequence

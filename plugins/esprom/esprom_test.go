@@ -444,6 +444,39 @@ func TestUSJResetReenumeratesAndIdentify(t *testing.T) {
 	}
 }
 
+func TestC5OverUSJ(t *testing.T) {
+	e, s := simEntry("usj-c5", rom.ESP32C5, rom.EntryUSJ, KindUSJ)
+	p := newPlugin(t, e)
+	open(t, p, "usj-c5", writeCfg)
+	r := must(t, p, "usj-c5", "TargetIdentify.identify", nil)
+	if r["chip"] != "ESP32-C5" || r["chip_basis"] != "GET_SECURITY_INFO chip id 23" || r["loader"] != "stub" || r["eui64"] != "74:4d:bd:ff:fe:64:1e:ce" {
+		t.Fatalf("%v", r)
+	}
+	before := bytes.Clone(s.Flash)
+	bk := backupOf(t, p, "usj-c5")
+	if b, _ := os.ReadFile(bk); !bytes.Equal(b, before) {
+		t.Fatal("backup differs from the flash")
+	}
+	img := appImage(t, rom.ESP32C5, "2.0.0")
+	must(t, p, "usj-c5", "FlashProgramming.program", map[string]any{"address": "0x110000", "path": img, "confirm": tokProgram, "backup": bk})
+	want, _ := os.ReadFile(img)
+	if !bytes.Equal(s.Flash[0x110000:0x110000+len(want)], want) {
+		t.Fatal("image not programmed")
+	}
+	r = must(t, p, "usj-c5", "FlashProgramming.restore", map[string]any{"path": bk, "confirm": tokRestore})
+	if r["matches_backup"] != true || !bytes.Equal(s.Flash, before) {
+		t.Fatalf("%v", r)
+	}
+	r = must(t, p, "usj-c5", "FlashProgramming.erase", map[string]any{"mode": "app", "partition": "ota_1", "confirm": tokEraseApp, "backup": bk})
+	if r["blank_verified"] != true {
+		t.Fatalf("%v", r)
+	}
+	r = must(t, p, "usj-c5", "FlashProgramming.restore", map[string]any{"path": bk, "confirm": tokRestore})
+	if r["matches_backup"] != true || !bytes.Equal(s.Flash, before) {
+		t.Fatalf("%v", r)
+	}
+}
+
 func TestBridgeH2(t *testing.T) {
 	e, s := simEntry("bridge-x", rom.ESP32H2, rom.EntryClassic, KindBridge)
 	p := newPlugin(t, e)

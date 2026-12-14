@@ -56,7 +56,7 @@ func ParseStub(chip string, b []byte) (*Stub, error) {
 }
 
 // StubFor returns the vendored stub of a chip key (esp32, esp32s3, esp32c6,
-// esp32h2).
+// esp32h2, esp32c5).
 func StubFor(key string) (*Stub, error) {
 	b, err := espflasherstub.FS.ReadFile(key + ".json")
 	if err != nil {

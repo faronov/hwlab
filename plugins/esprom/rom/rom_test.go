@@ -174,12 +174,35 @@ func TestDetectByChipIDAndEUI64(t *testing.T) {
 	}
 }
 
+func TestC5Facts(t *testing.T) {
+	s, c := romClient(t, ESP32C5, 1<<20)
+	b := ESP32C5.EfuseBase
+	s.Regs[b+0x4C] = 1<<4 | 0<<0 | 2<<26 // BLK1 word 2: wafer major 1, minor 0, package 2
+	d, err := c.Detect()
+	if err != nil || d.Chip != ESP32C5 || !strings.Contains(d.Basis, "chip id 23") {
+		t.Fatalf("%+v %v", d, err)
+	}
+	f, err := c.ReadFacts(d)
+	if err != nil || f.Revision() != "v1.0" || f.PkgCode != 2 || f.EUI64() != "74:4d:bd:ff:fe:64:1e:ce" {
+		t.Fatalf("%+v %v", f, err)
+	}
+	// Without GET_SECURITY_INFO the C5 eFuse positions are used:
+	// SPI_BOOT_CRYPT_CNT at BLK0 bit 80, SECURE_BOOT_EN at bit 121.
+	s.Regs[b+0x2C+8] = 1 << 16
+	s.Regs[b+0x2C+12] = 1 << 25
+	f, err = c.ReadFacts(&Detection{Chip: ESP32C5})
+	if err != nil || !f.FlashEncrypted || !f.SecureBoot || f.Security["source"] != "eFuse BLK0" {
+		t.Fatalf("%+v %v", f, err)
+	}
+}
+
 func TestStubDigestsAndUpload(t *testing.T) {
 	want := map[string]string{
 		"esp32.json":   "a6ff782c69ef16f7459cb12de5c4ea55c97457957c8cc7aee669f91627b062b8",
 		"esp32s3.json": "9a8ad53a62a9db1164342d48fba2810a75bf0d1069d5973d8d521082a5756129",
 		"esp32c6.json": "12f5f0d9aef5bfaafb67f1ddac4fa0263e8a9023e0c8bff181d2167976ce2cf6",
 		"esp32h2.json": "8b1af9dbf666d6f53ebc3a3ef554b7904f892b02537978b36e6724627970fbd4",
+		"esp32c5.json": "5be07cf30993d063aacd47426e5198836bdccb420b3f6f6e5330f7d7160994b4",
 	}
 	for f, sum := range want {
 		b, err := espflasherstub.FS.ReadFile(f)
@@ -190,7 +213,7 @@ func TestStubDigestsAndUpload(t *testing.T) {
 			t.Errorf("%s: SHA-256 %x differs from the provenance record", f, h)
 		}
 	}
-	for _, ch := range []*Chip{ESP32, ESP32S3, ESP32C6, ESP32H2} {
+	for _, ch := range []*Chip{ESP32, ESP32S3, ESP32C6, ESP32H2, ESP32C5} {
 		s, c := stubClient(t, ch, 1<<20)
 		if !c.Stub() || s.Mode() != "stub" || c.statusLen != 2 {
 			t.Fatalf("%s: %v", ch.Name, s)

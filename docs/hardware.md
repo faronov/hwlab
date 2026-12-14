@@ -1037,7 +1037,10 @@ esptool and Python are not used and no esptool code or stub is included.
    detects it (ROM word 0x40001000; GET_SECURITY_INFO chip id), uploads the
    stub, switches to `baud` (921600 on UART bridges, 460800 behind the S3
    bridge, none on USB) and attaches the flash. The chip stays in the loader
-   until `FlashProgramming.reset`.
+   until `FlashProgramming.reset`. Flash read/backup/program/erase need a
+   vendored stub: ESP32, ESP32-S3, ESP32-C6, ESP32-H2 and ESP32-C5 (on its
+   own USB-Serial/JTAG port, bootloader at 0x2000); ESP32-S2/C2/C3/P4 are
+   identify-only.
 3. `FlashProgramming.reset` (`hwlab target bsl reset --config allow_reset=true
    --yes`) only drives the lines (no ROM, works on a hung application):
    `--arg mode=run` (default) is the classic RTS pulse with DTR released, or on

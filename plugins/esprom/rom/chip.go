@@ -63,14 +63,15 @@ var (
 		SPI: spiMem(0x60003000), EfuseBase: 0x600B0800, USJ: true}
 	ESP32H2 = &Chip{Name: "ESP32-H2", Key: "esp32h2", ImageChipID: 0x0010, SecChipID: 16, HasStub: true,
 		SPI: spiMem(0x60003000), EfuseBase: 0x600B0800, USJ: true}
+	ESP32C5 = &Chip{Name: "ESP32-C5", Key: "esp32c5", ImageChipID: 0x0017, SecChipID: 23, HasStub: true,
+		SPI: spiMem(0x60003000), EfuseBase: 0x600B4800, USJ: true, BootloaderOffset: 0x2000}
 	// Recognized but identify-only (no stub vendored).
 	ESP32S2 = &Chip{Name: "ESP32-S2", Key: "esp32s2", ImageChipID: 0x0002, Magic: []uint32{0x000007C6}, BootloaderOffset: 0x1000}
 	ESP32C3 = &Chip{Name: "ESP32-C3", Key: "esp32c3", ImageChipID: 0x0005, SecChipID: 5, USJ: true}
 	ESP32C2 = &Chip{Name: "ESP32-C2", Key: "esp32c2", ImageChipID: 0x000C, SecChipID: 12}
-	ESP32C5 = &Chip{Name: "ESP32-C5", Key: "esp32c5", ImageChipID: 0x0017, SecChipID: 23, USJ: true, BootloaderOffset: 0x2000}
 	ESP32P4 = &Chip{Name: "ESP32-P4", Key: "esp32p4", ImageChipID: 0x0012, SecChipID: 18, USJ: true, BootloaderOffset: 0x2000}
 
-	Chips = []*Chip{ESP32, ESP32S3, ESP32C6, ESP32H2, ESP32S2, ESP32C3, ESP32C2, ESP32C5, ESP32P4}
+	Chips = []*Chip{ESP32, ESP32S3, ESP32C6, ESP32H2, ESP32C5, ESP32S2, ESP32C3, ESP32C2, ESP32P4}
 )
 
 // ChipByKey finds a chip by its key.
@@ -260,6 +261,10 @@ func (c *Client) ReadFacts(d *Detection) (*Facts, error) {
 		f.Minor, f.Major, f.PkgCode = int(field(b1, 114, 3)), int(field(b1, 117, 2)), int(field(b1, 128, 3))
 		f.MACExt = []byte{byte(b1[1] >> 24), byte(b1[1] >> 16)}
 		f.Features = []string{"BLE", "IEEE 802.15.4"}
+	case ESP32C5:
+		f.Minor, f.Major, f.PkgCode = int(field(b1, 64, 4)), int(field(b1, 68, 2)), int(field(b1, 90, 3))
+		f.MACExt = []byte{byte(b1[1] >> 24), byte(b1[1] >> 16)}
+		f.Features = []string{"Wi-Fi 6 (2.4/5 GHz)", "BLE", "IEEE 802.15.4"}
 	}
 	f.Package = fmt.Sprintf("package code %d", f.PkgCode)
 	sec := map[string]any{}
@@ -284,9 +289,13 @@ func (c *Client) ReadFacts(d *Detection) (*Facts, error) {
 		f.SecureDownload = s.Flags&4 != 0
 		sec["source"] = "GET_SECURITY_INFO"
 	} else {
-		cnt := field(b0, 82, 3)
+		cntBit, sbBit := 82, 116
+		if ch == ESP32C5 {
+			cntBit, sbBit = 80, 121
+		}
+		cnt := field(b0, cntBit, 3)
 		f.FlashEncrypted = bits.OnesCount32(cnt)%2 == 1
-		f.SecureBoot = field(b0, 116, 1) == 1
+		f.SecureBoot = field(b0, sbBit, 1) == 1
 		sec["spi_boot_crypt_cnt"], sec["source"] = float64(cnt), "eFuse BLK0"
 	}
 	sec["dis_download_mode"] = field(b0, 128, 1) == 1

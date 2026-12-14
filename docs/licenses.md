@@ -87,7 +87,7 @@ espflash `SecurityInfo` flag table cross-checked the GET_SECURITY_INFO bits.
 esptool-shipped stub is included.**
 
 Vendored binaries: the prebuilt esp-flasher-stub v2.0.0 images for esp32,
-esp32s3, esp32c6 and esp32h2 (`third_party/esp-flasher-stub/*.json`),
+esp32s3, esp32c6, esp32h2 and esp32c5 (`third_party/esp-flasher-stub/*.json`),
 **Apache-2.0 OR MIT** at the user's option (both license texts kept
 unchanged; the images include esp-stub-lib, same licensing). Release tag,
 commit and SHA-256 of each file are recorded in

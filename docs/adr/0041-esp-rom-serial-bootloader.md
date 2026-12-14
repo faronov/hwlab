@@ -44,19 +44,19 @@ resynchronized and the 256 KiB segment re-read (3 attempts).
 GET_SECURITY_INFO chip id (S3 9, C6 13, H2 16, C3 5, C2 12, C5 23, P4 18).
 Identity from eFuses only by READ_REG: ESP32 BLK0 (MAC, package incl. the 4th
 package bit, revision from CHIP_VER_REV1/REV2 and APB_CTRL_DATE bit 31, minor,
-features, FLASH_CRYPT_CNT, secure boot v1/v2, download/JTAG disables); S3/C6/H2
-BLK1 (MAC, MAC_EXT → EUI-64, wafer version, package) and the
-GET_SECURITY_INFO flags. Flash JEDEC id via the SPI1 user command registers
-(ESP32 SPI at 0x3FF42000 with W0 at +0x80; SPI_MEM at 0x60002000 (S3) /
-0x60003000 (C6/H2) with W0 at +0x58), registers saved and put back.
+features, FLASH_CRYPT_CNT, secure boot v1/v2, download/JTAG disables);
+S3/C6/H2/C5 BLK1 (MAC, MAC_EXT → EUI-64, wafer version, package; the C5 eFuse
+block is at 0x600B4800 with its own field positions) and the GET_SECURITY_INFO
+flags. Flash JEDEC id via the SPI1 user command registers (ESP32 SPI at 0x3FF42000 with W0 at +0x80; SPI_MEM at 0x60002000 (S3) /
+0x60003000 (C6/H2/C5) with W0 at +0x58), registers saved and put back.
 
 **Stub.** Espressif's `esp-flasher-stub` v2.0.0 (Apache-2.0 OR MIT, the
 default stub of esptool since v5.3; not the GPL legacy stub) is vendored
-unchanged for esp32, esp32s3, esp32c6 and esp32h2 under
+unchanged for esp32, esp32s3, esp32c6, esp32h2 and esp32c5 under
 `third_party/esp-flasher-stub/` with both licenses and a provenance record
 (tag, commit, SHA-256 equal to GitHub's asset digests, checked by a test). Only
 the base `text`/`data` segments are uploaded; the optional NAND/SPI/SDIO
-plugins embedded in the S3/C6 JSON are never loaded. Chips without a vendored
+plugins embedded in the S3/C6/C5 JSON are never loaded. Chips without a vendored
 stub are identify-only. Note: this stub's RUN_USER_CODE and FLASH_END reboot
 are no-ops, so leaving the loader is always a line reset.
 
@@ -187,11 +187,15 @@ enters again by itself.
   restore, restore dry run, run resets; USJ identify and run reset with
   re-enumeration ([notes](../notes/esprom-thread-br-results.md)). One
   FLASH_DATA timeout there led to the block restart above.
+* ESP32-C5 v1.0 (ROM eco2) on its own USB-Serial/JTAG with the C5 stub:
+  identify, 8 MiB backup (two equal reads, 80 s), raw program of 3 sectors
+  into an empty ota_1 with MD5 verify, region erase, restore to the backup
+  (whole flash then equal by an independent esptool read), run reset.
 
 ## Not covered / unverified
 
 * Compressed writes (FLASH_DEFL_*), encrypted writes, secure download mode,
-  ESP32-S2/C2/C3/C5/P4 flash (no stub vendored), USB-OTG download (S2/S3
+  ESP32-S2/C2/C3/P4 flash (no stub vendored), USB-OTG download (S2/S3
   TinyUSB ROM), eFuse writes (never).
 * Erase on hardware, `usj` mode=bootloader, the block restart and the region
   restore on hardware; see docs/support-matrix.md.
