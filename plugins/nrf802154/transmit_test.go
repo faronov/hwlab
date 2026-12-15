@@ -224,6 +224,14 @@ func TestTransmitRateLimit(t *testing.T) {
 			t.Fatalf("max_frames_per_min=%v: %v", v, err)
 		}
 	}
+	// A call whose repeat exceeds its own budget is refused before anything
+	// is booked or sent (it used to index the window out of range).
+	if _, err := invoke(p, pluginv1.CapPacketInjection, "transmit", map[string]any{"psdu": beaconReq, "channel": 26.0, "repeat": 5.0, "interval_ms": 10.0, "max_frames_per_min": 1.0}); codeOf(err) != codes.InvalidArgument {
+		t.Fatalf("repeat > budget: %v", err)
+	}
+	if err := l.reserve("/dev/d", 5, 1, t0); codeOf(err) != codes.InvalidArgument {
+		t.Fatalf("reserve n > budget on an empty window: %v", err)
+	}
 	// Every frame counts against a later call's own (default) budget.
 	err = l.reserve("/dev/c", 300, MaxTxBudgetFrames, t0)
 	if err != nil {

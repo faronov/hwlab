@@ -50,6 +50,9 @@ type txLimiter struct {
 // TxBudgetWindow (every frame sent on the port counts, whatever budget its
 // call had), or says when it may be retried.
 func (l *txLimiter) reserve(port string, n, budget int, now time.Time) error {
+	if n > budget {
+		return status.Errorf(codes.InvalidArgument, "%d frames in one call exceed the budget of %d frames per %s", n, budget, TxBudgetWindow)
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.sent == nil {
@@ -156,6 +159,9 @@ func parseTxArgs(args map[string]any) (txArgs, error) {
 			return bad("max_frames_per_min must be 1..%d", MaxTxBudgetFrames)
 		}
 		t.budget = n
+	}
+	if t.req.Repeat > t.budget {
+		return bad("repeat %d exceeds max_frames_per_min %d: one call cannot send more than its budget", t.req.Repeat, t.budget)
 	}
 	if n, ok, err := integer("interval_ms"); err != nil {
 		return txArgs{}, err
