@@ -1,7 +1,8 @@
 # ADR 0033: PowerSwitch, target power control independent of the debug probe
 
 Status: proposed (architecture only; no code beyond the existing PPK2 source
-capability)
+capability). The USB hub provider is implemented as the `usbhub` plugin and
+the `usb-power-cycle` operation ([ADR 0043](0043-usb-port-power.md)).
 
 ## Context
 

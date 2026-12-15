@@ -594,6 +594,18 @@ func Registry() []Entry {
 				"the H2 stub behind the S3 bridge has no UART flow control: a lost byte costs a block restart",
 				"program/restore dry runs write nothing but need confirmation: like identify/info/backup they reset the chip into the loader and leave it there"},
 		}}},
+		{Plugin: "usbhub", Title: "USB hub per-port power switching (PowerSwitch through uhubctl): power-cycle the port a registered device sits on", Backends: []Backend{{
+			Name: "uhubctl (external program) + passive USB topology (internal/usb) + core op usb-power-cycle", Implementation: ImplComplete, Validation: ValHardwarePartial, Fixture: FixtureSynthetic,
+			Dependency: DepExternalTool, Dependencies: "uhubctl in PATH, Homebrew or system locations, or HWLAB_UHUBCTL (GPL-2.0 program run as a separate process, not linked; ADR 0043); lsof for the open-port check", Cgo: "no",
+			Verified: []string{"uhubctl -N listing parsed into hubs (USB 2 and USB 3 halves, ppps/ganged/nops, port power/connect state); every hub listed as a PowerSwitch device",
+				"usb-power-cycle dry run on a macOS host: the target's port found from its usb_location, the views of the same USB device (esprom, espusbjtag, uart) grouped, the hub's USB 3 companion named, nothing switched (docs/notes/usbhub-port-power-results.md)",
+				"power_cycle of one port of a USB 2.10 hub declaring ppps: uhubctl reported the port off (status 0000) and on again, and the device re-enumerated with a new bus address about 0.4 s after power on"},
+			Unverified: []string{"that the hub removes VBUS: the rail is not measured and the attached chip's state after the cycle could not be read (rail_state is always unverified)",
+				"Linux (sysfs topology, uhubctl permissions)", "a ganged or nops hub and a port behind a hub on real hardware (refusals simulated only)", "root-hub ports"},
+			Gaps: []string{"macOS keeps the IORegistry entry of a device while its port is off, so device_left_bus stays false there; re-enumeration is detected by a new bus address/registry id",
+				"registered devices without a USB location cannot be placed: one that reports the same vid:pid as the device on the port refuses the cycle",
+				"devices held by another process are found through their serial nodes only (lsof); a JTAG/vendor-interface session of another process is not seen"},
+		}}},
 		{Plugin: "stm32dfu", Title: "STM32 ROM USB DFU bootloader (DfuSe, 0483:df11): STM32WB5x user flash below SFSA", Backends: []Backend{{
 			Name: "native USB DFU 1.1 + ST DfuSe control transfers", Implementation: ImplComplete, Validation: ValSynthetic, Fixture: FixtureSynthetic,
 			Dependency: DepNative, Dependencies: "the internal/usb layer (Linux usbfs, macOS IOKit through purego); dfu-util, STM32CubeProgrammer and libusb are not used (ADR 0040)", Cgo: "no",

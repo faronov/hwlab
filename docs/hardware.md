@@ -1124,6 +1124,38 @@ Hardware test (read-only: identify, optional backup, run reset):
 `HWLAB_ESPROM_DEVICE=cp210x-<serial> [HWLAB_ESPROM_BACKUP_DIR=<dir>] go test -tags hardware -count=1 -v ./plugins/esprom/ -run TestHW`.
 Status: [Dongle Max](notes/esprom-sonoff-dongle-max-results.md), [Thread BR board (H2 bridge, S3 USJ)](notes/esprom-thread-br-results.md).
 
+## USB hub port power (`usbhub`)
+
+Per-port power switching of USB hubs through uhubctl
+([ADR 0043](adr/0043-usb-port-power.md)). Install uhubctl (`brew install
+uhubctl`, `apt install uhubctl`; or point `HWLAB_UHUBCTL` at it). On Linux
+uhubctl needs write access to the hub's usbfs node (its README has the udev
+rule); on macOS it ran without root. Without uhubctl the plugin lists no
+devices.
+
+1. `hwlab devices` lists one `usbhub/<hub path>` device per hub uhubctl
+   sees, with `power_switching` (`ppps` per port, `ganged`, `nops`) and a
+   summary of every port. Only `ppps` hubs are ever switched; many cheap hubs
+   declare `ppps` without cutting VBUS, which hwlab cannot tell (the rail is
+   not measured, results say `rail_state: unverified`).
+2. Dry run for the device to recover (any plugin's id):
+   `hwlab target usb-port power-cycle --device esprom/usj-<mac> --arg dry_run=true`.
+   It shows the hub and port, the USB device on it, every registered device
+   at that port (several plugins' views of one chip are expected), serial
+   nodes and whether another process holds them, and the refusals.
+3. Switch: `hwlab target usb-port power-cycle --device … --yes
+   --config allow_power_cycle=true --token power-cycle-usb-port
+   [--arg off_ms=3000] [--arg settle_ms=10000]`. The port is switched off,
+   kept off for `off_ms`, switched on (3 attempts; a port left off is
+   reported with the uhubctl command that turns it on) and the device is
+   awaited as a new enumeration. Every cycle is journaled in
+   `artifacts/usbhub/journal.jsonl`.
+
+The plugin's own `PowerSwitch.status`/`plan`/`power_cycle` (through
+`hwlab invoke usbhub/<hub> PowerSwitch.…`) work per hub port without the
+registered-device checks; `power_cycle` still refuses a port with a hub or
+more than one USB device and checks `expect_usb`/`expect_serial`.
+
 ## Silicon Labs Wireless Starter Kit (`wstk`)
 
 The `wstk` plugin talks to a WSTK mainboard (BRD4001A) natively; Simplicity

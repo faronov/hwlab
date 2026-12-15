@@ -42,6 +42,7 @@ Code, fixtures and passing tests are not hardware validation.
 | uart: serial (go.bug.st/serial) | complete | real-hardware-partial | real | native | no (device listing on darwin without cgo is a /dev/cu.* glob without VID/PID) |
 | usbcap: usbmon text input | partial | synthetic | synthetic | native | no |
 | usbcap: physical USB bus analyzer | missing | untested | none | vendor-sdk | n/a |
+| usbhub: uhubctl (external program) + passive USB topology (internal/usb) + core op usb-power-cycle | complete | real-hardware-partial | synthetic | external-tool | no |
 | wstk: native USB: J-Link EMUCOM channels of the kit's on-board J-Link (kit control 0x10000, AEM 0x10002) | partial | real-hardware-partial | real | native | no |
 | wstk: native Ethernet: admin console (TCP 4902) and debug channel (TCP 4905) | complete | synthetic | synthetic | native | no |
 | xds110: native Go XDS110 vendor protocol over Linux usbfs or macOS IOKit (interface 2) + generic ADIv5 (internal/adiv5) + generic Cortex-M (internal/cortexm) + JTAG chain scan (internal/jtag) + two-pin cJTAG with TI ICEPick routing and a JTAG-DP link (internal/ti/icepick, internal/adiv5/jtagdp, internal/ti/cc26xx) + target-memory RTT (internal/rtt); the wire protocol was reimplemented from observation of the real probe, OpenOCD xds110.c (GPL) and its pending two-pin cJTAG/ICEpick chip erase patches were read as a reference only | partial | real-hardware-partial | real | native | no |
@@ -843,6 +844,25 @@ Code, fixtures and passing tests are not hardware validation.
 - implementation: missing; validation: untested; dependency: vendor-sdk
 - known gaps:
   - no bus-level backend written (packets, NAK, SOF, electrical errors are invisible to usbmon)
+
+### usbhub — USB hub per-port power switching (PowerSwitch through uhubctl): power-cycle the port a registered device sits on
+
+**uhubctl (external program) + passive USB topology (internal/usb) + core op usb-power-cycle**
+
+- implementation: complete; validation: real-hardware-partial; dependency: external-tool (uhubctl in PATH, Homebrew or system locations, or HWLAB_UHUBCTL (GPL-2.0 program run as a separate process, not linked; ADR 0043); lsof for the open-port check)
+- verified:
+  - uhubctl -N listing parsed into hubs (USB 2 and USB 3 halves, ppps/ganged/nops, port power/connect state); every hub listed as a PowerSwitch device
+  - usb-power-cycle dry run on a macOS host: the target's port found from its usb_location, the views of the same USB device (esprom, espusbjtag, uart) grouped, the hub's USB 3 companion named, nothing switched (docs/notes/usbhub-port-power-results.md)
+  - power_cycle of one port of a USB 2.10 hub declaring ppps: uhubctl reported the port off (status 0000) and on again, and the device re-enumerated with a new bus address about 0.4 s after power on
+- unverified:
+  - that the hub removes VBUS: the rail is not measured and the attached chip's state after the cycle could not be read (rail_state is always unverified)
+  - Linux (sysfs topology, uhubctl permissions)
+  - a ganged or nops hub and a port behind a hub on real hardware (refusals simulated only)
+  - root-hub ports
+- known gaps:
+  - macOS keeps the IORegistry entry of a device while its port is off, so device_left_bus stays false there; re-enumeration is detected by a new bus address/registry id
+  - registered devices without a USB location cannot be placed: one that reports the same vid:pid as the device on the port refuses the cycle
+  - devices held by another process are found through their serial nodes only (lsof); a JTAG/vendor-interface session of another process is not seen
 
 ### wstk — Silicon Labs Wireless Starter Kit (BRD4001A mainboard: AEM energy, PTI packet trace)
 

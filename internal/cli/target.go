@@ -191,6 +191,10 @@ additionally need the plugin's own confirmation token (--token).`,
 		add("scan", "Reset the TAPs and enumerate the JTAG chain (IDCODE/BYPASS)", "jtag-scan", nil),
 		add("identify", "Decode the IDCODEs of the JTAG chain", "jtag-identify", nil),
 	)
+	up := &cobra.Command{Use: "usb-port", Short: "USB hub port of a device (per-port power switching, plugin usbhub)"}
+	up.AddCommand(
+		add("power-cycle", "Power-cycle the hub port --device sits on (--arg dry_run=true shows the hub, port and every device on it; switching needs --yes --config allow_power_cycle=true --token power-cycle-usb-port; --arg off_ms=N)", app.OpUSBPowerCycle, nil),
+	)
 	root.AddCommand(
 		add("info", "Probe and target information", "info", nil),
 		add("identify", "Identify the target chip from its hardware registers", "identify", nil),
@@ -204,7 +208,7 @@ additionally need the plugin's own confirmation token (--token).`,
 		add("wait-halt", "Wait for the CPU to halt (--arg wait_ms=N) and report the cause", "wait-halt", nil),
 		add("reconnect", "Drop the session and rediscover the same device by serial", "reconnect", nil),
 		add("set-speed", "Change the probe clock (--arg khz=N)", "set-speed", nil),
-		mem, fl, bp, wp, cc, wb, dfu, bl, jt,
+		mem, fl, bp, wp, cc, wb, dfu, bl, jt, up,
 	)
 	return root
 }

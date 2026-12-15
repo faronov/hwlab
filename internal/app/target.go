@@ -73,6 +73,10 @@ var TargetOps = map[string][2]string{
 	// chain. Neither touches target registers or memory.
 	"jtag-scan":     {pluginv1.CapJTAGScan, "scan"},
 	"jtag-identify": {pluginv1.CapTargetIdentify, "identify"},
+	// Power-cycle the USB hub port the named device sits on through the
+	// PowerSwitch device of that hub (usbhub plugin); args.dry_run=true
+	// shows the hub, port and every device on it without switching.
+	OpUSBPowerCycle: {pluginv1.CapPowerSwitch, "power_cycle"},
 }
 
 // TargetCall is one capability call inside a target session.
@@ -164,6 +168,9 @@ func (a *App) Target(ctx context.Context, req TargetRequest) (*TargetResult, err
 	op, ok := TargetOps[req.Op]
 	if !ok {
 		return nil, apperr.Newf(apperr.InvalidArgument, "unknown target operation %q (have: %s)", req.Op, strings.Join(TargetOpNames(), ", "))
+	}
+	if req.Op == OpUSBPowerCycle {
+		return a.usbPowerCycle(ctx, req)
 	}
 	d, err := a.pickTarget(ctx, req.Plugin, req.Device, op[0])
 	if err != nil {

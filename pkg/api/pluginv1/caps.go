@@ -20,6 +20,11 @@ const (
 	CapPowerMeasurement   = "PowerMeasurement"
 	CapVoltageMeasurement = "VoltageMeasurement"
 	CapPowerSource        = "PowerSource"
+	// CapPowerSwitch switches a target's supply on/off or power-cycles it
+	// (ADR 0033): a USB hub port, a PSU output, a relay. Switching methods
+	// must be DANGER_CONFIRM, opt-in by a dangerous config key and report
+	// whether the rail state was verified.
+	CapPowerSwitch = "PowerSwitch"
 
 	CapDigitalCapture = "DigitalCapture"
 	CapAnalogCapture  = "AnalogCapture"

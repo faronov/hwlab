@@ -129,6 +129,16 @@ For flows that need them armed, use `pre`/`post` (for example
 `breakpoint-set` with `run_wait_ms`. A second concurrent open of the same
 probe returns `BUSY`; a vanished client releases the probe.
 
+`target_op` with `op=usb-power-cycle` is the exception that spans two
+devices: `device` is the registered device whose USB hub port is cycled and
+the hub's `PowerSwitch` device (plugin `usbhub`) does the switching. Run it
+with `args.dry_run=true` first (no confirmation; shows hub, port, the USB
+device and every registered device on the port, open serial nodes and the
+refusals); the switch itself needs `confirm=true`,
+`config.allow_power_cycle=true` and `args.confirm=power-cycle-usb-port`, and
+holds every affected device busy while it runs
+([ADR 0043](adr/0043-usb-port-power.md)).
+
 ## Replay
 
 `--replay SESSION_DIR` serves a recorded session read-only: timeline and
