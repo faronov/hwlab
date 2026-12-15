@@ -30,9 +30,12 @@ const (
 	MinTxIntervalMs = 10
 	// MaxTxBurst bounds repeat * interval of one call.
 	MaxTxBurst = 30 * time.Second
-	// TxBudgetFrames frames may be sent per port in any TxBudgetWindow.
-	TxBudgetFrames = 300
-	TxBudgetWindow = time.Minute
+	// TxBudgetFrames frames may be sent per port in any TxBudgetWindow
+	// unless a call raises its own budget (max_frames_per_min) up to
+	// MaxTxBudgetFrames. The budget is hwlab's policy, not the firmware's.
+	TxBudgetFrames    = 300
+	MaxTxBudgetFrames = 3000
+	TxBudgetWindow    = time.Minute
 	// maxNote bounds the free-text audit note.
 	maxNote = 512
 )
@@ -43,8 +46,10 @@ type txLimiter struct {
 	sent map[string][]time.Time
 }
 
-// reserve books n frames on port at now, or says when it may be retried.
-func (l *txLimiter) reserve(port string, n int, now time.Time) error {
+// reserve books n frames on port at now within a budget of frames per
+// TxBudgetWindow (every frame sent on the port counts, whatever budget its
+// call had), or says when it may be retried.
+func (l *txLimiter) reserve(port string, n, budget int, now time.Time) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.sent == nil {
@@ -57,13 +62,17 @@ func (l *txLimiter) reserve(port string, n int, now time.Time) error {
 		}
 	}
 	l.sent[port] = keep
-	if len(keep)+n > TxBudgetFrames {
+	if len(keep)+n > budget {
 		// The oldest frames that must expire before n more fit.
-		need := len(keep) + n - TxBudgetFrames
+		need := len(keep) + n - budget
 		retry := TxBudgetWindow - now.Sub(keep[need-1])
+		hint := ""
+		if budget < MaxTxBudgetFrames {
+			hint = fmt.Sprintf(" or raise max_frames_per_min (up to %d)", MaxTxBudgetFrames)
+		}
 		return status.Errorf(codes.ResourceExhausted,
-			"transmit rate limit: %d frames already sent on %s in the last %s (budget %d); retry in %s",
-			len(keep), port, TxBudgetWindow, TxBudgetFrames, retry.Round(time.Second))
+			"transmit rate limit: %d frames already sent on %s in the last %s (budget %d); retry in %s%s",
+			len(keep), port, TxBudgetWindow, budget, retry.Round(time.Second), hint)
 	}
 	for range n {
 		l.sent[port] = append(l.sent[port], now)
@@ -75,6 +84,7 @@ func (l *txLimiter) reserve(port string, n int, now time.Time) error {
 type txArgs struct {
 	req     protocol.TxRequest
 	channel int // 0 = use the active capture's channel
+	budget  int // frames per TxBudgetWindow on the port
 	power   *int
 	note    string
 }
@@ -138,6 +148,15 @@ func parseTxArgs(args map[string]any) (txArgs, error) {
 		}
 		t.req.Repeat = n
 	}
+	t.budget = TxBudgetFrames
+	if n, ok, err := integer("max_frames_per_min"); err != nil {
+		return txArgs{}, err
+	} else if ok {
+		if n < 1 || n > MaxTxBudgetFrames {
+			return bad("max_frames_per_min must be 1..%d", MaxTxBudgetFrames)
+		}
+		t.budget = n
+	}
 	if n, ok, err := integer("interval_ms"); err != nil {
 		return txArgs{}, err
 	} else if ok {
@@ -197,6 +216,7 @@ type txAudit struct {
 	Ack        bool                `json:"ack"`
 	Repeat     int                 `json:"repeat"`
 	IntervalMs int                 `json:"interval_ms,omitempty"`
+	BudgetMin  int                 `json:"max_frames_per_min,omitempty"`
 	Note       string              `json:"note,omitempty"`
 	Firmware   string              `json:"firmware,omitempty"`
 	Summary    *protocol.TxSummary `json:"summary,omitempty"`
@@ -269,14 +289,14 @@ func (p *Plugin) transmit(ctx context.Context, deviceID string, args map[string]
 	} else if t.channel == 0 {
 		return nil, status.Error(codes.InvalidArgument, "channel is required when no capture is running on the device")
 	}
-	if err := p.txl.reserve(port, t.req.Repeat, time.Now()); err != nil {
+	if err := p.txl.reserve(port, t.req.Repeat, t.budget, time.Now()); err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC()
 	rec := txAudit{
 		Time: now.Format(time.RFC3339Nano), Phase: "request", ID: fmt.Sprintf("%s-%d", deviceID, now.UnixNano()),
 		Device: deviceID, Port: port, Via: via, Channel: t.channel, PowerDbm: t.power,
-		PSDU: hex.EncodeToString(t.req.PSDU), CCA: t.req.CCA, Ack: t.req.AckWait, Repeat: t.req.Repeat, IntervalMs: t.req.IntervalMs, Note: t.note,
+		PSDU: hex.EncodeToString(t.req.PSDU), CCA: t.req.CCA, Ack: t.req.AckWait, Repeat: t.req.Repeat, IntervalMs: t.req.IntervalMs, BudgetMin: t.budget, Note: t.note,
 	}
 	if c != nil {
 		rec.CaptureID, rec.Pcap, rec.Firmware = c.id, c.pcapPath, c.dev.Firmware.Name+" "+c.dev.Firmware.Version

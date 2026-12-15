@@ -132,9 +132,9 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 				Description: fmt.Sprintf("transmit a raw IEEE 802.15.4 frame (radio lab firmware only). psdu: MAC frame hex without FCS, 1-%d bytes (the radio appends the FCS); "+
 					"channel 11-26 (required unless a capture runs, then it must match the capture's channel and the frame is recorded in its pcapng/timeline as direction=tx); "+
 					"cca, ack (wait for an ACK; no retries), repeat 1-%d with interval_ms >= %d (burst <= %s), power_dbm, note. "+
-					"Rate limit %d frames per %s per dongle. Every call is appended to $HWLAB_HOME/artifacts/nrf802154-tx/audit.jsonl before and after transmitting",
-					protocol.MaxTxPSDU, MaxTxRepeat, MinTxIntervalMs, MaxTxBurst, TxBudgetFrames, TxBudgetWindow),
-				ArgsSchemaJson: `{"type":"object","required":["psdu"],"properties":{"psdu":{"type":"string"},"channel":{"type":"number"},"cca":{"type":"boolean"},"ack":{"type":"boolean"},"repeat":{"type":"number"},"interval_ms":{"type":"number"},"power_dbm":{"type":"number"},"note":{"type":"string"}}}`},
+					"Rate limit (hwlab policy, not the firmware's): %d frames per %s per dongle, counting every frame sent on it; max_frames_per_min raises this call's budget up to %d. Every call is appended to $HWLAB_HOME/artifacts/nrf802154-tx/audit.jsonl before and after transmitting",
+					protocol.MaxTxPSDU, MaxTxRepeat, MinTxIntervalMs, MaxTxBurst, TxBudgetFrames, TxBudgetWindow, MaxTxBudgetFrames),
+				ArgsSchemaJson: `{"type":"object","required":["psdu"],"properties":{"psdu":{"type":"string"},"channel":{"type":"number"},"cca":{"type":"boolean"},"ack":{"type":"boolean"},"repeat":{"type":"number"},"interval_ms":{"type":"number"},"power_dbm":{"type":"number"},"max_frames_per_min":{"type":"number"},"note":{"type":"string"}}}`},
 			{Capability: pluginv1.CapFlashProgramming, Name: "dfu_program", Danger: pluginv1.Danger_DANGER_CONFIRM,
 				Description: "program an application into the nRF52840 dongle's Open DFU bootloader (device 1915:521f: press the side RESET button first) over USB serial DFU, like nrfutil nrf5sdk-tools dfu usb-serial. " +
 					"path: Intel .hex linked at 0x1000 or an nrfutil .zip; application_version (default 1); confirm_token=\"" + dfuConfirm + "\". The MBR and bootloader are never written",

@@ -530,7 +530,7 @@ Code, fixtures and passing tests are not hardware validation.
 
 - implementation: complete; validation: real-hardware-partial; dependency: native (zigbee-rs tools/nrf52840-radio-lab firmware on the sniffer (the Nordic firmware is receive-only and is detected as such))
 - verified:
-  - version probe of both firmwares, transmit command/result grammar, guards (PSDU <= 125 B, channel 11-26, repeat <= 100, interval >= 10 ms, burst <= 30 s, 300 frames/min/port), JSONL audit before and after every request, TX inside a running capture (outbound pcapng packets, timeline events) against an in-process simulator
+  - version probe of both firmwares, transmit command/result grammar, guards (PSDU <= 125 B, channel 11-26, repeat <= 100, interval >= 10 ms, burst <= 30 s, 300 frames/min/port by default, max_frames_per_min up to 3000 per call), JSONL audit before and after every request, TX inside a running capture (outbound pcapng packets, timeline events) against an in-process simulator
   - on a real PCA10059: firmware_info detects Nordic sniffer 0.8.0 as receive-only and zigbee-rs-radio-lab 0.1.0 with transmit
   - on a real PCA10059: standalone beacon requests on channel 26 (3 frames, 100 ms interval) and one inside a channel-15 capture, recorded as an outbound pcapng packet and answered by 12 routers
 - unverified:

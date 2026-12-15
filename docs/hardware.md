@@ -90,7 +90,10 @@ appear in the pcapng as outbound packets and in the timeline with
 `direction=tx`. Every request is logged in
 `$HWLAB_HOME/artifacts/nrf802154-tx/audit.jsonl`. Limits: PSDU ≤ 125 bytes
 (the radio adds the FCS), repeat ≤ 100, interval ≥ 10 ms, burst ≤ 30 s,
-300 frames per minute per port. The Nordic firmware is detected as
+300 frames per minute per port by default; `max_frames_per_min` (1..3000)
+sets a call's own budget. The budget is hwlab's policy (the radio lab firmware
+has no rate cap) and every frame sent on the port counts against the next
+call's budget, whatever budget earlier calls had. The Nordic firmware is detected as
 receive-only and `transmit` fails with FailedPrecondition.
 
 To go back to Nordic's firmware, program

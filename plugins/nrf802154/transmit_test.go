@@ -185,32 +185,52 @@ func TestTransmitRateLimit(t *testing.T) {
 	var l txLimiter
 	t0 := time.Unix(1000, 0)
 	for i := range TxBudgetFrames / MaxTxRepeat {
-		if err := l.reserve("/dev/a", MaxTxRepeat, t0.Add(time.Duration(i)*time.Second)); err != nil {
+		if err := l.reserve("/dev/a", MaxTxRepeat, TxBudgetFrames, t0.Add(time.Duration(i)*time.Second)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	err := l.reserve("/dev/a", 1, t0.Add(10*time.Second))
+	err := l.reserve("/dev/a", 1, TxBudgetFrames, t0.Add(10*time.Second))
 	if codeOf(err) != codes.ResourceExhausted || !strings.Contains(err.Error(), "retry in 50s") {
 		t.Fatalf("got %v", err)
 	}
-	if err := l.reserve("/dev/b", 1, t0.Add(10*time.Second)); err != nil {
+	if err := l.reserve("/dev/b", 1, TxBudgetFrames, t0.Add(10*time.Second)); err != nil {
 		t.Fatalf("budget is per port: %v", err)
 	}
 	// The first burst expires after the window.
-	if err := l.reserve("/dev/a", MaxTxRepeat, t0.Add(TxBudgetWindow)); err != nil {
+	if err := l.reserve("/dev/a", MaxTxRepeat, TxBudgetFrames, t0.Add(TxBudgetWindow)); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.reserve("/dev/a", 1, t0.Add(TxBudgetWindow)); err == nil {
+	if err := l.reserve("/dev/a", 1, TxBudgetFrames, t0.Add(TxBudgetWindow)); err == nil {
 		t.Fatal("budget exceeded")
 	}
 
 	p, sim := radioLabPlugin(t)
-	_ = p.txl.reserve("/dev/ttyACM0", TxBudgetFrames, time.Now())
+	_ = p.txl.reserve("/dev/ttyACM0", TxBudgetFrames, TxBudgetFrames, time.Now())
 	if _, err := invoke(p, pluginv1.CapPacketInjection, "transmit", map[string]any{"psdu": beaconReq, "channel": 26.0}); codeOf(err) != codes.ResourceExhausted {
 		t.Fatalf("got %v", err)
 	}
 	if len(sim.Transmits()) != 0 {
 		t.Fatal("rate-limited frame was sent")
+	}
+	// A call may raise its own budget, bounded by MaxTxBudgetFrames.
+	if _, err := invoke(p, pluginv1.CapPacketInjection, "transmit", map[string]any{"psdu": beaconReq, "channel": 26.0, "max_frames_per_min": 301.0}); err != nil {
+		t.Fatalf("raised budget: %v", err)
+	}
+	if len(sim.Transmits()) != 1 {
+		t.Fatal("frame under the raised budget not sent")
+	}
+	for _, v := range []float64{0, MaxTxBudgetFrames + 1, 1.5} {
+		if _, err := invoke(p, pluginv1.CapPacketInjection, "transmit", map[string]any{"psdu": beaconReq, "channel": 26.0, "max_frames_per_min": v}); codeOf(err) != codes.InvalidArgument {
+			t.Fatalf("max_frames_per_min=%v: %v", v, err)
+		}
+	}
+	// Every frame counts against a later call's own (default) budget.
+	err = l.reserve("/dev/c", 300, MaxTxBudgetFrames, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.reserve("/dev/c", 1, TxBudgetFrames, t0); codeOf(err) != codes.ResourceExhausted || !strings.Contains(err.Error(), "max_frames_per_min") {
+		t.Fatalf("default budget after a raised one: %v", err)
 	}
 }
 
