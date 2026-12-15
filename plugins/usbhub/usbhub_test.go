@@ -100,7 +100,7 @@ func (s *simHub) scan() []usb.Device {
 		{SysName: "3-2", VID: 0x05e3, PID: 0x0608},
 		{SysName: "3-2.1", VID: 0x1915, PID: 0x154b},
 	}
-	if s.stale || !s.off[2] && !(s.noFirst && len(s.calls) > 2) {
+	if s.stale || !s.off[2] && (!s.noFirst || len(s.calls) <= 2) {
 		addr := 10 + s.ons
 		if s.stale {
 			addr = 10
