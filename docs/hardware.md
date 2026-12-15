@@ -672,7 +672,9 @@ interface 2. Only interface 2 is claimed and no kernel driver is detached, so
 * Unplug: operations on a vanished device fail with `DEVICE_GONE` (bounded, about 8 s); the session recovers when
   the same serial reappears.
 * The JTAG IDCODE (`0x0000dc25` C6, `0x00010c25` H2, `0x00017c25` C5) is reported as observed evidence; generic code
-  does not conclude the chip from it.
+  does not conclude the chip from it. The ESP32-S31's TAPs (`0x00020c25` HP core, `0x00003c25` LP core, from
+  OpenOCD-esp32 `target/esp32s31.cfg`) get a `chip_hint` only: there is no S31 profile, so no register, memory or
+  flash access through JTAG (its flash is reached through `esprom`).
 * ESP32-C5: the chain has two TAPs with IDCODE `0x00017c25`, the LP core's nearest TDO and the HP core's next (as in
   OpenOCD-esp32 `target/esp32c5.cfg`). When every TAP shows the IDCODE of a profile with that many TAPs, the plugin
   addresses the profile's HP-core TAP (index 1) and keeps the other in BYPASS; `identify` reports `jtag_taps` and
@@ -1042,9 +1044,9 @@ esptool and Python are not used and no esptool code or stub is included.
    stub, switches to `baud` (921600 on UART bridges, 460800 behind the S3
    bridge, none on USB) and attaches the flash. The chip stays in the loader
    until `FlashProgramming.reset`. Flash read/backup/program/erase need a
-   vendored stub: ESP32, ESP32-S3, ESP32-C6, ESP32-H2 and ESP32-C5 (on its
-   own USB-Serial/JTAG port, bootloader at 0x2000); ESP32-S2/C2/C3/P4 are
-   identify-only.
+   vendored stub: ESP32, ESP32-S3, ESP32-C6, ESP32-H2, ESP32-C5 and
+   ESP32-S31 (both on their own USB-Serial/JTAG port, bootloader at 0x2000);
+   ESP32-S2/C2/C3/P4 are identify-only.
 3. `FlashProgramming.reset` (`hwlab target bsl reset --config allow_reset=true
    --yes`) only drives the lines (no ROM, works on a hung application):
    `--arg mode=run` (default) is the classic RTS pulse with DTR released, or on

@@ -130,8 +130,8 @@ func NewSim(ch *Chip, wiring Entry, size int) *Sim {
 		s.Regs[0x3FF6607C] = 0x80000000 | 0x1234 // rev3 bit
 	default:
 		if ch.EfuseBase != 0 {
-			s.Regs[ch.EfuseBase+0x44] = 0xBD641ECE
-			s.Regs[ch.EfuseBase+0x48] = 0xFFFE<<16 | 0x744D
+			s.Regs[ch.EfuseBase+ch.blk1()] = 0xBD641ECE
+			s.Regs[ch.EfuseBase+ch.blk1()+4] = 0xFFFE<<16 | 0x744D
 		}
 	}
 	return s

@@ -41,18 +41,23 @@ resynchronized and the 256 KiB segment re-read (3 attempts).
 
 **Chip detection.** The ROM word at 0x40001000 first: 0x00F01D83 is the ESP32
 (which has no GET_SECURITY_INFO), 0x000007C6 the ESP32-S2; otherwise the
-GET_SECURITY_INFO chip id (S3 9, C6 13, H2 16, C3 5, C2 12, C5 23, P4 18).
+GET_SECURITY_INFO chip id (S3 9, C6 13, H2 16, C3 5, C2 12, C5 23, P4 18,
+S31 32).
 Identity from eFuses only by READ_REG: ESP32 BLK0 (MAC, package incl. the 4th
 package bit, revision from CHIP_VER_REV1/REV2 and APB_CTRL_DATE bit 31, minor,
 features, FLASH_CRYPT_CNT, secure boot v1/v2, download/JTAG disables);
-S3/C6/H2/C5 BLK1 (MAC, MAC_EXT → EUI-64, wafer version, package; the C5 eFuse
-block is at 0x600B4800 with its own field positions) and the GET_SECURITY_INFO
-flags. Flash JEDEC id via the SPI1 user command registers (ESP32 SPI at 0x3FF42000 with W0 at +0x80; SPI_MEM at 0x60002000 (S3) /
-0x60003000 (C6/H2/C5) with W0 at +0x58), registers saved and put back.
+S3/C6/H2/C5/S31 BLK1 (MAC, MAC_EXT → EUI-64, wafer version, package; the C5
+eFuse block is at 0x600B4800 with its own field positions; the S31's at
+0x20715000 with BLK1 at +0x50, its fields from the ESP-IDF v6.1.1 esp32s31
+eFuse table: wafer version 114/118, PSRAM_CAP 127, TEMP 130, PKG_VERSION 134,
+SPI_BOOT_CRYPT_CNT 85, SECURE_BOOT_EN 130, DIS_DOWNLOAD_MODE 144) and the
+GET_SECURITY_INFO flags. Flash JEDEC id via the SPI1 user command registers (ESP32 SPI at 0x3FF42000 with W0 at +0x80; SPI_MEM at 0x60002000 (S3) /
+0x60003000 (C6/H2/C5) / 0x20501000 (S31) with W0 at +0x58), registers saved
+and put back.
 
 **Stub.** Espressif's `esp-flasher-stub` v2.0.0 (Apache-2.0 OR MIT, the
 default stub of esptool since v5.3; not the GPL legacy stub) is vendored
-unchanged for esp32, esp32s3, esp32c6, esp32h2 and esp32c5 under
+unchanged for esp32, esp32s3, esp32c6, esp32h2, esp32c5 and esp32s31 under
 `third_party/esp-flasher-stub/` with both licenses and a provenance record
 (tag, commit, SHA-256 equal to GitHub's asset digests, checked by a test). Only
 the base `text`/`data` segments are uploaded; the optional NAND/SPI/SDIO
@@ -191,11 +196,17 @@ enters again by itself.
   identify, 8 MiB backup (two equal reads, 80 s), raw program of 3 sectors
   into an empty ota_1 with MD5 verify, region erase, restore to the backup
   (whole flash then equal by an independent esptool read), run reset.
+* ESP32-S31NRV16 v0.0 on its own USB-Serial/JTAG with the S31 stub:
+  identify, info, 16 MiB backup (two equal reads, 149 s), raw program, region
+  erase and partition restore in the scratch data partition, whole flash
+  equal to the backup by the chip MD5, run reset
+  ([notes](../notes/esprom-s31-results.md)).
 
 ## Not covered / unverified
 
 * Compressed writes (FLASH_DEFL_*), encrypted writes, secure download mode,
   ESP32-S2/C2/C3/P4 flash (no stub vendored), USB-OTG download (S2/S3
   TinyUSB ROM), eFuse writes (never).
-* Erase on hardware, `usj` mode=bootloader, the block restart and the region
+* App/chip erase on hardware (region erase ran on the C5 and the S31),
+  `usj` mode=bootloader, the block restart and an address+length region
   restore on hardware; see docs/support-matrix.md.

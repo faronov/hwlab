@@ -32,6 +32,7 @@ the SHA-256 values equal the digests GitHub publishes for those assets.
 | `esp32c6.json` | 10673 | `12f5f0d9aef5bfaafb67f1ddac4fa0263e8a9023e0c8bff181d2167976ce2cf6` |
 | `esp32h2.json` | 8336 | `8b1af9dbf666d6f53ebc3a3ef554b7904f892b02537978b36e6724627970fbd4` |
 | `esp32c5.json` | 11681 | `5be07cf30993d063aacd47426e5198836bdccb420b3f6f6e5330f7d7160994b4` |
+| `esp32s31.json` | 10464 | `8d6ba305aef18e473bcdf5aecbbf654b5b75b2583c4ab7227bd12f9f9bc5e5b4` |
 
 `TestStubDigestsAndUpload` (`plugins/esprom/rom/rom_test.go`) checks these
 digests, so an edited file fails the tests.

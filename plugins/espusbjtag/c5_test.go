@@ -2,10 +2,12 @@ package espusbjtag
 
 import (
 	"encoding/binary"
+	"strings"
 	"testing"
 
 	"google.golang.org/grpc/codes"
 
+	"github.com/faronov/hwlab/internal/jtag"
 	"github.com/faronov/hwlab/internal/riscv/rvsim"
 	"github.com/faronov/hwlab/plugins/espusbjtag/esp"
 	"github.com/faronov/hwlab/plugins/espusbjtag/sim"
@@ -81,5 +83,14 @@ func TestC5FlashInfoBackupProgram(t *testing.T) {
 	}
 	if lp.DMIOps != 0 || lp.Halted(0) {
 		t.Fatal("the LP-core TAP was used")
+	}
+}
+
+func TestS31IDCodeHint(t *testing.T) {
+	for _, raw := range []uint32{0x00020c25, 0x00003c25} {
+		h := chipHint(&jtag.IDCode{Raw: raw})
+		if !strings.Contains(h["consistent_with"].(string), "ESP32-S31") || h["confidence"] != "idcode-only" {
+			t.Fatalf("0x%08x: %v", raw, h)
+		}
 	}
 }

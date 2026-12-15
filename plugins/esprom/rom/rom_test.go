@@ -196,13 +196,40 @@ func TestC5Facts(t *testing.T) {
 	}
 }
 
+func TestS31Facts(t *testing.T) {
+	s, c := romClient(t, ESP32S31, 1<<20)
+	b := ESP32S31.EfuseBase
+	// BLK1 is at +0x50 on the S31. Word 3: wafer minor 0 (bits 114..117),
+	// major 0 (118..119), PSRAM_CAP 1 (127..129); word 4: TEMP 1 (130..131),
+	// PKG_VERSION 0 (134..135).
+	s.Regs[b+0x50+12] = 1 << 31
+	s.Regs[b+0x50+16] = 1 << 2
+	d, err := c.Detect()
+	if err != nil || d.Chip != ESP32S31 || !strings.Contains(d.Basis, "chip id 32") {
+		t.Fatalf("%+v %v", d, err)
+	}
+	f, err := c.ReadFacts(d)
+	if err != nil || f.Revision() != "v0.0" || f.Package != "ESP32-S31NRV16" || f.MACString() != "74:4d:bd:64:1e:ce" || f.EUI64() != "74:4d:bd:ff:fe:64:1e:ce" {
+		t.Fatalf("%+v %v", f, err)
+	}
+	// Without GET_SECURITY_INFO the S31 eFuse positions are used:
+	// SPI_BOOT_CRYPT_CNT at BLK0 bit 85, SECURE_BOOT_EN 130, DIS_DOWNLOAD_MODE 144.
+	s.Regs[b+0x2C+8] = 1 << 21
+	s.Regs[b+0x2C+16] = 1<<2 | 1<<16
+	f, err = c.ReadFacts(&Detection{Chip: ESP32S31})
+	if err != nil || !f.FlashEncrypted || !f.SecureBoot || f.Security["dis_download_mode"] != true || f.Security["source"] != "eFuse BLK0" {
+		t.Fatalf("%+v %v", f, err)
+	}
+}
+
 func TestStubDigestsAndUpload(t *testing.T) {
 	want := map[string]string{
-		"esp32.json":   "a6ff782c69ef16f7459cb12de5c4ea55c97457957c8cc7aee669f91627b062b8",
-		"esp32s3.json": "9a8ad53a62a9db1164342d48fba2810a75bf0d1069d5973d8d521082a5756129",
-		"esp32c6.json": "12f5f0d9aef5bfaafb67f1ddac4fa0263e8a9023e0c8bff181d2167976ce2cf6",
-		"esp32h2.json": "8b1af9dbf666d6f53ebc3a3ef554b7904f892b02537978b36e6724627970fbd4",
-		"esp32c5.json": "5be07cf30993d063aacd47426e5198836bdccb420b3f6f6e5330f7d7160994b4",
+		"esp32.json":    "a6ff782c69ef16f7459cb12de5c4ea55c97457957c8cc7aee669f91627b062b8",
+		"esp32s3.json":  "9a8ad53a62a9db1164342d48fba2810a75bf0d1069d5973d8d521082a5756129",
+		"esp32c6.json":  "12f5f0d9aef5bfaafb67f1ddac4fa0263e8a9023e0c8bff181d2167976ce2cf6",
+		"esp32h2.json":  "8b1af9dbf666d6f53ebc3a3ef554b7904f892b02537978b36e6724627970fbd4",
+		"esp32c5.json":  "5be07cf30993d063aacd47426e5198836bdccb420b3f6f6e5330f7d7160994b4",
+		"esp32s31.json": "8d6ba305aef18e473bcdf5aecbbf654b5b75b2583c4ab7227bd12f9f9bc5e5b4",
 	}
 	for f, sum := range want {
 		b, err := espflasherstub.FS.ReadFile(f)
@@ -213,7 +240,7 @@ func TestStubDigestsAndUpload(t *testing.T) {
 			t.Errorf("%s: SHA-256 %x differs from the provenance record", f, h)
 		}
 	}
-	for _, ch := range []*Chip{ESP32, ESP32S3, ESP32C6, ESP32H2, ESP32C5} {
+	for _, ch := range []*Chip{ESP32, ESP32S3, ESP32C6, ESP32H2, ESP32C5, ESP32S31} {
 		s, c := stubClient(t, ch, 1<<20)
 		if !c.Stub() || s.Mode() != "stub" || c.statusLen != 2 {
 			t.Fatalf("%s: %v", ch.Name, s)

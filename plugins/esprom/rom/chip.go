@@ -42,6 +42,9 @@ type Chip struct {
 	SPI     SPIRegs
 	// EfuseBase is DR_REG_EFUSE_BASE.
 	EfuseBase uint32
+	// EfuseBlk1 is the offset of EFUSE_RD_MAC_SYS_0 (BLK1 word 0) from
+	// EfuseBase; 0 means 0x44 (S3/C6/H2/C5; 0x50 on the ESP32-S31).
+	EfuseBlk1 uint32
 	// BootloaderOffset is where the ROM loads the second-stage bootloader.
 	BootloaderOffset uint32
 	// USJ: the chip has a USB-Serial/JTAG controller.
@@ -65,13 +68,19 @@ var (
 		SPI: spiMem(0x60003000), EfuseBase: 0x600B0800, USJ: true}
 	ESP32C5 = &Chip{Name: "ESP32-C5", Key: "esp32c5", ImageChipID: 0x0017, SecChipID: 23, HasStub: true,
 		SPI: spiMem(0x60003000), EfuseBase: 0x600B4800, USJ: true, BootloaderOffset: 0x2000}
+	// ESP32-S31: ESP-IDF v6.1.1 soc/esp32s31 reg_base.h (DR_REG_FLASH_SPI1_BASE
+	// 0x20501000, DR_REG_EFUSE_BASE 0x20715000), efuse_reg.h (RD_MAC_SYS0 at
+	// +0x50), esp_app_format.h (ESP_CHIP_ID_ESP32S31 0x0020); no ROM magic
+	// word (identified by its GET_SECURITY_INFO chip id); bootloader at 0x2000.
+	ESP32S31 = &Chip{Name: "ESP32-S31", Key: "esp32s31", ImageChipID: 0x0020, SecChipID: 32, HasStub: true,
+		SPI: spiMem(0x20501000), EfuseBase: 0x20715000, EfuseBlk1: 0x50, USJ: true, BootloaderOffset: 0x2000}
 	// Recognized but identify-only (no stub vendored).
 	ESP32S2 = &Chip{Name: "ESP32-S2", Key: "esp32s2", ImageChipID: 0x0002, Magic: []uint32{0x000007C6}, BootloaderOffset: 0x1000}
 	ESP32C3 = &Chip{Name: "ESP32-C3", Key: "esp32c3", ImageChipID: 0x0005, SecChipID: 5, USJ: true}
 	ESP32C2 = &Chip{Name: "ESP32-C2", Key: "esp32c2", ImageChipID: 0x000C, SecChipID: 12}
 	ESP32P4 = &Chip{Name: "ESP32-P4", Key: "esp32p4", ImageChipID: 0x0012, SecChipID: 18, USJ: true, BootloaderOffset: 0x2000}
 
-	Chips = []*Chip{ESP32, ESP32S3, ESP32C6, ESP32H2, ESP32C5, ESP32S2, ESP32C3, ESP32C2, ESP32P4}
+	Chips = []*Chip{ESP32, ESP32S3, ESP32C6, ESP32H2, ESP32C5, ESP32S31, ESP32S2, ESP32C3, ESP32C2, ESP32P4}
 )
 
 // ChipByKey finds a chip by its key.
@@ -146,7 +155,7 @@ func (c *Client) Detect() (*Detection, error) {
 // efuseWord reads 32-bit word i of an eFuse block: on the ESP32 BLK0 is
 // EFUSE_BLK0_RDATA0..6 at +0x00; on the newer chips BLK0 word 0 is
 // EFUSE_RD_WR_DIS (+0x2C), words 1..5 RD_REPEAT_DATA0..4 (+0x30..), BLK1
-// EFUSE_RD_MAC_(SPI_)SYS_0..5 (+0x44..).
+// EFUSE_RD_MAC_(SPI_)SYS_0..5 (+0x44.., Chip.EfuseBlk1 when set).
 func (c *Client) efuseWord(ch *Chip, blk, i int) (uint32, error) {
 	var off uint32
 	switch {
@@ -155,7 +164,7 @@ func (c *Client) efuseWord(ch *Chip, blk, i int) (uint32, error) {
 	case blk == 0:
 		off = 0x2C + uint32(4*i)
 	case blk == 1:
-		off = 0x44 + uint32(4*i)
+		off = ch.blk1() + uint32(4*i)
 	default:
 		return 0, fmt.Errorf("eFuse block %d is not read", blk)
 	}
@@ -219,6 +228,13 @@ func (f *Facts) EUI64() string {
 	return fmt.Sprintf("%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], f.MACExt[0], f.MACExt[1], m[3], m[4], m[5])
 }
 
+func (ch *Chip) blk1() uint32 {
+	if ch.EfuseBlk1 != 0 {
+		return ch.EfuseBlk1
+	}
+	return 0x44
+}
+
 func macFrom(lo, hi uint32) [6]byte {
 	return [6]byte{byte(hi >> 8), byte(hi), byte(lo >> 24), byte(lo >> 16), byte(lo >> 8), byte(lo)}
 }
@@ -244,7 +260,11 @@ func (c *Client) ReadFacts(d *Detection) (*Facts, error) {
 	if err != nil {
 		return nil, err
 	}
-	f := &Facts{MAC: macFrom(b1[0], b1[1]), Basis: "ESP-IDF v5.5.1 eFuse table of the " + ch.Name}
+	idf := "v5.5.1"
+	if ch == ESP32S31 {
+		idf = "v6.1.1"
+	}
+	f := &Facts{MAC: macFrom(b1[0], b1[1]), Basis: "ESP-IDF " + idf + " eFuse table of the " + ch.Name}
 	switch ch {
 	case ESP32S3:
 		f.Minor = int(field(b1, 183, 1)<<3 | field(b1, 114, 3))
@@ -265,8 +285,27 @@ func (c *Client) ReadFacts(d *Detection) (*Facts, error) {
 		f.Minor, f.Major, f.PkgCode = int(field(b1, 64, 4)), int(field(b1, 68, 2)), int(field(b1, 90, 3))
 		f.MACExt = []byte{byte(b1[1] >> 24), byte(b1[1] >> 16)}
 		f.Features = []string{"Wi-Fi 6 (2.4/5 GHz)", "BLE", "IEEE 802.15.4"}
+	case ESP32S31:
+		// ESP-IDF v6.1.1 esp32s31 eFuse table: WAFER_VERSION_MINOR 114/4,
+		// MAJOR 118/2, PSRAM_CAP 127/3, TEMP 130/2, PSRAM_VENDOR 132/2,
+		// PKG_VERSION 134/2.
+		f.Minor, f.Major, f.PkgCode = int(field(b1, 114, 4)), int(field(b1, 118, 2)), int(field(b1, 134, 2))
+		f.MACExt = []byte{byte(b1[1] >> 24), byte(b1[1] >> 16)}
+		pc, tc := field(b1, 127, 3), field(b1, 130, 2)
+		psram := map[uint32]string{0: "none", 1: "16 MB", 2: "32 MB"}[pc]
+		f.Features = []string{"Wi-Fi 6", "BLE", "IEEE 802.15.4", "dual core + LP core", "embedded PSRAM: " + orUnknown(psram),
+			fmt.Sprintf("temperature code %d", tc), fmt.Sprintf("PSRAM vendor code %d", field(b1, 132, 2))}
+		// The part number as Espressif composes it (esptool's chip
+		// description): ESP32-S31 + temperature letter + PSRAM suffix.
+		t, okT := map[uint32]string{1: "N"}[tc]
+		ps, okP := map[uint32]string{0: "", 1: "RV16", 2: "RV32"}[pc]
+		if okT && okP {
+			f.Package = "ESP32-S31" + t + ps
+		}
 	}
-	f.Package = fmt.Sprintf("package code %d", f.PkgCode)
+	if f.Package == "" {
+		f.Package = fmt.Sprintf("package code %d", f.PkgCode)
+	}
 	sec := map[string]any{}
 	if s := d.Security; s != nil {
 		var on []any
@@ -290,15 +329,22 @@ func (c *Client) ReadFacts(d *Detection) (*Facts, error) {
 		sec["source"] = "GET_SECURITY_INFO"
 	} else {
 		cntBit, sbBit := 82, 116
-		if ch == ESP32C5 {
+		switch ch {
+		case ESP32C5:
 			cntBit, sbBit = 80, 121
+		case ESP32S31:
+			cntBit, sbBit = 85, 130
 		}
 		cnt := field(b0, cntBit, 3)
 		f.FlashEncrypted = bits.OnesCount32(cnt)%2 == 1
 		f.SecureBoot = field(b0, sbBit, 1) == 1
 		sec["spi_boot_crypt_cnt"], sec["source"] = float64(cnt), "eFuse BLK0"
 	}
-	sec["dis_download_mode"] = field(b0, 128, 1) == 1
+	dlBit := 128
+	if ch == ESP32S31 {
+		dlBit = 144
+	}
+	sec["dis_download_mode"] = field(b0, dlBit, 1) == 1
 	sec["dis_pad_jtag"] = field(b0, 51, 1) == 1
 	sec["soft_dis_jtag"] = float64(field(b0, 48, 3))
 	f.Security = sec

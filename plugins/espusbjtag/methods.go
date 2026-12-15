@@ -559,8 +559,22 @@ func chipHint(id *jtag.IDCode) map[string]any {
 			"confidence": "idcode-only",
 		}
 	}
+	if id.Raw == idcodeS31HP || id.Raw == idcodeS31LP {
+		return map[string]any{
+			"observed": fmt.Sprintf("IDCODE 0x%08x", id.Raw), "consistent_with": "ESP32-S31 (OpenOCD-esp32 target/esp32s31.cfg: HP-core TAP 0x00020c25, LP-core TAP 0x00003c25, the LP TAP first in the chain)",
+			"basis":      "an IDCODE match is evidence, not proof; hwlab has no ESP32-S31 chip profile here, so no register, memory or flash access is offered (use the esprom plugin on its USB-Serial/JTAG port)",
+			"confidence": "idcode-only",
+		}
+	}
 	return map[string]any{"observed": fmt.Sprintf("IDCODE 0x%08x", id.Raw), "consistent_with": "unknown", "basis": "this IDCODE is not in the built-in table"}
 }
+
+// ESP32-S31 USB-JTAG TAPs (OpenOCD-esp32 target/esp32s31.cfg _CPUTAPID and
+// _LP_TAPID); recognized for the hint only.
+const (
+	idcodeS31HP = 0x00020c25
+	idcodeS31LP = 0x00003c25
+)
 
 func (s *session) identify(ctx context.Context, args map[string]any) (map[string]any, error) {
 	c, err := s.rescan(ctx, args)
