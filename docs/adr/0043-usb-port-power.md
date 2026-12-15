@@ -37,6 +37,12 @@ port path, e.g. `1-4.2`), capability `PowerSwitch` (new well-known id):
   `$HWLAB_HOME/artifacts/usbhub/journal.jsonl` before and after (refused
   when the journal cannot be written).
 
+`power_cycle` runs only when the core passes `hwlab_core_checked` (set by
+`usb-power-cycle` after its checks). The core refuses every caller-supplied
+argument named `hwlab_core_*` (invoke, target_op, experiment steps), so a
+direct `device_invoke` of `power_cycle` cannot skip the registered-device
+checks below.
+
 Refusals (plugin): the hub does not declare `ppps`; the port carries a hub
 or more than one USB device; nothing is enumerated on the port (its
 identity cannot be checked) unless `allow_disconnected=true`; the device
@@ -55,8 +61,12 @@ power-cycle`). `device` names any registered device. The core:
    sits behind it at another path (a hub below the port), when a device
    without a location reports the same vid:pid as the device on the port,
    when one of them is in use by a call of this process, or when a serial
-   node of the port is open in any process (lsof);
-4. asks the hub's `plan` with the expected vid:pid and serial;
+   node of the port (on macOS both `/dev/cu.*` and `/dev/tty.*`, separate
+   device nodes) is open in any process (lsof); a missing or failing lsof
+   refuses too unless `allow_unchecked_serial_nodes=true`;
+4. compares a caller's `expect_usb`/`expect_serial` with the device seen on
+   the port (refusing on a mismatch), fills in the seen values when the
+   caller gave none, and asks the hub's `plan` with them;
 5. with `args.dry_run=true` returns all of that (hub, port, USB device,
    affected devices, open serial nodes, refusals, `switchable`) without
    switching and without confirmation; otherwise it authorizes

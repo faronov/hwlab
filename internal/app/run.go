@@ -394,6 +394,9 @@ func (a *App) buildSteps(spec RunSpec, targets []capture.Target) ([]capture.Step
 				return nil, fmt.Errorf("step %d (%s): %w", i+1, s.Call, err)
 			}
 		}
+		if err := rejectCoreArgs(s.Args); err != nil {
+			return nil, fmt.Errorf("step %d (%s): %w", i+1, s.Call, err)
+		}
 		args, err := a.stepFiles(s.Args, spec.ConfineFiles)
 		if err != nil {
 			return nil, fmt.Errorf("step %d (%s): %w", i+1, s.Call, err)

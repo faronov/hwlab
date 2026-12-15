@@ -14,6 +14,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/faronov/hwlab/internal/apperr"
+	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 )
 
 // maxExactInt is the largest integer a JSON number (float64) holds exactly.
@@ -52,6 +53,9 @@ func ParseUint64(s string) (uint64, error) {
 // negative or fractional addresses, unparsable address strings, address+length
 // overflowing 64 bits and oversized strings.
 func ValidateArgs(args map[string]any) error {
+	if err := rejectCoreArgs(args); err != nil {
+		return err
+	}
 	if err := walkArgs("args", args); err != nil {
 		return err
 	}
@@ -59,6 +63,17 @@ func ValidateArgs(args map[string]any) error {
 	l, lok := addrValue(args, "length", "size")
 	if aok && lok && l > 0 && a+l-1 < a {
 		return apperr.Newf(apperr.BadAddress, "args: address 0x%x + length 0x%x overflows the 64-bit address space", a, l)
+	}
+	return nil
+}
+
+// rejectCoreArgs refuses the argument names reserved for the core
+// (pluginv1.ArgCorePrefix): plugins trust them.
+func rejectCoreArgs(args map[string]any) error {
+	for k := range args {
+		if strings.HasPrefix(k, pluginv1.ArgCorePrefix) {
+			return apperr.Newf(apperr.InvalidArgument, "args: %q is reserved for the core", k)
+		}
 	}
 	return nil
 }

@@ -64,6 +64,16 @@ const (
 	CapModbus          = "Modbus"
 )
 
+// Arguments only the core sets. ArgCorePrefix names are refused in every
+// caller-supplied argument map (invoke, target_op, experiment steps), so a
+// plugin can rely on them. ArgCoreChecked carries the name of the core
+// operation that ran its checks before calling a method that must not be
+// called on its own (PowerSwitch.power_cycle of a USB hub: usb-power-cycle).
+const (
+	ArgCorePrefix  = "hwlab_core_"
+	ArgCoreChecked = ArgCorePrefix + "checked"
+)
+
 // Well-known event types (Event.type). Derived from the payload case when the
 // plugin leaves Event.type empty.
 const (

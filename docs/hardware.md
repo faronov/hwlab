@@ -1151,10 +1151,15 @@ devices.
    awaited as a new enumeration. Every cycle is journaled in
    `artifacts/usbhub/journal.jsonl`.
 
-The plugin's own `PowerSwitch.status`/`plan`/`power_cycle` (through
-`hwlab invoke usbhub/<hub> PowerSwitch.…`) work per hub port without the
-registered-device checks; `power_cycle` still refuses a port with a hub or
-more than one USB device and checks `expect_usb`/`expect_serial`.
+The plugin's own `PowerSwitch.status` and `plan` can be called directly
+(`hwlab invoke usbhub/<hub> PowerSwitch.…`); `power_cycle` cannot: it needs
+an argument only the core sets after the `usb-power-cycle` checks
+(`hwlab_core_checked`; callers' `hwlab_core_*` arguments are refused), so a
+direct `invoke`/`device_invoke` is refused. `--arg expect_usb=VID:PID` and
+`--arg expect_serial=…` given to `usb-power-cycle` are compared with the
+device on the port. The open check covers both macOS nodes of a port
+(`/dev/cu.*` and `/dev/tty.*`); when lsof is missing or fails the cycle is
+refused unless `--arg allow_unchecked_serial_nodes=true`.
 
 ## Silicon Labs Wireless Starter Kit (`wstk`)
 

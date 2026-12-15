@@ -192,17 +192,17 @@ func TestPlanRefusals(t *testing.T) {
 
 func TestPowerCycle(t *testing.T) {
 	p, s := newSim(t)
-	args := map[string]any{"port": 2.0, "off_ms": 500.0, "expect_usb": "303a:1001", "confirm": tokCycle}
+	args := map[string]any{pluginv1.ArgCoreChecked: "usb-power-cycle", "port": 2.0, "off_ms": 500.0, "expect_usb": "303a:1001", "confirm": tokCycle}
 	if _, err := call(p, "3-1.4", "power_cycle", args); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("without allow_power_cycle: %v", err)
 	}
 	if err := p.OpenDevice(context.Background(), "3-1.4", map[string]any{keyAllow: true}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := call(p, "3-1.4", "power_cycle", map[string]any{"port": 2.0}); status.Code(err) != codes.PermissionDenied {
+	if _, err := call(p, "3-1.4", "power_cycle", map[string]any{pluginv1.ArgCoreChecked: "usb-power-cycle", "port": 2.0}); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("without token: %v", err)
 	}
-	if _, err := call(p, "3-1.4", "power_cycle", map[string]any{"port": 4.0, "confirm": tokCycle}); status.Code(err) != codes.FailedPrecondition {
+	if _, err := call(p, "3-1.4", "power_cycle", map[string]any{pluginv1.ArgCoreChecked: "usb-power-cycle", "port": 4.0, "confirm": tokCycle}); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("hub below: %v", err)
 	}
 	n := len(s.calls)
@@ -243,7 +243,7 @@ func TestPowerCycleOnFailure(t *testing.T) {
 	p, s := newSim(t)
 	s.failOn = true
 	_ = p.OpenDevice(context.Background(), "3-1.4", map[string]any{keyAllow: true})
-	_, err := call(p, "3-1.4", "power_cycle", map[string]any{"port": 2.0, "off_ms": 500.0, "confirm": tokCycle})
+	_, err := call(p, "3-1.4", "power_cycle", map[string]any{pluginv1.ArgCoreChecked: "usb-power-cycle", "port": 2.0, "off_ms": 500.0, "confirm": tokCycle})
 	if status.Code(err) != codes.Internal || !strings.Contains(err.Error(), "left OFF") {
 		t.Fatalf("%v", err)
 	}
@@ -266,7 +266,7 @@ func TestPowerCycleStaleEntryIsNotReenumeration(t *testing.T) {
 	p, s := newSim(t)
 	s.stale = true
 	_ = p.OpenDevice(context.Background(), "3-1.4", map[string]any{keyAllow: true})
-	r, err := call(p, "3-1.4", "power_cycle", map[string]any{"port": 2.0, "off_ms": 500.0, "settle_ms": 300.0, "confirm": tokCycle})
+	r, err := call(p, "3-1.4", "power_cycle", map[string]any{pluginv1.ArgCoreChecked: "usb-power-cycle", "port": 2.0, "off_ms": 500.0, "settle_ms": 300.0, "confirm": tokCycle})
 	if err != nil || r["reenumerated"] != false || r["device_left_bus"] != false || r["device_left_bus_note"] == nil {
 		t.Fatalf("%v %v", r, err)
 	}
@@ -276,8 +276,24 @@ func TestPowerCycleDeviceNotBack(t *testing.T) {
 	p, s := newSim(t)
 	s.noFirst = true
 	_ = p.OpenDevice(context.Background(), "3-1.4", map[string]any{keyAllow: true})
-	r, err := call(p, "3-1.4", "power_cycle", map[string]any{"port": 2.0, "off_ms": 500.0, "settle_ms": 300.0, "confirm": tokCycle})
+	r, err := call(p, "3-1.4", "power_cycle", map[string]any{pluginv1.ArgCoreChecked: "usb-power-cycle", "port": 2.0, "off_ms": 500.0, "settle_ms": 300.0, "confirm": tokCycle})
 	if err != nil || r["reenumerated"] != false {
 		t.Fatalf("%v %v", r, err)
+	}
+}
+
+// A direct PowerSwitch.power_cycle (device_invoke) would skip the core's
+// checks of the registered devices on the port: only the core may call it.
+func TestPowerCycleOnlyThroughTheCore(t *testing.T) {
+	p, s := newSim(t)
+	_ = p.OpenDevice(context.Background(), "3-1.4", map[string]any{keyAllow: true})
+	_, err := call(p, "3-1.4", "power_cycle", map[string]any{"port": 2.0, "off_ms": 500.0, "confirm": tokCycle})
+	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "usb-power-cycle") {
+		t.Fatalf("%v", err)
+	}
+	for _, c := range s.calls {
+		if slices.Contains(c, "-a") {
+			t.Fatalf("switched: %v", c)
+		}
 	}
 }

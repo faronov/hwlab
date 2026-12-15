@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -142,7 +143,8 @@ type portPlan struct {
 	hub       device.Device
 	usbDev    *usb.Device
 	affected  []device.Device
-	ttys      []string
+	ttys      []string // serial nodes for display (no /dev/tty.* aliases)
+	nodes     []string // every serial node of the port, for the open check
 	refusals  []string
 	view      map[string]any
 	unlocated []string
@@ -225,12 +227,18 @@ func planUSBPort(target device.Device, all []device.Device, t usbTopology) (*por
 		}
 	}
 	for tty, l := range t.ttyLoc {
-		// /dev/tty.* are the dial-in aliases of the /dev/cu.* nodes.
-		if under(l, loc) && !strings.HasPrefix(tty, "/dev/tty.") {
+		if !under(l, loc) {
+			continue
+		}
+		// macOS /dev/tty.* are separate device nodes (dial-in) of the same
+		// port as /dev/cu.*: a holder of either is checked, only cu.* shown.
+		pp.nodes = append(pp.nodes, tty)
+		if !strings.HasPrefix(tty, "/dev/tty.") {
 			pp.ttys = append(pp.ttys, tty)
 		}
 	}
 	sort.Strings(pp.ttys)
+	sort.Strings(pp.nodes)
 	sort.Strings(pp.unlocated)
 	usbView := map[string]any{}
 	if pp.usbDev != nil {
@@ -248,6 +256,42 @@ func planUSBPort(target device.Device, all []device.Device, t usbTopology) (*por
 	return pp, nil
 }
 
+// argUncheckedNodes lets usb-power-cycle go on when the open check of the
+// serial nodes could not run (no lsof, or lsof failed).
+const argUncheckedNodes = "allow_unchecked_serial_nodes"
+
+// checkExpected compares the caller's expect_usb/expect_serial with the
+// device seen on the port and fills in what the caller left out, so the
+// hub plugin checks the same identity again right before switching.
+func checkExpected(args map[string]any, u *usb.Device) []string {
+	var out []string
+	for _, k := range []string{"expect_usb", "expect_serial"} {
+		if v, ok := args[k]; ok {
+			if _, isStr := v.(string); !isStr {
+				out = append(out, k+" must be a string")
+				delete(args, k)
+			}
+		}
+	}
+	if u == nil {
+		return out
+	}
+	seenVP := fmt.Sprintf("%04x:%04x", u.VID, u.PID)
+	if v, ok := args["expect_usb"].(string); !ok || v == "" {
+		args["expect_usb"] = seenVP
+	} else if !strings.EqualFold(strings.TrimSpace(v), seenVP) {
+		out = append(out, fmt.Sprintf("the device on the port is %s, not the expected %s", seenVP, v))
+	}
+	if v, ok := args["expect_serial"].(string); !ok || v == "" {
+		if u.Serial != "" {
+			args["expect_serial"] = u.Serial
+		}
+	} else if normSerial(v) != normSerial(u.Serial) {
+		out = append(out, fmt.Sprintf("the device on the port has USB serial %q, not the expected %q", u.Serial, v))
+	}
+	return out
+}
+
 func orEmpty(v []any) []any {
 	if v == nil {
 		return []any{}
@@ -255,30 +299,71 @@ func orEmpty(v []any) []any {
 	return v
 }
 
-// lsofOpenBy lists the processes that hold any of ttys open.
-func lsofOpenBy(ttys []string) ([]string, error) {
+// checkOpenNodes refuses the cycle when a serial node of the port (cu.* or
+// tty.*) is open in any process, or when that cannot be checked and the
+// caller did not accept it (unchecked).
+func (pp *portPlan) checkOpenNodes(unchecked bool) {
+	open, err := ttyOpenBy(pp.nodes)
+	switch {
+	case err != nil:
+		pp.view["serial_nodes_open_by"] = "unknown: " + err.Error()
+		if !unchecked {
+			pp.refusals = append(pp.refusals, fmt.Sprintf("cannot tell whether a serial node of the device is open (%v); %s=true cycles it anyway", err, argUncheckedNodes))
+		}
+	case len(open) > 0:
+		pp.view["serial_nodes_open_by"] = open
+		pp.refusals = append(pp.refusals, fmt.Sprintf("a serial node of the device is open (%s): stop that session first", strings.Join(open, ", ")))
+	default:
+		pp.view["serial_nodes_open_by"] = []any{}
+	}
+}
+
+// lsofPath finds lsof (replaced by tests).
+var lsofPath = func() (string, error) {
+	if p, err := exec.LookPath("lsof"); err == nil {
+		return p, nil
+	}
+	for _, p := range []string{"/usr/sbin/lsof", "/usr/bin/lsof"} {
+		if _, err := os.Stat(p); err == nil {
+			return p, nil
+		}
+	}
+	return "", errors.New("lsof not found")
+}
+
+// lsofOpenBy lists the processes that hold any of ttys open. Nodes that do
+// not exist cannot be open and are skipped; a missing lsof or an lsof that
+// fails is an error, never "nothing open".
+func lsofOpenBy(nodes []string) ([]string, error) {
+	var ttys []string
+	for _, n := range nodes {
+		if _, err := os.Stat(n); err == nil {
+			ttys = append(ttys, n)
+		}
+	}
 	if len(ttys) == 0 {
 		return nil, nil
 	}
-	path, err := exec.LookPath("lsof")
+	path, err := lsofPath()
 	if err != nil {
-		for _, p := range []string{"/usr/sbin/lsof", "/usr/bin/lsof"} {
-			if _, e := os.Stat(p); e == nil {
-				path, err = p, nil
-				break
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
-	out, err := exec.Command(path, append([]string{"-F", "pc"}, ttys...)...).Output()
-	if err != nil && len(out) == 0 {
-		return nil, nil // lsof exits 1 when nothing has them open
+	var stdout, stderr strings.Builder
+	cmd := exec.Command(path, append([]string{"-F", "pc"}, ttys...)...)
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err = cmd.Run()
+	out := stdout.String()
+	if err != nil {
+		var ee *exec.ExitError
+		// lsof exits 1 without a message when nothing has them open.
+		if !errors.As(err, &ee) || ee.ExitCode() != 1 || strings.TrimSpace(stderr.String()) != "" || out != "" {
+			return nil, fmt.Errorf("lsof: %w: %s", err, strings.TrimSpace(stderr.String()))
+		}
+		return nil, nil
 	}
 	var res []string
 	pid := ""
-	for _, line := range strings.Split(string(out), "\n") {
+	for _, line := range strings.Split(out, "\n") {
 		switch {
 		case strings.HasPrefix(line, "p"):
 			pid = line[1:]
@@ -338,6 +423,15 @@ func (a *App) usbPowerCycle(ctx context.Context, req TargetRequest) (*TargetResu
 		dry = b
 		delete(args, "dry_run")
 	}
+	unchecked := false
+	if v, ok := args[argUncheckedNodes]; ok {
+		b, isBool := v.(bool)
+		if !isBool {
+			return nil, apperr.Newf(apperr.InvalidArgument, "%s must be a boolean", argUncheckedNodes)
+		}
+		unchecked = b
+		delete(args, argUncheckedNodes)
+	}
 	all, _ := a.ListDevices(ctx)
 	target, err := a.findAnyDevice(all, req.Plugin, req.Device)
 	if err != nil {
@@ -352,23 +446,9 @@ func (a *App) usbPowerCycle(ctx context.Context, req TargetRequest) (*TargetResu
 			pp.refusals = append(pp.refusals, err.Error())
 		}
 	}
-	open, openErr := ttyOpenBy(pp.ttys)
-	switch {
-	case openErr != nil:
-		pp.view["serial_nodes_open_by"] = "unknown: " + openErr.Error()
-	case len(open) > 0:
-		pp.view["serial_nodes_open_by"] = open
-		pp.refusals = append(pp.refusals, fmt.Sprintf("a serial node of the device is open (%s): stop that session first", strings.Join(open, ", ")))
-	default:
-		pp.view["serial_nodes_open_by"] = []any{}
-	}
+	pp.checkOpenNodes(unchecked)
 	res := &TargetResult{Plugin: pp.hub.PluginID, Device: pp.hub.LocalID, Result: pp.view}
-	if pp.usbDev != nil {
-		args["expect_usb"] = fmt.Sprintf("%04x:%04x", pp.usbDev.VID, pp.usbDev.PID)
-		if pp.usbDev.Serial != "" {
-			args["expect_serial"] = pp.usbDev.Serial
-		}
-	}
+	pp.refusals = append(pp.refusals, checkExpected(args, pp.usbDev)...)
 	args["port"] = float64(pp.port)
 	var b plugin.Backend
 	var spec *pluginv1.MethodSpec
@@ -432,6 +512,8 @@ func (a *App) usbPowerCycle(ctx context.Context, req TargetRequest) (*TargetResu
 	if err := a.prepareArgs(spec, &args, req.ConfineFiles); err != nil {
 		return res, err
 	}
+	// Tells the hub plugin that these checks ran (callers cannot set it).
+	args[pluginv1.ArgCoreChecked] = OpUSBPowerCycle
 	ids := []string{pp.hub.ID}
 	for _, d := range pp.affected {
 		ids = append(ids, d.ID)

@@ -1,6 +1,10 @@
 package app
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -116,5 +120,105 @@ func TestSplitPort(t *testing.T) {
 	}
 	if _, _, ok := splitPort("5"); ok {
 		t.Error("bus accepted as a port")
+	}
+}
+
+func TestPlanUSBPortChecksTTYAliasesToo(t *testing.T) {
+	all, topo := usbLab()
+	pp, err := planUSBPort(all[1], all, topo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(pp.nodes, ",") != "/dev/cu.usbmodem1,/dev/tty.usbmodem1" || strings.Join(pp.ttys, ",") != "/dev/cu.usbmodem1" {
+		t.Fatalf("nodes %v ttys %v", pp.nodes, pp.ttys)
+	}
+	var asked []string
+	defer func(f func([]string) ([]string, error)) { ttyOpenBy = f }(ttyOpenBy)
+	ttyOpenBy = func(n []string) ([]string, error) {
+		asked = n
+		for _, x := range n {
+			if x == "/dev/tty.usbmodem1" {
+				return []string{"screen (pid 42)"}, nil
+			}
+		}
+		return nil, nil
+	}
+	pp.checkOpenNodes(false)
+	if len(asked) != 2 || len(pp.refusals) != 1 || !strings.Contains(pp.refusals[0], "screen (pid 42)") {
+		t.Fatalf("asked %v refusals %v", asked, pp.refusals)
+	}
+}
+
+func TestOpenCheckFailureRefusesUnlessAccepted(t *testing.T) {
+	all, topo := usbLab()
+	defer func(f func([]string) ([]string, error)) { ttyOpenBy = f }(ttyOpenBy)
+	ttyOpenBy = func([]string) ([]string, error) { return nil, errors.New("lsof not found") }
+	pp, _ := planUSBPort(all[1], all, topo)
+	pp.checkOpenNodes(false)
+	if len(pp.refusals) != 1 || !strings.Contains(pp.refusals[0], argUncheckedNodes) {
+		t.Fatalf("%v", pp.refusals)
+	}
+	pp, _ = planUSBPort(all[1], all, topo)
+	pp.checkOpenNodes(true)
+	if len(pp.refusals) != 0 || !strings.HasPrefix(pp.view["serial_nodes_open_by"].(string), "unknown") {
+		t.Fatalf("%v %v", pp.refusals, pp.view["serial_nodes_open_by"])
+	}
+}
+
+func TestLsofErrorsAreNotNothingOpen(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script stand-in for lsof")
+	}
+	dir := t.TempDir()
+	node := filepath.Join(dir, "node")
+	if err := os.WriteFile(node, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fake := func(script string) {
+		p := filepath.Join(dir, "lsof")
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		lsofPath = func() (string, error) { return p, nil }
+	}
+	defer func(f func() (string, error)) { lsofPath = f }(lsofPath)
+	fake("exit 1")
+	if open, err := lsofOpenBy([]string{node, filepath.Join(dir, "missing")}); err != nil || len(open) != 0 {
+		t.Fatalf("nothing open: %v %v", open, err)
+	}
+	fake("echo 'lsof: status error on node' >&2; exit 1")
+	if _, err := lsofOpenBy([]string{node}); err == nil {
+		t.Fatal("an lsof error was taken as nothing open")
+	}
+	fake("printf 'p42\\ncscreen\\n'")
+	if open, err := lsofOpenBy([]string{node}); err != nil || len(open) != 1 || open[0] != "screen (pid 42)" {
+		t.Fatalf("%v %v", open, err)
+	}
+	lsofPath = func() (string, error) { return "", errors.New("lsof not found") }
+	if _, err := lsofOpenBy([]string{node}); err == nil {
+		t.Fatal("a missing lsof was taken as nothing open")
+	}
+}
+
+func TestCallerExpectationsAreChecked(t *testing.T) {
+	u := &usb.Device{VID: 0x303a, PID: 0x1001, Serial: "AA:BB"}
+	args := map[string]any{}
+	if r := checkExpected(args, u); len(r) != 0 || args["expect_usb"] != "303a:1001" || args["expect_serial"] != "AA:BB" {
+		t.Fatalf("%v %v", r, args)
+	}
+	args = map[string]any{"expect_usb": "10c4:ea60", "expect_serial": "aa_bb"}
+	r := checkExpected(args, u)
+	if len(r) != 1 || !strings.Contains(r[0], "not the expected 10c4:ea60") || args["expect_usb"] != "10c4:ea60" {
+		t.Fatalf("%v %v", r, args)
+	}
+	args = map[string]any{"expect_serial": "CC:DD"}
+	if r := checkExpected(args, u); len(r) != 1 || !strings.Contains(r[0], `not the expected "CC:DD"`) {
+		t.Fatalf("%v", r)
+	}
+}
+
+func TestCoreArgumentsAreReserved(t *testing.T) {
+	if err := ValidateArgs(map[string]any{pluginv1.ArgCoreChecked: "usb-power-cycle"}); err == nil {
+		t.Fatal("a caller set a core-only argument")
 	}
 }

@@ -136,7 +136,9 @@ with `args.dry_run=true` first (no confirmation; shows hub, port, the USB
 device and every registered device on the port, open serial nodes and the
 refusals); the switch itself needs `confirm=true`,
 `config.allow_power_cycle=true` and `args.confirm=power-cycle-usb-port`, and
-holds every affected device busy while it runs
+holds every affected device busy while it runs. `PowerSwitch.power_cycle`
+cannot be called through `device_invoke` (it needs an argument only the
+core sets)
 ([ADR 0043](adr/0043-usb-port-power.md)).
 
 ## Replay

@@ -143,7 +143,7 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 				`{"type":"object","properties":{"port":{"type":"number"}}}`),
 			spec(safe, "plan", "what power_cycle of port would do and whether it would be refused: hub switching mode, USB 3 companion hub, the device(s) on the port and the expected identity. Switches nothing",
 				`{"type":"object","required":["port"],"properties":{`+portProps+`}}`),
-			spec(confirm, "power_cycle", "switch one hub port off for off_ms (default 3000, 500..30000) and on again (uhubctl -a off/on; the same port of the hub's USB 3 companion follows), then wait up to settle_ms (default 10000) for the device to enumerate again. Refused unless the hub declares per-port power switching (ppps), exactly one USB device is on the port (no hub below it) and it matches expect_usb/expect_serial. Needs config "+keyAllow+"=true and confirm=\""+tokCycle+"\". The rail is not measured: the result says rail_state=unverified. Journaled to $HWLAB_HOME/artifacts/usbhub/journal.jsonl before and after",
+			spec(confirm, "power_cycle", "switch one hub port off for off_ms (default 3000, 500..30000) and on again (uhubctl -a off/on; the same port of the hub's USB 3 companion follows), then wait up to settle_ms (default 10000) for the device to enumerate again. Refused unless the hub declares per-port power switching (ppps), exactly one USB device is on the port (no hub below it) and it matches expect_usb/expect_serial. Needs config "+keyAllow+"=true and confirm=\""+tokCycle+"\", and runs only through the core operation usb-power-cycle (target_op), which checks every registered device on the port first: a direct call is refused. The rail is not measured: the result says rail_state=unverified. Journaled to $HWLAB_HOME/artifacts/usbhub/journal.jsonl before and after",
 				`{"type":"object","required":["port","confirm"],"properties":{`+portProps+`,"off_ms":{"type":"number"},"settle_ms":{"type":"number"},"confirm":{"type":"string","enum":["`+tokCycle+`"]}}}`),
 		},
 	}
@@ -524,6 +524,9 @@ func (p *Plugin) plan(ctx context.Context, loc string, args map[string]any) (*pl
 func (p *Plugin) powerCycle(ctx context.Context, loc string, allow bool, args map[string]any) (map[string]any, error) {
 	if !allow {
 		return nil, status.Errorf(codes.PermissionDenied, "power_cycle needs the device config %s=true", keyAllow)
+	}
+	if v, _ := args[pluginv1.ArgCoreChecked].(string); v == "" {
+		return nil, status.Errorf(codes.FailedPrecondition, "power_cycle runs only through the core operation usb-power-cycle (target_op), which first checks every registered device on the port, the serial nodes held open and the devices in use; a direct call would skip those checks")
 	}
 	if tok, _ := args["confirm"].(string); tok != tokCycle {
 		return nil, status.Errorf(codes.PermissionDenied, "power_cycle needs confirm=%q", tokCycle)
