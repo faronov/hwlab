@@ -112,7 +112,7 @@ func (g *guardedPort) giveUp(why string) {
 	}
 	g.mu.Unlock()
 	if first {
-		_ = g.Port.Close()
+		_ = g.Close()
 	}
 }
 
@@ -139,13 +139,15 @@ func (g *guardedPort) observe(err error, in bool) error {
 	g.fails++
 	trip := g.tripped == nil && g.fails >= wedgeFailures && now.Sub(g.first) >= wedgeSpan
 	if trip {
-		g.tripped = fmt.Errorf("%w: %d transfers failed over %s with no data from the device (last: %v); the interface was closed",
-			errUSBWedged, g.fails, now.Sub(g.first).Round(time.Millisecond), err)
+		// The last error is kept as text: wrapping it would let callers take
+		// the trip for an ordinary timeout or stall.
+		g.tripped = fmt.Errorf("%w: %d transfers failed over %s with no data from the device (last: %s); the interface was closed",
+			errUSBWedged, g.fails, now.Sub(g.first).Round(time.Millisecond), err.Error())
 	}
 	tripped := g.tripped
 	g.mu.Unlock()
 	if trip {
-		_ = g.Port.Close()
+		_ = g.Close()
 	}
 	if tripped != nil {
 		return tripped
