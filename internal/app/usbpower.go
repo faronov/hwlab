@@ -305,14 +305,16 @@ func orEmpty(v []any) []any {
 func (pp *portPlan) checkOpenNodes(unchecked bool) {
 	open, err := ttyOpenBy(pp.nodes)
 	switch {
+	case len(open) > 0:
+		// Holders found always refuse; the override is only for an open
+		// check that could not run.
+		pp.view["serial_nodes_open_by"] = open
+		pp.refusals = append(pp.refusals, fmt.Sprintf("a serial node of the device is open (%s): stop that session first", strings.Join(open, ", ")))
 	case err != nil:
 		pp.view["serial_nodes_open_by"] = "unknown: " + err.Error()
 		if !unchecked {
 			pp.refusals = append(pp.refusals, fmt.Sprintf("cannot tell whether a serial node of the device is open (%v); %s=true cycles it anyway", err, argUncheckedNodes))
 		}
-	case len(open) > 0:
-		pp.view["serial_nodes_open_by"] = open
-		pp.refusals = append(pp.refusals, fmt.Sprintf("a serial node of the device is open (%s): stop that session first", strings.Join(open, ", ")))
 	default:
 		pp.view["serial_nodes_open_by"] = []any{}
 	}
@@ -351,25 +353,42 @@ func lsofOpenBy(nodes []string) ([]string, error) {
 	var stdout, stderr strings.Builder
 	cmd := exec.Command(path, append([]string{"-F", "pc"}, ttys...)...)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err = cmd.Run()
+	runErr := cmd.Run()
 	out := stdout.String()
-	if err != nil {
-		var ee *exec.ExitError
-		// lsof exits 1 without a message when nothing has them open.
-		if !errors.As(err, &ee) || ee.ExitCode() != 1 || strings.TrimSpace(stderr.String()) != "" || out != "" {
-			return nil, fmt.Errorf("lsof: %w: %s", err, strings.TrimSpace(stderr.String()))
-		}
-		return nil, nil
-	}
+	// lsof exits 1 when ANY named file is not open, also while it lists the
+	// holders of the others, so the holders are read whatever the exit code
+	// and always win: an open node refuses the cycle even if lsof also failed.
 	var res []string
 	pid := ""
+	parsed := true
 	for _, line := range strings.Split(out, "\n") {
 		switch {
+		case line == "":
 		case strings.HasPrefix(line, "p"):
 			pid = line[1:]
 		case strings.HasPrefix(line, "c") && pid != "":
 			res = append(res, fmt.Sprintf("%s (pid %s)", line[1:], pid))
+		case strings.HasPrefix(line, "f"):
+		default:
+			parsed = false
 		}
+	}
+	code := 0
+	if runErr != nil {
+		var ee *exec.ExitError
+		if !errors.As(runErr, &ee) {
+			return res, fmt.Errorf("lsof: %w", runErr)
+		}
+		code = ee.ExitCode()
+	}
+	msg := strings.TrimSpace(stderr.String())
+	switch {
+	case code != 0 && code != 1:
+		return res, fmt.Errorf("lsof exited %d: %s", code, msg)
+	case msg != "":
+		return res, fmt.Errorf("lsof: %s", msg)
+	case !parsed || (out != "" && len(res) == 0):
+		return res, fmt.Errorf("lsof: unexpected output %q", out)
 	}
 	return res, nil
 }

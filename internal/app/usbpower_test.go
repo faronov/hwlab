@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -190,13 +191,53 @@ func TestLsofErrorsAreNotNothingOpen(t *testing.T) {
 	if _, err := lsofOpenBy([]string{node}); err == nil {
 		t.Fatal("an lsof error was taken as nothing open")
 	}
-	fake("printf 'p42\\ncscreen\\n'")
+	fake("printf 'p42\\ncscreen\\nf3\\n'; exit 1")
 	if open, err := lsofOpenBy([]string{node}); err != nil || len(open) != 1 || open[0] != "screen (pid 42)" {
 		t.Fatalf("%v %v", open, err)
 	}
 	lsofPath = func() (string, error) { return "", errors.New("lsof not found") }
 	if _, err := lsofOpenBy([]string{node}); err == nil {
 		t.Fatal("a missing lsof was taken as nothing open")
+	}
+}
+
+// lsof exits 1 when any named file is not open, also while it lists the
+// holders of the others: one held node out of two must be reported as open.
+func TestLsofOneOfTwoNodesHeld(t *testing.T) {
+	if _, err := lsofPath(); err != nil {
+		t.Skip("no lsof on this host")
+	}
+	dir := t.TempDir()
+	held, free := filepath.Join(dir, "cu.x"), filepath.Join(dir, "tty.x")
+	for _, p := range []string{held, free} {
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := os.Open(held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	open, err := lsofOpenBy([]string{held, free})
+	if err != nil || len(open) == 0 || !strings.Contains(strings.Join(open, " "), fmt.Sprintf("pid %d", os.Getpid())) {
+		t.Fatalf("open %v err %v", open, err)
+	}
+	if open, err := lsofOpenBy([]string{free}); err != nil || len(open) != 0 {
+		t.Fatalf("free node: %v %v", open, err)
+	}
+}
+
+func TestOpenHoldersRefuseEvenWithTheOverride(t *testing.T) {
+	all, topo := usbLab()
+	defer func(f func([]string) ([]string, error)) { ttyOpenBy = f }(ttyOpenBy)
+	ttyOpenBy = func([]string) ([]string, error) {
+		return []string{"screen (pid 42)"}, errors.New("lsof: partial failure")
+	}
+	pp, _ := planUSBPort(all[1], all, topo)
+	pp.checkOpenNodes(true)
+	if len(pp.refusals) != 1 || !strings.Contains(pp.refusals[0], "stop that session first") {
+		t.Fatalf("%v", pp.refusals)
 	}
 }
 
