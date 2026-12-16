@@ -33,6 +33,8 @@ type rig struct {
 	opens   []int
 	opts    []usb.OpenOptions
 	openErr error
+	// reenum shifts the listed USB address, like a replug would.
+	reenum int
 }
 
 func newRig(t *testing.T) *rig {
@@ -45,7 +47,13 @@ func newRigCfg(t *testing.T, cfg sim.Config) *rig {
 	r := &rig{}
 	r.target = rvsim.New(cfg.Target)
 	cfg.Shared = r.target
-	list := func() []Entry { return nameEntries([]Entry{{Dev: realLayout(), Sim: &cfg}}) }
+	list := func() []Entry {
+		d := realLayout()
+		r.mu.Lock()
+		d.Address += r.reenum
+		r.mu.Unlock()
+		return nameEntries([]Entry{{Dev: d, Sim: &cfg}})
+	}
 	open := func(e Entry, iface int, opt usb.OpenOptions) (usb.Port, error) {
 		r.mu.Lock()
 		defer r.mu.Unlock()

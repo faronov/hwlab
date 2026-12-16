@@ -360,13 +360,13 @@ func TestHWDebugHarts(t *testing.T) {
 func TestHWDebugResetKinds(t *testing.T) {
 	h := hwOpen(t, map[string]any{"allow_reset": true})
 	for _, k := range []string{"hart", "system"} {
-		r := h.call(t, "DebugProbe", "reset", map[string]any{"kind": k, "halt": true, "hart": 0})
+		r := h.call(t, "DebugProbe", "reset", map[string]any{ArgAllowUSJWedge: true, "kind": k, "halt": true, "hart": 0})
 		if r["reset_observed"] != true || r["halted"] != true {
 			t.Fatalf("%s: %v", k, r)
 		}
 		t.Logf("%s reset halted: pc=%v cause=%v usb_dropped=%v elapsed=%vms", k, r["pc"], r["cause_name"], r["usb_dropped"], r["elapsed_ms"])
 	}
-	r := h.call(t, "DebugProbe", "reset", map[string]any{"kind": "system", "halt": false, "hart": 0})
+	r := h.call(t, "DebugProbe", "reset", map[string]any{ArgAllowUSJWedge: true, "kind": "system", "halt": false, "hart": 0})
 	t.Logf("system reset run: %v", r["elapsed_ms"])
 	time.Sleep(1500 * time.Millisecond)
 	ci := h.call(t, "DebugProbe", "chip_info", nil)
@@ -378,7 +378,7 @@ func TestHWDebugResetKinds(t *testing.T) {
 func TestHWDebugSoCReset(t *testing.T) {
 	h := hwOpen(t, map[string]any{"allow_reset": true})
 	before := h.call(t, "TargetIdentify", "identify", nil)
-	r, err := h.try("DebugProbe", "reset", map[string]any{"kind": "soc", "confirm": "reset-soc", "hart": 0})
+	r, err := h.try("DebugProbe", "reset", map[string]any{ArgAllowUSJWedge: true, "kind": "soc", "confirm": "reset-soc", "hart": 0})
 	if err != nil {
 		t.Fatalf("soc reset: %v", err)
 	}
@@ -394,7 +394,7 @@ func TestHWDebugSoCReset(t *testing.T) {
 		t.Fatalf("ROM word after SoC reset: %x", got)
 	}
 	// repeat
-	if _, err := h.try("DebugProbe", "reset", map[string]any{"kind": "soc", "confirm": "reset-soc"}); err != nil {
+	if _, err := h.try("DebugProbe", "reset", map[string]any{ArgAllowUSJWedge: true, "kind": "soc", "confirm": "reset-soc"}); err != nil {
 		t.Fatalf("second soc reset: %v", err)
 	}
 }
@@ -403,8 +403,8 @@ func TestHWDebugSoCReset(t *testing.T) {
 // watchdog again; the SoC reset must still be observed (re-armed).
 func TestHWDebugSoCResetFromHalted(t *testing.T) {
 	h := hwOpen(t, map[string]any{"allow_reset": true})
-	h.call(t, "DebugProbe", "reset", map[string]any{"kind": "system", "halt": true})
-	r, err := h.try("DebugProbe", "reset", map[string]any{"kind": "soc", "confirm": "reset-soc"})
+	h.call(t, "DebugProbe", "reset", map[string]any{ArgAllowUSJWedge: true, "kind": "system", "halt": true})
+	r, err := h.try("DebugProbe", "reset", map[string]any{ArgAllowUSJWedge: true, "kind": "soc", "confirm": "reset-soc"})
 	if err != nil {
 		t.Fatalf("soc reset from a halted hart: %v", err)
 	}

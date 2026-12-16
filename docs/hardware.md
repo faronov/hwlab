@@ -661,7 +661,8 @@ interface 2. Only interface 2 is claimed and no kernel driver is detached, so
   serial (the chip MAC); the bus/device number is never used and may change after a reset or replug.
 * Debug (CLI `hwlab target ...`, MCP `target_op`, same service and policy): `step`, `breakpoint set|clear|list`,
   `memory write` (SRAM only, `allow_memory_write=true`), `reset --arg kind=hart|system|soc` (`allow_reset=true`;
-  `soc` also needs `confirm=reset-soc` and re-enumerates USB, after which the plugin rediscovers the device by
+  `system` and `soc` also need `--arg allow_usj_wedge=true`, see *Reset safety* below; `soc` also needs
+  `confirm=reset-soc` and re-enumerates USB, after which the plugin rediscovers the device by
   serial, rebuilds TAP/DM and re-checks the identity), `harts` (hart 1 reports *unavailable* on the tested
   board; harts are described by what the debug module reports, never by an assumed role).
 * Flash (ESP-specific, native SPI1 driver, [ADR 0030](adr/0030-esp32c6-flash-and-debug.md)): `hwlab target flash
@@ -674,6 +675,24 @@ interface 2. Only interface 2 is claimed and no kernel driver is detached, so
   be committed.
 * Unplug: operations on a vanished device fail with `DEVICE_GONE` (bounded, about 8 s); the session recovers when
   the same serial reappears.
+* Reset safety ([ADR 0044](adr/0044-usj-reset-guard.md)): the plugin always talks through the chip's own
+  USB-Serial/JTAG, and a debug-module or system reset can restart the chip's USB controller without a USB
+  disconnect. The host then keeps a stale enumeration and fails every transfer to it; on macOS an ESP32-C5 after
+  `kind=soc` flooded the kernel with `pipe stalled`/`transaction error` messages, hung every USB tool (uhubctl
+  included) and needed a physical replug. Therefore:
+  * `reset kind=system` (the default kind) and `kind=soc` are refused with `USJ_RESET_REFUSED` unless the call passes
+    `allow_usj_wedge=true` (per call, on top of `allow_reset` and `confirm=reset-soc`). `kind=hart` (the core only)
+    is not refused.
+  * `program`/`restore` default to `reset=none` (the hart stays halted, the result has `reset_note`); an explicit
+    `reset=run|halt` is refused before anything is written unless `allow_usj_wedge=true` is passed.
+  * Restart the chip instead with the USB-Serial/JTAG RTS/DTR chip reset, `hwlab target bsl reset --plugin esprom
+    --device usj-<mac> --config allow_reset=true --yes` (no debug module; also leaves the ROM loader), a firmware
+    watchdog or `esp_restart()`, `hwlab target usb-port power-cycle` where the hub really switches VBUS, or the
+    RESET button / a replug.
+  * Watchdog: a device that stays listed while 16 transfers over at least 2 s fail without any data coming back is
+    closed and reported as `USB_WEDGED`; later calls and opens on the same enumeration fail at once without touching
+    USB until the device re-enumerates (replug, hub power cycle) or the plugin restarts. If the kernel stops
+    completing requests at all, no user-space check helps: replug.
 * The JTAG IDCODE (`0x0000dc25` C6, `0x00010c25` H2, `0x00017c25` C5) is reported as observed evidence; generic code
   does not conclude the chip from it. The ESP32-S31's TAPs (`0x00020c25` HP core, `0x00003c25` LP core, from
   OpenOCD-esp32 `target/esp32s31.cfg`) get a `chip_hint` only: there is no S31 profile, so no register, memory or
@@ -1057,7 +1076,11 @@ esptool and Python are not used and no esptool code or stub is included.
    release); `--arg mode=bootloader` leaves the chip in ROM download mode and
    checks it answers SYNC; `--arg console_ms=N` captures the application's
    console at 115200 after a run reset. A port that re-enumerates after a
-   USB-Serial/JTAG reset is reopened (bounded wait).
+   USB-Serial/JTAG reset is reopened (bounded wait). This line-only reset is
+   the way to restart a chip on its own USB-Serial/JTAG: it never goes
+   through the debug module, whose system/SoC resets `espusbjtag` refuses by
+   default because they can wedge the host's USB
+   ([ADR 0044](adr/0044-usj-reset-guard.md); run on the S3, C5 and S31).
 4. `FlashProgramming.backup` before any change: the whole flash read twice
    (READ_FLASH, the stub's MD5 per 256 KiB segment, lost packets re-read),
    identical SHA-256 and the chip's whole-flash SPI_FLASH_MD5 equal to the host

@@ -142,6 +142,9 @@ type session struct {
 	iface int
 	probe *espusb.Probe
 	drv   *jtag.Driver
+	// guard watches the transfers for a device that stays listed but no
+	// longer answers (nil for sessions built without a USB port).
+	guard *guardedPort
 
 	chain *jtag.Chain
 	dtm   *riscv.DTM
@@ -188,16 +191,17 @@ func openSession(ctx context.Context, e Entry, o options, open Opener) (*session
 	// No kernel driver is ever detached: interface 0 and 1 keep cdc_acm and
 	// the vendor interface has no driver. A bound driver means another user
 	// owns it, which fails as busy.
-	port, err := open(e, ifnum, usb.OpenOptions{})
+	raw, err := open(e, ifnum, usb.OpenOptions{})
 	if err != nil {
 		return nil, err
 	}
+	port := newGuardedPort(raw)
 	probe, err := espusb.Open(ctx, port, in, out, espusb.Config{ClockKHz: o.clock, Timeout: o.timeout})
 	if err != nil {
 		_ = port.Close()
 		return nil, err
 	}
-	return &session{entry: e, o: o, iface: ifnum, probe: probe, drv: jtag.NewDriver(probe)}, nil
+	return &session{entry: e, o: o, iface: ifnum, probe: probe, drv: jtag.NewDriver(probe), guard: port}, nil
 }
 
 // ensureChain enumerates the chain once.

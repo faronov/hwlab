@@ -77,6 +77,9 @@ type Plugin struct {
 	// last remembers how each persistently opened device was configured and
 	// what it was, so a session lost to an unplug or reset can be rebuilt.
 	last map[string]*known
+	// wedged are devices found still enumerated but no longer completing
+	// USB transfers; calls on them are refused until they re-enumerate.
+	wedged map[string]wedgeMark
 }
 
 // SimDevice returns the descriptor the simulated device presents.
@@ -153,7 +156,7 @@ func New() *Plugin {
 
 // NewWith injects enumeration and interface opening (tests).
 func NewWith(l Lister, o Opener) *Plugin {
-	return &Plugin{list: l, open: o, devs: map[string]*session{}, last: map[string]*known{}}
+	return &Plugin{list: l, open: o, devs: map[string]*session{}, last: map[string]*known{}, wedged: map[string]wedgeMark{}}
 }
 
 func defaultOpen(e Entry, iface int, opt usb.OpenOptions) (usb.Port, error) {
@@ -220,7 +223,7 @@ func capAttrs() map[string]string {
 		"target_protocol": "riscv-debug-0.13",
 		"cpu_debug":       "halt,resume,step,registers-read,breakpoints,multi-hart",
 		"memory_access":   "read (system bus), write (SRAM only, allow_memory_write)",
-		"reset":           "hart,system,soc (allow_reset)",
+		"reset":           "hart,system,soc (allow_reset; system/soc also allow_usj_wedge=true per call)",
 		"flash":           "esp-native-spi1: info,read,backup,verify,erase,program,restore (allow_flash/allow_erase)",
 	}
 }
@@ -298,6 +301,9 @@ func (p *Plugin) OpenDevice(ctx context.Context, id string, cfg map[string]any) 
 	o, err := parseOptions(defaultOptions(), cfg)
 	if err != nil {
 		return status.Error(codes.InvalidArgument, err.Error())
+	}
+	if err := p.checkWedged(id); err != nil {
+		return err
 	}
 	p.mu.Lock()
 	old := p.devs[id]

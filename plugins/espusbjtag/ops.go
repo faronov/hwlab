@@ -540,6 +540,15 @@ func (s *session) reset(ctx context.Context, args map[string]any) (map[string]an
 	if !s.o.perm.reset {
 		return nil, denied("reset needs allow_reset=true in the device configuration")
 	}
+	if rk == riscv.ResetSystem {
+		ok, err := usjWedgeAllowed(args)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, usjResetRefusal("kind=system (dmcontrol.ndmreset)", "")
+		}
+	}
 	dm, err := s.dmFor(ctx, args)
 	if err != nil {
 		return nil, err
@@ -597,7 +606,7 @@ func (s *session) reset(ctx context.Context, args map[string]any) (map[string]an
 	if rk == riscv.ResetHart {
 		res["scope"] = "hart reset (dmcontrol.hartreset): the selected hart only"
 	} else {
-		res["scope"] = "non-debug-module reset (dmcontrol.ndmreset): every hart and peripheral the debug module can reset; the USB Serial/JTAG unit is expected to stay up. Use kind=soc for a full chip reset with USB re-enumeration"
+		res["scope"] = "non-debug-module reset (dmcontrol.ndmreset): every hart and peripheral the debug module can reset; the USB Serial/JTAG unit stayed up on the boards it was run on (run with allow_usj_wedge=true; see ADR 0044)"
 	}
 	st, _ = dm.Status(ctx)
 	for k, v := range s.stateResult(ctx, dm, st) {

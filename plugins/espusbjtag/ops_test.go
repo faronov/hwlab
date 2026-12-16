@@ -251,12 +251,12 @@ func TestResetNeedsPermissionAndObservesReset(t *testing.T) {
 	r = newOps(t, allow)
 	r.fail(t, codes.InvalidArgument, "kind", "DebugProbe", "reset", map[string]any{"kind": "bogus"})
 	for _, k := range []string{"hart", "system"} {
-		m := r.must(t, "DebugProbe", "reset", map[string]any{"kind": k, "halt": true})
+		m := r.must(t, "DebugProbe", "reset", map[string]any{"kind": k, "halt": true, ArgAllowUSJWedge: true})
 		if m["reset_observed"] != true || m["usb_dropped"] != false || m["halted"] != true {
 			t.Fatalf("%s: %v", k, m)
 		}
 	}
-	m := r.must(t, "DebugProbe", "reset", map[string]any{"kind": "system"})
+	m := r.must(t, "DebugProbe", "reset", map[string]any{"kind": "system", ArgAllowUSJWedge: true})
 	if m["halted"] == true {
 		t.Fatalf("%v", m)
 	}

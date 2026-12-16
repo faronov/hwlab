@@ -77,12 +77,13 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 	stepArgs := obj(devProps + `,"count":{"type":"number","description":"1..1000"}`)
 	bpArgs := `{"type":"object","required":["address"],"properties":{` + devProps + `,"address":{},"run_wait_ms":{"type":"number","description":"resume and wait this long for the breakpoint to hit (one-shot flow)"}}}`
 	clrArgs := obj(devProps + `,"address":{},"all":{"type":"boolean"}`)
-	resetArgs := obj(devProps + `,"kind":{"type":"string","enum":["hart","system","soc"]},"halt":{"type":"boolean"},"confirm":{"type":"string"}`)
+	usjArg := `"allow_usj_wedge":{"type":"boolean","description":"run a debug-module/system reset (kind=system/soc, reset=run|halt after program/restore) although the chip is attached through its own USB-Serial/JTAG: it can restart the USB controller without a disconnect and wedge the host's USB until a replug (ADR 0044). Default false: refused"}`
+	resetArgs := obj(devProps + `,"kind":{"type":"string","enum":["hart","system","soc"]},"halt":{"type":"boolean"},"confirm":{"type":"string"},` + usjArg)
 	flashReadArgs := `{"type":"object","required":["address","length"],"properties":{` + devProps + `,"address":{},"length":{"type":"number"},"path":{"type":"string"},"overwrite":{"type":"boolean"}}}`
 	flashImgArgs := `{"type":"object","required":["path","address"],"properties":{` + devProps + `,"path":{"type":"string"},"address":{}}}`
 	eraseArgs := `{"type":"object","required":["mode","confirm","backup"],"properties":{` + devProps + `,"mode":{"type":"string","enum":["region","app","chip"]},"address":{},"length":{"type":"number"},"partition":{"type":"string"},"confirm":{"type":"string"},"confirm_protected":{"type":"string"},"backup":{"type":"string"}}}`
-	progArgs := `{"type":"object","required":["path","address","confirm","backup"],"properties":{` + devProps + `,"path":{"type":"string"},"address":{},"confirm":{"type":"string"},"confirm_protected":{"type":"string"},"backup":{"type":"string"},"reset":{"type":"string","enum":["run","halt","none"]}}}`
-	restoreArgs := `{"type":"object","required":["path","confirm"],"properties":{` + devProps + `,"path":{"type":"string"},"confirm":{"type":"string"},"confirm_protected":{"type":"string"},"reset":{"type":"string","enum":["run","halt","none"]},"allow_other_device":{"type":"boolean"}}}`
+	progArgs := `{"type":"object","required":["path","address","confirm","backup"],"properties":{` + devProps + `,"path":{"type":"string"},"address":{},"confirm":{"type":"string"},"confirm_protected":{"type":"string"},"backup":{"type":"string"},"reset":{"type":"string","enum":["run","halt","none"]},` + usjArg + `}}`
+	restoreArgs := `{"type":"object","required":["path","confirm"],"properties":{` + devProps + `,"path":{"type":"string"},"confirm":{"type":"string"},"confirm_protected":{"type":"string"},"reset":{"type":"string","enum":["run","halt","none"]},"allow_other_device":{"type":"boolean"},` + usjArg + `}}`
 	_ = hartP
 	return &pluginv1.PluginInfo{
 		Id: "espusbjtag", Name: "Espressif USB Serial/JTAG (native)", Vendor: "hwlab", Version: "0.2.0",
@@ -108,15 +109,15 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 			spec(D, confirm, "clear_breakpoint", "remove a breakpoint installed by this session (address) or all=true; the slot's previous trigger state is restored", clrArgs),
 			spec(D, safe, "list_breakpoints", "enumerate the hart's trigger slots (tselect/tdata1/tdata2) and the breakpoints this session installed. ESP32-S3: IBREAKA0../IBREAKENABLE", obj(devProps)),
 			spec(D, confirm, "wait_halt", "wait for the hart to halt (wait_ms, default 2000) and report the cause; says whether an installed breakpoint was hit", obj(devProps+`,"wait_ms":{"type":"number"}`)),
-			spec(D, confirm, "reset", "reset: kind=hart (hartreset), system (ndmreset, default) or soc (RTC watchdog full chip reset; the USB device re-enumerates and the session is rebuilt by USB serial and identity-checked). Needs allow_reset; soc needs confirm=\"reset-soc\". halt=true stops at the first instruction. ESP32-S3: only kind=hart (core reset through the debug module, PWRCTL.CoreReset); system and soc are refused", resetArgs),
+			spec(D, confirm, "reset", "reset: kind=hart (hartreset), system (ndmreset, default) or soc (RTC watchdog full chip reset; the USB device re-enumerates and the session is rebuilt by USB serial and identity-checked). Needs allow_reset; soc needs confirm=\"reset-soc\". system and soc are refused unless allow_usj_wedge=true: on a chip attached through its own USB-Serial/JTAG they can restart its USB controller without a disconnect and wedge the host's USB (use esprom FlashProgramming.reset mode=run, a firmware watchdog, a hub port power cycle or the RESET button instead). halt=true stops at the first instruction. ESP32-S3: only kind=hart (core reset through the debug module, PWRCTL.CoreReset); system and soc are refused", resetArgs),
 			spec(D, safe, "reconnect", "drop the session and wait (bounded by reconnect_timeout_ms) for the device with the same USB serial, reopen interface and rebuild TAP/DTM/DM, and verify IDCODE and ROM chip evidence equal the earlier ones. ESP32-S3: identity is the USB serial, IDCODE, core count and core 0 OCDID", obj(devProps)),
 			spec(F, confirm, "info", "flash identity and geometry (JEDEC, SFDP size, status), eFuse security state (read-only), partition table, protected ranges; halts the CPU and quiesces watchdogs for the call and restores them. ESP32-S3: SPI1 0x60002000 driven by the halted core; the flash pins (IO_MUX GPIO27-32, left in GPIO mode by ROM download mode) are switched to SPI for the call and put back; every running core is halted for the call; mapped_window_check reports the data-bus window 0x3C000000 only when the data cache and MMU map it", obj(devProps)),
 			spec(F, confirm, "read", "physical flash read through the SPI1 controller (not the CPU window): address, length; up to 4096 bytes inline, or any length to a new file with path (+overwrite); SHA-256 returned", flashReadArgs),
 			spec(F, confirm, "verify", "compare a file with physical flash at address without writing; any difference is an error", flashImgArgs),
 			spec(F, confirm, "backup", "read the WHOLE flash twice, require identical SHA-256, store it (mode 0600) with a manifest in dir (default $HWLAB_HOME/artifacts/esp-flash); never modifies flash. The artifact stays local", obj(devProps+`,"dir":{"type":"string"}`)),
 			spec(F, confirm, "erase", "erase flash: mode=region (address,length, 4 KiB aligned; confirm=\"erase-flash-region\"), app (partition label; \"erase-app-partition\") or chip (\"erase-entire-chip\", needs allow_chip_erase). All need allow_flash+allow_erase, backup=<verified full backup .bin>; protected ranges need confirm_protected=\"modify-protected-region\". There is no implicit mode", eraseArgs),
-			spec(F, confirm, "program", "program an image at address, touching only the 4 KiB sectors that change (edge bytes preserved), read back and compared; needs allow_flash, confirm=\"program-flash\", backup=<verified full backup>; ESP images (0xE9) are validated first (truncated/corrupt refused, chip id must match the connected chip); reset=run|halt|none after success (needs allow_reset). ESP32-S3: reset=none only (the default there; a system reset would boot the application), the cores stay halted", progArgs),
-			spec(F, confirm, "restore", "restore a verified full backup (path): changes only differing sectors, then compares the whole-flash SHA-256 with the backup; needs allow_flash+allow_erase, confirm=\"restore-flash\", confirm_protected=\"modify-protected-region\". ESP32-S3: reset=none only, the cores stay halted", restoreArgs),
+			spec(F, confirm, "program", "program an image at address, touching only the 4 KiB sectors that change (edge bytes preserved), read back and compared; needs allow_flash, confirm=\"program-flash\", backup=<verified full backup>; ESP images (0xE9) are validated first (truncated/corrupt refused, chip id must match the connected chip); reset=run|halt|none after success (run/halt are system resets: they need allow_reset and allow_usj_wedge=true; without allow_usj_wedge the default is none and the hart stays halted). ESP32-S3: reset=none only (the default there; a system reset would boot the application), the cores stay halted", progArgs),
+			spec(F, confirm, "restore", "restore a verified full backup (path): changes only differing sectors, then compares the whole-flash SHA-256 with the backup; needs allow_flash+allow_erase, confirm=\"restore-flash\", confirm_protected=\"modify-protected-region\"; reset=run|halt|none like program (run/halt need allow_reset and allow_usj_wedge=true; default none without it). ESP32-S3: reset=none only, the cores stay halted", restoreArgs),
 		},
 	}
 }
@@ -130,6 +131,8 @@ func wrap(err error) error {
 		return status.Error(codes.DeadlineExceeded, err.Error())
 	case errors.Is(err, usb.ErrDisconnected):
 		return goneErr("%v", transportErr(err))
+	case errors.Is(err, errUSBWedged):
+		return wedgedErr(err)
 	case errors.Is(err, riscv.ErrHaltTimeout), errors.Is(err, xtensa.ErrTimeout):
 		return status.Error(codes.DeadlineExceeded, err.Error())
 	}
@@ -179,6 +182,9 @@ func (p *Plugin) Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (*plug
 			return nil, err
 		}
 	}
+	if err := p.checkWedged(id); err != nil {
+		return nil, err
+	}
 	if method == "DebugProbe.reconnect" {
 		res, err := p.reconnect(ctx, id, args)
 		if err != nil {
@@ -198,6 +204,12 @@ func (p *Plugin) Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (*plug
 		res, err = p.soc(sctx, id, s, p.isCurrent(id, s), args)
 	} else {
 		res, err = p.run(ctx, s, method, args)
+	}
+	if p.noteWedged(id, s) {
+		if err = wrap(err); err == nil || !strings.HasPrefix(status.Convert(err).Message(), USBWedged) {
+			err = wedgedErr(s.guard.wedged())
+		}
+		return nil, err
 	}
 	if err != nil {
 		if errors.Is(err, usb.ErrDisconnected) {
@@ -315,7 +327,7 @@ func usbFacts(e Entry) map[string]any {
 		"configuration": float64(d.Configuration), "interface_count": float64(len(d.Interfaces)),
 		"target_protocol": "RISC-V Debug Module 0.13 over JTAG",
 		"cpu_debug":       []any{"halt", "resume", "step", "read_registers", "breakpoints", "harts"}, "memory_access": "read (system bus); write: SRAM only, needs allow_memory_write",
-		"reset": "hart, system, soc (needs allow_reset)", "flash": "ESP-specific native SPI1 driver (needs allow_flash/allow_erase, confirmation tokens, a verified backup)",
+		"reset": "hart, system, soc (needs allow_reset; system and soc also allow_usj_wedge=true per call: they can wedge the host's USB, ADR 0044)", "flash": "ESP-specific native SPI1 driver (needs allow_flash/allow_erase, confirmation tokens, a verified backup)",
 	}
 	var ifs []any
 	for _, i := range d.Interfaces {

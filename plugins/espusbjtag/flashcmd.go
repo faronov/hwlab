@@ -318,6 +318,33 @@ func (s *session) xtResetPolicy(ctx context.Context, rst string, given bool) (st
 	return "none", nil
 }
 
+// usjFlashResetPolicy: the reset after program/restore is a system reset
+// (ndmreset) of a chip attached through its own USB-Serial/JTAG. Without
+// allow_usj_wedge=true it defaults to none and an explicit run/halt is
+// refused before anything is written. defaulted reports the first case.
+func usjFlashResetPolicy(args map[string]any, rst string, given bool, op string) (out string, defaulted bool, err error) {
+	if rst == "none" {
+		return rst, false, nil
+	}
+	ok, err := usjWedgeAllowed(args)
+	if err != nil {
+		return "", false, err
+	}
+	switch {
+	case ok:
+		return rst, false, nil
+	case !given:
+		return "none", true, nil
+	}
+	return "", false, usjResetRefusal(fmt.Sprintf("reset=%s after %s (a system reset, dmcontrol.ndmreset)", rst, op),
+		"Pass reset=none (the default on USB-Serial/JTAG) instead: the hart stays halted; then boot the image with esprom FlashProgramming.reset mode=run.")
+}
+
+// usjNoResetNote explains a reset that defaulted to none.
+const usjNoResetNote = "no reset after the write: on a chip attached through its own USB-Serial/JTAG the system reset is refused by default " +
+	"(it can wedge the host's USB, ADR 0044); the hart stays halted. Boot the image with esprom FlashProgramming.reset mode=run " +
+	"(the USB-Serial/JTAG RTS/DTR chip reset), or pass reset=run with allow_usj_wedge=true"
+
 func knownImageChips() string {
 	var l []string
 	for _, c := range esp.Chips {
@@ -760,6 +787,10 @@ func (s *session) flashProgram(ctx context.Context, args map[string]any) (map[st
 	if rst, err = s.xtResetPolicy(ctx, rst, rstGiven); err != nil {
 		return nil, err
 	}
+	rst, noReset, err := usjFlashResetPolicy(args, rst, rstGiven, "programming")
+	if err != nil {
+		return nil, err
+	}
 	if rst != "none" && !s.o.perm.reset {
 		return nil, denied("reset=%s needs allow_reset=true in the device configuration (or pass reset=none)", rst)
 	}
@@ -815,8 +846,11 @@ func (s *session) flashProgram(ctx context.Context, args map[string]any) (map[st
 		return nil, flashErr(err)
 	}
 	res["reset"] = rst
+	if noReset {
+		res["reset_note"] = usjNoResetNote
+	}
 	if rst != "none" {
-		rr, err := s.reset(ctx, map[string]any{"kind": "system", "halt": rst == "halt", "hart": s.curHart()})
+		rr, err := s.reset(ctx, map[string]any{"kind": "system", "halt": rst == "halt", "hart": s.curHart(), ArgAllowUSJWedge: true})
 		if err != nil {
 			res["reset_error"] = err.Error()
 			return nil, fmt.Errorf("programmed and verified, but the reset failed (hart left halted): %w", err)
@@ -854,6 +888,10 @@ func (s *session) flashRestore(ctx context.Context, args map[string]any) (map[st
 		return nil, err
 	}
 	if rst, err = s.xtResetPolicy(ctx, rst, rstGiven); err != nil {
+		return nil, err
+	}
+	rst, noReset, err := usjFlashResetPolicy(args, rst, rstGiven, "restoring")
+	if err != nil {
 		return nil, err
 	}
 	if rst != "none" && !s.o.perm.reset {
@@ -903,8 +941,11 @@ func (s *session) flashRestore(ctx context.Context, args map[string]any) (map[st
 		return nil, flashErr(err)
 	}
 	res["reset"] = rst
+	if noReset {
+		res["reset_note"] = usjNoResetNote
+	}
 	if rst != "none" {
-		rr, err := s.reset(ctx, map[string]any{"kind": "system", "halt": rst == "halt", "hart": s.curHart()})
+		rr, err := s.reset(ctx, map[string]any{"kind": "system", "halt": rst == "halt", "hart": s.curHart(), ArgAllowUSJWedge: true})
 		if err != nil {
 			return nil, fmt.Errorf("restored and verified, but the reset failed (hart left halted): %w", err)
 		}

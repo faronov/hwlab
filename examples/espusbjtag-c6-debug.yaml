@@ -14,6 +14,12 @@
 # before the run and is written back as zeros; adjust it for another firmware.
 # The breakpoint address 0x40001688 is on the ROM reset path that every
 # reset-halt executes, so it is hit deterministically.
+#
+# The system and SoC resets pass allow_usj_wedge=true: they ran cleanly on
+# this C6 on Linux, but a debug-module/system reset of a chip attached through
+# its own USB-Serial/JTAG can restart its USB controller without a disconnect
+# and wedge the host's USB until a replug (seen on macOS with an ESP32-C5,
+# ADR 0044). Remove those steps where a wedged USB host is not acceptable.
 name: espusbjtag-c6-debug
 duration: 30s
 
@@ -29,9 +35,9 @@ steps:
   - {name: identify, at: 1s, device: jtag, call: TargetIdentify.identify}
   - {name: chip-info, at: 1500ms, device: jtag, call: DebugProbe.chip_info}
   - {name: harts, at: 2s, device: jtag, call: DebugProbe.harts}
-  - {name: reset-halt, at: 3s, device: jtag, call: DebugProbe.reset, args: {kind: system, halt: true}}
+  - {name: reset-halt, at: 3s, device: jtag, call: DebugProbe.reset, args: {kind: system, halt: true, allow_usj_wedge: true}}
   - {name: step, at: 4s, device: jtag, call: DebugProbe.step, args: {count: 4}}
-  - {name: reset-halt-again, at: 5s, device: jtag, call: DebugProbe.reset, args: {kind: system, halt: true}}
+  - {name: reset-halt-again, at: 5s, device: jtag, call: DebugProbe.reset, args: {kind: system, halt: true, allow_usj_wedge: true}}
   - {name: breakpoint-hit, at: 6s, device: jtag, call: DebugProbe.set_breakpoint, args: {address: 0x40001688, run_wait_ms: 1000}}
   - {name: list-breakpoints, at: 7s, device: jtag, call: DebugProbe.list_breakpoints}
   - {name: clear-breakpoints, at: 7500ms, device: jtag, call: DebugProbe.clear_breakpoint, args: {all: true}}
@@ -42,6 +48,6 @@ steps:
   - {name: sram-restore, at: 10500ms, device: jtag, call: MemoryAccess.write, args: {address: 0x4086d3b8, data: "00000000000000000000000000000000"}}
   - {name: sram-final, at: 11s, device: jtag, call: MemoryAccess.read, args: {address: 0x4086d3b8, length: 16}}
   - {name: flash-info, at: 12s, device: jtag, call: FlashProgramming.info}
-  - {name: soc-reset, at: 14s, device: jtag, call: DebugProbe.reset, args: {kind: soc, confirm: reset-soc}}
+  - {name: soc-reset, at: 14s, device: jtag, call: DebugProbe.reset, args: {kind: soc, confirm: reset-soc, allow_usj_wedge: true}}
   - {name: rom-after-soc-reset, at: 16s, device: jtag, call: MemoryAccess.read, args: {address: 0x40001000, length: 4}}
   - {name: scan-after-reset, at: 17s, device: jtag, call: JTAGScan.scan, args: {measure_ir: true}}

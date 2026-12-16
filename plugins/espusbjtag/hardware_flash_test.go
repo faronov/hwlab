@@ -100,13 +100,13 @@ func TestHWFlashAcceptance(t *testing.T) {
 	origSector0 := backupBytes[:4096]
 
 	restore := func(reset string) map[string]any {
-		return h.call(t, "FlashProgramming", "restore", map[string]any{"path": backup, "confirm": "restore-flash", "confirm_protected": "modify-protected-region", "reset": reset})
+		return h.call(t, "FlashProgramming", "restore", map[string]any{"path": backup, "confirm": "restore-flash", "confirm_protected": "modify-protected-region", "reset": reset, ArgAllowUSJWedge: true})
 	}
 	programmed, restored := false, false
 	t.Cleanup(func() {
 		if programmed && !restored {
 			t.Log("EMERGENCY RESTORE of the original flash after a failed run")
-			if _, err := h.try("FlashProgramming", "restore", map[string]any{"path": backup, "confirm": "restore-flash", "confirm_protected": "modify-protected-region", "reset": "run"}); err != nil {
+			if _, err := h.try("FlashProgramming", "restore", map[string]any{"path": backup, "confirm": "restore-flash", "confirm_protected": "modify-protected-region", "reset": "run", ArgAllowUSJWedge: true}); err != nil {
 				t.Errorf("emergency restore FAILED, restore by hand from %s: %v", backup, err)
 			}
 		}
@@ -207,9 +207,9 @@ func TestHWFlashAcceptance(t *testing.T) {
 	boot := func(how string) {
 		t.Helper()
 		if how == "soc" {
-			h.call(t, "DebugProbe", "reset", map[string]any{"kind": "soc", "confirm": "reset-soc", "halt": false, "hart": 0})
+			h.call(t, "DebugProbe", "reset", map[string]any{ArgAllowUSJWedge: true, "kind": "soc", "confirm": "reset-soc", "halt": false, "hart": 0})
 		} else {
-			h.call(t, "DebugProbe", "reset", map[string]any{"kind": "system", "halt": false, "hart": 0})
+			h.call(t, "DebugProbe", "reset", map[string]any{ArgAllowUSJWedge: true, "kind": "system", "halt": false, "hart": 0})
 		}
 		time.Sleep(700 * time.Millisecond)
 	}
@@ -301,7 +301,7 @@ func TestHWFlashAcceptance(t *testing.T) {
 	ev["restore_full_readback_sha256_equal"] = true
 
 	// ---- 8. original firmware behaviour returns ----
-	h.call(t, "DebugProbe", "reset", map[string]any{"kind": "soc", "confirm": "reset-soc", "halt": false, "hart": 0})
+	h.call(t, "DebugProbe", "reset", map[string]any{ArgAllowUSJWedge: true, "kind": "soc", "confirm": "reset-soc", "halt": false, "hart": 0})
 	time.Sleep(3 * time.Second)
 	inFlash := 0
 	var samples []string

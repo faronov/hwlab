@@ -346,6 +346,8 @@ Code, fixtures and passing tests are not hardware validation.
   | single-step | REAL_HW_VERIFIED | 100 steps on hart 0 checked against decoded instruction lengths (2, 4, 12, branches); dcsr.step restored |
   | breakpoints | REAL_HW_VERIFIED | 4 mcontrol triggers discovered (slot 0 used by firmware); real hits, cause=trigger and pc==address, repeated; state restored |
   | reset | REAL_HW_VERIFIED | hart reset, system reset, and SoC reset with USB re-enumeration (rediscovery by serial, identity re-verified), twice |
+  | USB-Serial/JTAG reset guard | SIMULATED_ONLY | system/SoC resets and reset=run/halt after program/restore refused (USJ_RESET_REFUSED) unless allow_usj_wedge=true, because a SoC reset of an ESP32-C5 on macOS restarted its USB controller without a disconnect and wedged the host's USB until a replug; program/restore default to reset=none; ADR 0044 |
+  | wedged-device watchdog | SIMULATED_ONLY | a device that stays listed while 16 transfers over >= 2 s fail with no data is closed and refused (USB_WEDGED) until it re-enumerates; the SoC reset wait ends early on it; fakes and the simulator only, ADR 0044 |
   | unplug/replug | REAL_HW_VERIFIED | cable physically pulled and re-inserted twice with the session open: DEVICE_GONE on every call, no hang, rediscovered by serial, identity and ROM read verified |
   | multi-hart: enumeration and selection | REAL_HW_VERIFIED | hart 1 reports dmstatus unavailable; halt request on it times out explicitly and hart 0 is not disturbed |
   | multi-hart: debugging hart 1 | IMPLEMENTED_UNTESTED | generic hart selection is implemented and exercised on the DM sim; on the board hart 1 stays unavailable, so halt/step/registers on it never ran (nothing is claimed about what it is) |
@@ -369,7 +371,7 @@ Code, fixtures and passing tests are not hardware validation.
   - claim of interface 2 only; cdc_acm stayed bound to interfaces 0/1 and /dev/ttyACM1 stayed openable; no kernel driver was detached
   - nibble-command JTAG shifts; stable chain scan; RISC-V DTM and Debug Module (spec 0.13, 2 harts, progbuf 16, SBA 32-bit)
   - halt, resume, registers, single-step, hardware breakpoints and SRAM writes on hart 0
-  - hart/system/SoC reset (the SoC reset drops and re-enumerates USB; found again by serial, identity verified)
+  - hart/system/SoC reset (the SoC reset drops and re-enumerates USB; found again by serial, identity verified); since ADR 0044 system/SoC resets need allow_usj_wedge=true
   - two physical unplug/replug cycles with the session open
   - flash identity (Zbit JEDEC 5e4016, SFDP 1.6, 4 MiB, 4 KiB sector, 64 KiB block, 256 B page), full backup, sector erase, page program, verify and restore on a real board, with a 448-byte acceptance image booted and debugged in between
   - 19 flash error paths rejected with the flash unchanged (invalid/odd address, outside flash, zero length, wrong token, no backup, truncated/corrupt/wrong-chip image, spans regions, raw without flag)

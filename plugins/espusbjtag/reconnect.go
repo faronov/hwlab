@@ -188,6 +188,13 @@ func (p *Plugin) soc(ctx context.Context, id string, s *session, persistent bool
 		s.mu.Unlock()
 		return nil, err
 	}
+	if ok, err := usjWedgeAllowed(args); err != nil || !ok {
+		s.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		return nil, usjResetRefusal("kind=soc (RTC watchdog system reset)", "The USB re-enumeration it relies on is not guaranteed: it worked on earlier runs, but when the host sees no disconnect the device stays wedged.")
+	}
 	st, _ := dm.Status(ctx)
 	armErr := s.withHaltedLocked(ctx, dm, func() error { return esp.ArmSoCReset(ctx, dm, chip) })
 	wasHalted := st.State == riscv.HartHalted
@@ -209,6 +216,7 @@ func (p *Plugin) soc(ctx context.Context, id string, s *session, persistent bool
 	if wasHalted {
 		wait = 12 * time.Second
 	}
+	var lastErr error
 	gone, ok := pollUntil(ctx, wait, 10*time.Millisecond, func() bool {
 		if !p.present(id) {
 			return true
@@ -216,7 +224,8 @@ func (p *Plugin) soc(ctx context.Context, id string, s *session, persistent bool
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		_, err := s.dtm.Read(ctx, 0x11)
-		if errors.Is(err, usb.ErrDisconnected) {
+		lastErr = err
+		if errors.Is(err, usb.ErrDisconnected) || errors.Is(err, errUSBWedged) {
 			return true
 		}
 		if wasHalted && err == nil {
@@ -226,9 +235,20 @@ func (p *Plugin) soc(ctx context.Context, id string, s *session, persistent bool
 		}
 		return false
 	})
+	if errors.Is(lastErr, errUSBWedged) || (!ok && lastErr != nil && p.present(id)) {
+		// Still listed, but the transfers fail: the USB controller restarted
+		// and the host did not notice. Polling on would only add traffic.
+		why := fmt.Sprintf("after the SoC reset the device stayed enumerated but its transfers failed (%v)", lastErr)
+		if s.guard != nil {
+			s.guard.giveUp(why)
+		}
+		p.markWedged(id, s.entry.Dev, why)
+		p.drop(id, s)
+		return nil, status.Errorf(codes.FailedPrecondition, "%s: the SoC reset was armed; %s: %s", USBWedged, why, wedgeAdvice)
+	}
 	p.dropAny(id, s, persistent)
 	if !ok {
-		return nil, status.Errorf(codes.FailedPrecondition, "the SoC reset was armed but the device never disappeared within %s: reset NOT observed", wait)
+		return nil, status.Errorf(codes.FailedPrecondition, "the SoC reset was armed but the device never disappeared within %s and still answers over JTAG: reset NOT observed", wait)
 	}
 	// 2. Rediscover by serial, reopen interface, rebuild chain/DTM/DM, check identity.
 	ns, back, err := p.reopen(ctx, id, opts, &old)
