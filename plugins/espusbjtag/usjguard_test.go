@@ -3,13 +3,17 @@ package espusbjtag
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/faronov/hwlab/internal/riscv"
 	"github.com/faronov/hwlab/internal/usb"
+	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 )
 
 func TestUSJSystemAndSoCResetRefusedByDefault(t *testing.T) {
@@ -195,5 +199,88 @@ func TestWedgedDeviceIsClosedAndRefusedUntilReenumerated(t *testing.T) {
 	r.mu.Unlock()
 	if m := r.must(t, "MemoryAccess", "read", read); m["hex"] != "00010203" {
 		t.Fatalf("%v", m)
+	}
+}
+
+func TestSoCRefusalTouchesNoDebugModule(t *testing.T) {
+	r := newOps(t, allow) // opened: only the USB vendor requests so far, no JTAG
+	dev := r.devs[len(r.devs)-1]
+	outs := dev.BulkOuts()
+	r.fail(t, codes.FailedPrecondition, USJResetRefused, "DebugProbe", "reset", map[string]any{"kind": "soc", "confirm": "reset-soc"})
+	if dev.BulkOuts() != outs {
+		t.Fatalf("a refused SoC reset sent %d JTAG transfers", dev.BulkOuts()-outs)
+	}
+	// Malformed arguments are refused before a device is leased.
+	opened := len(r.devs)
+	r.fail(t, codes.InvalidArgument, ArgAllowUSJWedge, "DebugProbe", "reset", map[string]any{"kind": "soc", "confirm": "reset-soc", ArgAllowUSJWedge: 1.0})
+	if dev.BulkOuts() != outs || len(r.devs) != opened {
+		t.Fatal("a malformed reset touched USB")
+	}
+}
+
+// socWaitRig shortens the SoC reset wait and replaces its probe.
+func socWaitRig(t *testing.T, probe func(ctx context.Context, s *session) error) *opsRig {
+	t.Helper()
+	w, wh, pr := socWait, socWaitHalted, socProbe
+	socWait, socWaitHalted = 150*time.Millisecond, 150*time.Millisecond
+	if probe != nil {
+		socProbe = probe
+	}
+	t.Cleanup(func() { socWait, socWaitHalted, socProbe = w, wh, pr })
+	r := newOps(t, allow)
+	r.must(t, "DebugProbe", "chip_info", nil)
+	return r
+}
+
+var socArgs = map[string]any{"kind": "soc", "confirm": "reset-soc", ArgAllowUSJWedge: true}
+
+// A SoC reset wait that ends with a JTAG-level error or a cancelled call
+// over a healthy USB link is "not observed", never a wedge: the device must
+// stay usable instead of being refused until a replug.
+func TestSoCWaitEndingWithDMIErrorOrCancelIsNotAWedge(t *testing.T) {
+	read := map[string]any{"address": "0x40800000", "length": 4.0}
+	t.Run("dmi-failed", func(t *testing.T) {
+		r := socWaitRig(t, func(context.Context, *session) error {
+			return fmt.Errorf("%w (op 1, address 0x11)", riscv.ErrDMIFailed)
+		})
+		_, err := r.call("DebugProbe", "reset", socArgs)
+		if err == nil || strings.Contains(err.Error(), USBWedged) || !strings.Contains(err.Error(), "reset NOT observed") {
+			t.Fatalf("want reset NOT observed, got %v", err)
+		}
+		if m := r.must(t, "MemoryAccess", "read", read); m["hex"] != "00010203" {
+			t.Fatalf("%v", m)
+		}
+	})
+	t.Run("cancelled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		r := socWaitRig(t, func(pctx context.Context, _ *session) error {
+			cancel()
+			return pctx.Err()
+		})
+		args, _ := structpb.NewStruct(socArgs)
+		_, err := r.Invoke(ctx, &pluginv1.InvokeRequest{DeviceId: wantID, Capability: "DebugProbe", Method: "reset", Args: args})
+		if err == nil || strings.Contains(err.Error(), USBWedged) {
+			t.Fatalf("a cancelled wait was taken for a wedge: %v", err)
+		}
+		if m := r.must(t, "MemoryAccess", "read", read); m["hex"] != "00010203" {
+			t.Fatalf("%v", m)
+		}
+	})
+}
+
+func TestSoCWaitWithFailingUSBIsAWedge(t *testing.T) {
+	var r *opsRig
+	r = socWaitRig(t, func(ctx context.Context, s *session) error {
+		r.devs[len(r.devs)-1].Hang(true) // still listed, nothing comes back
+		_, err := s.dtm.Read(ctx, 0x11)
+		return err
+	})
+	_, err := r.call("DebugProbe", "reset", socArgs)
+	if err == nil || !strings.Contains(err.Error(), USBWedged) {
+		t.Fatalf("want %s, got %v", USBWedged, err)
+	}
+	if _, err := r.call("MemoryAccess", "read", map[string]any{"address": "0x40800000", "length": 4.0}); err == nil || !strings.Contains(err.Error(), USBWedged) {
+		t.Fatalf("%v", err)
 	}
 }

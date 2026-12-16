@@ -102,6 +102,13 @@ func (g *guardedPort) wedged() error {
 	return g.tripped
 }
 
+// failing reports USB transfers failing since the device last returned data.
+func (g *guardedPort) failing() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.fails > 0
+}
+
 // giveUp trips the guard for a reason found elsewhere (the SoC reset wait):
 // the interface is closed and nothing more is sent to the device.
 func (g *guardedPort) giveUp(why string) {

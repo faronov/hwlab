@@ -156,6 +156,37 @@ func (p *Plugin) reopen(ctx context.Context, id string, o options, want *identit
 	return s, time.Since(t0), nil
 }
 
+// How long a SoC reset may take to remove the device (a halted hart first
+// runs boot code that disarms the watchdog, see soc). Variables so tests can
+// shorten them.
+var (
+	socWait       = 5 * time.Second
+	socWaitHalted = 12 * time.Second
+)
+
+// socProbe is one look at the debug module while waiting for the SoC reset;
+// a variable so tests can make the wait end the way real ones can.
+var socProbe = func(ctx context.Context, s *session) error {
+	_, err := s.dtm.Read(ctx, 0x11)
+	return err
+}
+
+// socWedged decides from the USB guard's own state, never from the last DMI
+// error, whether a device that did not disappear after an armed SoC reset is
+// wedged: the guard gave up, or (the wait ran out, not cancelled, the device
+// is still listed) its USB transfers have been failing since it last returned
+// data. A cancelled call or a JTAG-level error (busy, failed or reserved DMI
+// status over a healthy link) is not a wedge.
+func socWedged(ctx context.Context, g *guardedPort, ok, present bool) bool {
+	if g == nil {
+		return false
+	}
+	if g.wedged() != nil {
+		return true
+	}
+	return !ok && ctx.Err() == nil && present && g.failing()
+}
+
 // soc performs a SoC reset through the RTC watchdog and brings the session
 // back up on the re-enumerated device. The caller holds no locks.
 func (p *Plugin) soc(ctx context.Context, id string, s *session, persistent bool, args map[string]any) (map[string]any, error) {
@@ -170,6 +201,13 @@ func (p *Plugin) soc(ctx context.Context, id string, s *session, persistent bool
 	if !s.o.perm.reset {
 		s.mu.Unlock()
 		return nil, denied("reset needs allow_reset=true in the device configuration")
+	}
+	if ok, err := usjWedgeAllowed(args); err != nil || !ok {
+		s.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		return nil, usjResetRefusal("kind=soc (RTC watchdog system reset)", "The USB re-enumeration it relies on is not guaranteed: it worked on earlier runs, but when the host sees no disconnect the device stays wedged.")
 	}
 	dm, err := s.dmFor(ctx, args)
 	if err == nil && s.identity == nil {
@@ -188,13 +226,6 @@ func (p *Plugin) soc(ctx context.Context, id string, s *session, persistent bool
 		s.mu.Unlock()
 		return nil, err
 	}
-	if ok, err := usjWedgeAllowed(args); err != nil || !ok {
-		s.mu.Unlock()
-		if err != nil {
-			return nil, err
-		}
-		return nil, usjResetRefusal("kind=soc (RTC watchdog system reset)", "The USB re-enumeration it relies on is not guaranteed: it worked on earlier runs, but when the host sees no disconnect the device stays wedged.")
-	}
 	st, _ := dm.Status(ctx)
 	armErr := s.withHaltedLocked(ctx, dm, func() error { return esp.ArmSoCReset(ctx, dm, chip) })
 	wasHalted := st.State == riscv.HartHalted
@@ -212,9 +243,9 @@ func (p *Plugin) soc(ctx context.Context, id string, s *session, persistent bool
 	// A hart that was halted (typically parked in ROM after a reset-halt) goes
 	// on to run boot code that disables the watchdog again, so it is re-armed
 	// through the system bus (no halt needed) whenever it is found disarmed.
-	wait := 5 * time.Second
+	wait := socWait
 	if wasHalted {
-		wait = 12 * time.Second
+		wait = socWaitHalted
 	}
 	var lastErr error
 	gone, ok := pollUntil(ctx, wait, 10*time.Millisecond, func() bool {
@@ -223,7 +254,7 @@ func (p *Plugin) soc(ctx context.Context, id string, s *session, persistent bool
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		_, err := s.dtm.Read(ctx, 0x11)
+		err := socProbe(ctx, s)
 		lastErr = err
 		if errors.Is(err, usb.ErrDisconnected) || errors.Is(err, errUSBWedged) {
 			return true
@@ -235,10 +266,11 @@ func (p *Plugin) soc(ctx context.Context, id string, s *session, persistent bool
 		}
 		return false
 	})
-	if errors.Is(lastErr, errUSBWedged) || (!ok && lastErr != nil && p.present(id)) {
-		// Still listed, but the transfers fail: the USB controller restarted
-		// and the host did not notice. Polling on would only add traffic.
-		why := fmt.Sprintf("after the SoC reset the device stayed enumerated but its transfers failed (%v)", lastErr)
+	if socWedged(ctx, s.guard, ok, p.present(id)) {
+		// Still listed, but the USB transfers fail: the USB controller
+		// restarted and the host did not notice. Polling on would only add
+		// traffic.
+		why := fmt.Sprintf("after the SoC reset the device stayed enumerated but its USB transfers failed (%v)", lastErr)
 		if s.guard != nil {
 			s.guard.giveUp(why)
 		}
@@ -248,7 +280,11 @@ func (p *Plugin) soc(ctx context.Context, id string, s *session, persistent bool
 	}
 	p.dropAny(id, s, persistent)
 	if !ok {
-		return nil, status.Errorf(codes.FailedPrecondition, "the SoC reset was armed but the device never disappeared within %s and still answers over JTAG: reset NOT observed", wait)
+		last := "the debug module still answers"
+		if lastErr != nil {
+			last = fmt.Sprintf("last debug-module read: %v", lastErr)
+		}
+		return nil, status.Errorf(codes.FailedPrecondition, "the SoC reset was armed but the device never disappeared within %s (%s): reset NOT observed", wait, last)
 	}
 	// 2. Rediscover by serial, reopen interface, rebuild chain/DTM/DM, check identity.
 	ns, back, err := p.reopen(ctx, id, opts, &old)

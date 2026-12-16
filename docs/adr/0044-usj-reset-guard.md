@@ -52,8 +52,10 @@ change:
    override is a per-call argument, not a device setting, so it cannot be
    switched on once and forgotten; `allow_reset` and `confirm=reset-soc` are
    still required and checked first. `kind=hart` is not refused. The refusal
-   happens before any write: a refused system reset sends nothing to the
-   device, a refused program/restore writes no flash. Every `espusbjtag`
+   follows the argument, `confirm` and `allow_reset` checks and precedes any
+   debug-module access: on an open device a refused system or SoC reset sends
+   nothing to the device, malformed reset arguments are refused before a
+   device is even leased, and a refused program/restore writes no flash. Every `espusbjtag`
    device is a chip's own USB-Serial/JTAG, so the guard is unconditional in
    that plugin. External probes (`ftdi`, J-Link, CMSIS-DAP) and USB-UART
    bridges are not affected: their USB link does not belong to the target.
@@ -91,8 +93,13 @@ change:
    (bus, address, location/registry id): calls on it and `OpenDevice` fail at
    once with `USB_WEDGED` without touching USB, until the device disappears or
    re-enumerates (replug, hub power cycle) or the plugin restarts. The SoC
-   reset's wait loop ends as soon as the device is listed but its transfers
-   fail, and reports `USB_WEDGED` instead of polling for the rest of its 5-12 s.
+   reset's wait loop ends as soon as the guard gives up and reports
+   `USB_WEDGED` instead of polling for the rest of its 5-12 s; when the wait
+   runs out on a still-listed device whose USB transfers have been failing
+   since it last returned data, the device is marked wedged too. That decision
+   uses only the guard's state: a cancelled call or a JTAG-level error (busy,
+   failed or reserved DMI status) over a healthy link ends as *reset NOT
+   observed* and leaves the device usable.
 
    Serial nodes need no change: the `uart` capture ends at the first read
    error (a zero-length read is reported as a closed port by go.bug.st/serial),

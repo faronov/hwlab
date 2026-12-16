@@ -182,6 +182,11 @@ func (p *Plugin) Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (*plug
 			return nil, err
 		}
 	}
+	if method == "DebugProbe.reset" {
+		if err := checkResetArgs(args); err != nil {
+			return nil, err
+		}
+	}
 	if err := p.checkWedged(id); err != nil {
 		return nil, err
 	}
@@ -910,4 +915,24 @@ func (s *session) readMem(ctx context.Context, args map[string]any) (map[string]
 		res["path"] = rq.path
 	}
 	return s.mark(res, true), nil
+}
+
+// checkResetArgs validates DebugProbe.reset arguments before a device is
+// leased, so a malformed call opens nothing.
+func checkResetArgs(args map[string]any) error {
+	kind, err := strArg(args, "kind")
+	if err != nil {
+		return err
+	}
+	switch kind {
+	case "", "hart", "system", "soc":
+	default:
+		return argErr(fmt.Errorf("kind %q: want hart, system or soc", kind))
+	}
+	for _, k := range []string{"halt", ArgAllowUSJWedge} {
+		if _, err := boolArg(args, k, false); err != nil {
+			return err
+		}
+	}
+	return nil
 }

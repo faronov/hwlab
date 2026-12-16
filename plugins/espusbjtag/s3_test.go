@@ -239,7 +239,8 @@ func TestS3RISCVOnlyMethodsRefused(t *testing.T) {
 	}
 	r.fail(t, codes.FailedPrecondition, "kind=hart", "DebugProbe", "reset", nil)
 	r.fail(t, codes.FailedPrecondition, "kind=hart", "DebugProbe", "reset", map[string]any{"kind": "system"})
-	r.fail(t, codes.FailedPrecondition, "Xtensa", "DebugProbe", "reset", map[string]any{"kind": "soc", "confirm": "reset-soc"})
+	r.fail(t, codes.FailedPrecondition, USJResetRefused, "DebugProbe", "reset", map[string]any{"kind": "soc", "confirm": "reset-soc"})
+	r.fail(t, codes.FailedPrecondition, "Xtensa", "DebugProbe", "reset", map[string]any{"kind": "soc", "confirm": "reset-soc", ArgAllowUSJWedge: true})
 	if r.core0.Stopped() || r.core0.InReset() {
 		t.Fatal("a refused method touched the core")
 	}
