@@ -20,6 +20,7 @@
 | Telink SWire programmer + TLSR8258 | `telink` | **unvalidated on real hardware** (simulator, replay); no chip erase | see below, [ADR 0023](adr/0023-telink-swire.md), [results](notes/phase13-telink-results.md) |
 | Bouffalo BL702 boot-ROM ISP (USB or UART) | `bflb` | **real-hardware verified over USB** on one XT-ZB1 DevKit: identify, helper load, full backup, erase/program/SHA verify, reset; restore and UART not run; needs `HWLAB_BFLB_EFLASH_LOADER` | see below, [ADR 0036](adr/0036-bflb-native-isp.md), [results](notes/bflb-bl702-usb-isp-results.md) |
 | TI CC13xx/CC26xx/CC2538 ROM serial bootloader (UART; CC2652P/R/P7/R7, CC1352P/R, CC26x0/CC13x0, CC2538) | `tibsl` | **real-hardware verified read-only** on one CC2652P1F ZBDongle-P (CP2102N, DTR/RTS entry): passive USB discovery, entry, identify, flash read + ROM CRC32, full backup equal to an independent cc2538-bsl backup, reset to the application, program of a whole application image (CRC32-verified, booted); explicit erase/restore and the CCFG gate on a real write **simulator-only**; CC2538 dialect simulator-only | [below](#ti-cc13xxcc26xxcc2538-rom-serial-bootloader-tibsl), [results](notes/tibsl-cc2652p-results.md) |
+| NXP JN516x serial bootloader (UART; JN5169, JN5168/JN5164/JN5161: ZiGate-style coordinators, bare modules) | `jn516x` | **synthetic only: no JN516x connected yet** (identify, backup, program of changed sectors, verify, restore, reset, EEPROM/PDM and OTP MAC through NXP's extension against a simulated bootloader) | see below, [ADR 0045](adr/0045-jn516x-serial-bootloader.md) |
 | Silicon Labs Wireless Starter Kit (BRD4001A mainboard + radio board) | `wstk` | USB (J-Link EMUCOM) **real-hardware verified** on one BRD4001A + BRD4183A/BRD4187A: discovery with board list, 10 kHz AEM current/voltage capture, nRESET during a capture; Ethernet (admin console, AEM polling, PTI → pcapng) **synthetic only**; no PTI over USB | see below, [ADR 0037](adr/0037-wstk-native.md), [results](notes/wstk-native-results.md) |
 | PicoScope oscilloscopes | `picoscope` | **no real driver, never connected** (synthetic scope, replay); contract only | see below, [ADR 0024](adr/0024-picoscope.md), [results](notes/phase10-picoscope-results.md) |
 | USB packet capture (Linux usbmon) | `usbcap` | **live backend never run** (no root/debugfs); synthetic + text-file + replay only | see below, [ADR 0025](adr/0025-usb-packet-capture.md), [results](notes/phase11-usb-results.md) |
@@ -912,6 +913,7 @@ HWLAB_MCP_HW=1 go test -tags=hardware ./internal/mcp/ -run MCPHW -v   # real MCP
 go test -tags=hardware ./plugins/saleae/ -run Hardware -v    # skips without Logic 2 + a Saleae
 HWLAB_UART_PORT=ttyACM0 go test -tags=hardware ./plugins/uart/ -run Hardware -v   # writes "hwlab" to the port; skips without a port
 HWLAB_WSTK_SERIAL=<J-Link serial> [HWLAB_WSTK_SECONDS=5] go test -tags=hardware ./plugins/wstk/ -run HW -v   # read-only: board list + AEM; holds the kit's J-Link during the capture
+HWLAB_JN516X_DEVICE=cp210x-... [HWLAB_JN516X_CONFIG=manual|rts-dtr/crossed] [HWLAB_JN516X_BACKUP_DIR=dir] go test -tags=hardware ./plugins/jn516x/ -run HW -v   # read-only: identify, info, 64-byte read, optional backup, reset
 ```
 
 ## Bouffalo BL702 boot-ROM ISP
@@ -1149,6 +1151,128 @@ absorbs. If restarts recur, lower the rate (`--config baud=230400`).
 Hardware test (read-only: identify, optional backup, run reset):
 `HWLAB_ESPROM_DEVICE=cp210x-<serial> [HWLAB_ESPROM_BACKUP_DIR=<dir>] go test -tags hardware -count=1 -v ./plugins/esprom/ -run TestHW`.
 Status: [Dongle Max](notes/esprom-sonoff-dongle-max-results.md), [Thread BR board (H2 bridge, S3 USJ)](notes/esprom-thread-br-results.md).
+
+## NXP JN516x serial bootloader (`jn516x`)
+
+A native Go client of the serial bootloader of the NXP JN5169 and the
+JN5168/JN5164/JN5161 over a UART ([ADR 0045](adr/0045-jn516x-serial-bootloader.md)):
+messages `[len][type][payload][xor]`, 38400 Bd after reset, then SET_BAUD to
+1 MBd (divisor of 1 MHz). NXP's programmers, JennicModuleProgrammer and Python
+are not used. **Status: tested against a synthetic bootloader only; no JN516x
+has been connected yet** (support matrix: every capability SIMULATED_ONLY).
+
+1. Wiring (3.3 V USB-UART adapter: CP210x, CH34x, FTDI or PL2303). Module
+   UART0 (TXD0 = DIO6, RXD0 = DIO7 on JN516x modules) to the adapter's RX/TX,
+   GND to GND. For automatic entry wire the adapter's **DTR to SPI MISO**
+   and **RTS to RESET_N** (`bsl_entry=dtr-rts`, the default; `rts-dtr` swaps
+   them). `entry_circuit`:
+   * `direct` (default) — the lines go straight to the pins (optionally
+     through ~1 kΩ): an asserted line is low, so the chip is reset with MISO
+     low, RESET_N is released while MISO stays low (200 ms), then MISO is
+     released. Both lines change in ONE `TIOCMSET`.
+   * `inverted` — one inverting transistor per line (a deasserted line pulls
+     the pin low; the OS drops both lines when the port closes, which then
+     holds the chip in reset).
+   * `crossed` — the two-transistor auto-reset circuit of ESP32/Sonoff-style
+     boards (a pin is low only while the lines differ): MISO low, RESET low,
+     then RESET released and MISO low in one change.
+   * `bsl_entry=manual` — no lines: hold MISO low (to GND), reset or
+     power-cycle the module, release MISO. With `manual_wait_ms=20000` the
+     plugin keeps asking for the chip id for 20 s while you do it; without
+     it, do it first and then call. A bootloader left at 1 MBd by an earlier
+     session is found again.
+   If the adapter cannot run 1 MBd, use `baud=500000` or `baud=115200`.
+2. Plug the adapter in. Bridges are listed as candidates with tibsl's ids
+   (`cp210x-<serial>`, `cp210x-loc<USB path>`, `ftdi-<serial>`,
+   `pl2303-loc...`) without opening the port; the last identity is cached
+   (`$HWLAB_HOME/cache/jn516x-identity.json`) and the MAC (hex, no colons)
+   then also selects the device. The same bridge also appears under `tibsl`
+   and `esprom`: pass `--plugin jn516x`. A port where tibsl or esprom
+   identified their chip is refused unless `allow_other_chip=true`.
+   Optional `$HWLAB_HOME/jn516x.yaml`:
+
+   ```yaml
+   devices:
+     cp210x-loc20-1: {bsl_entry: dtr-rts, entry_circuit: direct, baud: 1000000}
+   ignore: [ch34x-loc20-7.4.4]
+   ```
+
+   and `HWLAB_JN516X_PORTS=name=/dev/cu.usbserial-X[@baud][:entry[/circuit]]`
+   for ports discovery does not find.
+3. EEPROM (PDM) access and the OTP customer MAC need NXP's flash programmer
+   extension, which hwlab does not distribute: copy
+   `FlashProgrammerExtension_JN5169.bin` (or `_JN5168.bin`, from the JN51xx
+   Production Flash Programmer, JN-SW-4407) to `$HWLAB_HOME/jn516x/`.
+   `FlashProgramming.info` shows whether it is present. Without it backups
+   hold the flash only (and say so); flash operations do not need it.
+4. Every call (or `hwlab target` session) with a wired entry resets the chip
+   into the bootloader; it stays there until `FlashProgramming.reset`
+   (`hwlab target bsl reset`) or `reset_after=true`.
+
+Operations: `TargetIdentify.identify` (chip id, bootloader version, flash/RAM/
+EEPROM size from the index sector, factory and customer MAC, customer
+settings: code read protection, JTAG, brown-out), `FlashProgramming.info`,
+`read` (`space=flash|eeprom`, read twice), `verify` (read back; an NXP .bin's
+4-byte firmware id, e.g. `0F 03 00 0B` for the JN5169, is checked against the
+chip and stripped), `backup`, `program`, `erase`, `restore`, `reset`,
+`mac_write`, and `MemoryAccess.read` (RAM and the index-sector settings/MAC
+words).
+
+Safety:
+
+* `backup` reads the whole flash twice (identical SHA-256) and, with the
+  extension, the EEPROM twice; files are 0600 under
+  `$HWLAB_HOME/artifacts/jn516x-flash/` with a manifest bound to the chip id,
+  factory MAC and flash size. `program`, `erase` and `restore` are refused
+  without a backup of the same chip. Never restore an old backup onto a
+  coordinator that formed or joined a network since (frame counters).
+* Tokens: `confirm=program-flash`, `restore-flash`, `erase-flash-sectors`,
+  `erase-flash-chip`, `erase-eeprom`, `program-otp-mac`; second tokens
+  (`confirm_config`, CLI `--token-config`): `erase-flash-chip` for
+  `program erase=chip`, `restore-eeprom` for `restore include_eeprom=true`.
+* `program` (default `erase=sectors`) erases and rewrites only the 32 KiB
+  sectors whose content changes, highest first (the boot header in sector 0
+  last), keeps every other byte — e.g. the ZiGate firmware's flash TCLK
+  sector at 0x48000 above a 270 KiB image — and reads each sector back.
+  `dry_run=true` shows the plan. NXP's programmer always erases the whole
+  flash and SECTOR_ERASE is unverified on silicon: if the first sector erase
+  is refused, nothing was erased and the error says so; then use
+  `erase=chip` (`--token-config erase-flash-chip`), which erases the whole
+  flash (the result lists the data sectors outside the image that are lost).
+* The EEPROM is only changed by `erase mode=eeprom` (needs a backup that
+  includes the EEPROM) and `restore include_eeprom=true`. The index sector
+  (MACs, customer settings) is never erased; `mac_write` programs the
+  one-time-programmable customer MAC only while it is blank. Parts with code
+  read protection are identify-only.
+
+Flashing the zigate-jn5169-firmware HUB_NCP image (CI artifact
+`zigate-jn5169-gp-proxy-hub-ncp-<sha>`, file
+`ZigbeeNodeControlBridge_JN5169_GP_Proxy_COORDINATOR_115200.bin`):
+
+```sh
+gh run download <run-id> -R faronov/zigate-jn5169-firmware -n zigate-jn5169-gp-proxy-hub-ncp-<sha> -D ~/.hwlab/artifacts/mcp/zigate
+hwlab devices                                          # jn516x/cp210x-loc20-1 (unprobed)
+hwlab target bsl identify --plugin jn516x --device cp210x-loc20-1
+#   manual entry instead: --config bsl_entry=manual --config manual_wait_ms=20000
+hwlab target flash info --plugin jn516x --device cp210x-loc20-1
+hwlab target flash backup --plugin jn516x --device cp210x-loc20-1
+FW=~/.hwlab/artifacts/mcp/zigate/ZigbeeNodeControlBridge_JN5169_GP_Proxy_COORDINATOR_115200.bin
+BK=~/.hwlab/artifacts/jn516x-flash/jn516x-flash-<mac>-<sha>.bin    # path printed by backup
+hwlab target flash program --plugin jn516x --device cp210x-loc20-1 --path $FW --token program-flash \
+    --arg backup=$BK --arg dry_run=true --yes
+hwlab target flash program --plugin jn516x --device cp210x-loc20-1 --path $FW --token program-flash \
+    --arg backup=$BK --arg reset_after=true --yes
+# if the bootloader refuses sector erase: add --arg erase=chip --token-config erase-flash-chip
+hwlab target flash verify --plugin jn516x --device cp210x-loc20-1 --path $FW
+hwlab target bsl reset --plugin jn516x --device cp210x-loc20-1 --yes
+```
+
+Over MCP the same calls are `target_op` (`plugin: jn516x`, `op:
+bsl-identify|flash-info|flash-backup|flash-program|flash-verify|bsl-reset`,
+`config: {bsl_entry, entry_circuit, manual_wait_ms, baud}`, file arguments
+inside `$HWLAB_HOME/artifacts`, `confirm: true` for program/reset) or
+`device_invoke` (`FlashProgramming.*`); long backups and programs continue as
+jobs (`job_status`) and a second call on the same port is refused as BUSY.
 
 ## USB hub port power (`usbhub`)
 

@@ -1,0 +1,187 @@
+package jnbl
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"testing"
+	"time"
+)
+
+func TestFrameChecksum(t *testing.T) {
+	// GET_CHIPID: length 2, type 0x32, XOR checksum 0x30.
+	if f := Frame(MsgChipID, nil); !bytes.Equal(f, []byte{0x02, 0x32, 0x30}) {
+		t.Fatalf("% x", f)
+	}
+	f := Frame(MsgFlashRead, []byte{0x00, 0x01, 0x00, 0x00, 0x80, 0x00})
+	var x byte
+	for _, b := range f {
+		x ^= b
+	}
+	if f[0] != 8 || x != 0 {
+		t.Fatalf("% x", f)
+	}
+}
+
+// lossy drops the n-th answer of the wrapped link.
+type lossy struct {
+	*Sim
+	drop, writes int
+}
+
+func (l *lossy) Write(p []byte) (int, error) {
+	l.writes++
+	n, err := l.Sim.Write(p)
+	if l.writes == l.drop {
+		_ = l.ResetInput()
+	}
+	return n, err
+}
+
+func TestIdempotentRequestsAreRetried(t *testing.T) {
+	s := NewSim()
+	l := &lossy{Sim: s, drop: 2}
+	c := New(l)
+	c.Timeout = 50 * time.Millisecond
+	if err := c.SelectFlash(FlashInternal); err != nil {
+		t.Fatal(err)
+	}
+	b, err := c.Read(SpaceFlash, 0, 300, nil)
+	if err != nil || !bytes.Equal(b, s.Flash[:300]) || c.Stats().Retries != 1 {
+		t.Fatalf("%v retries=%d", err, c.Stats().Retries)
+	}
+	l.drop = l.writes + 1
+	if err := c.SetBaud(38400); !errors.Is(err, ErrTimeout) || s.Commands[MsgSetBaud] != 1 {
+		t.Fatalf("a state-changing request must not be repeated: %v", err)
+	}
+}
+
+func TestIdentifyJN5169(t *testing.T) {
+	s := NewSim()
+	s.ReportBL = false
+	c := New(s)
+	ch, err := Identify(c, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ch.Name != "JN5169" || ch.FlashBytes != 512<<10 || ch.RAMBytes != 32<<10 || ch.FirmwareID != 0x0F03000B || ch.Bootloader != 0x000B0002 ||
+		!ch.Writable || ch.MAC() != SimFactoryMAC || ch.CustomerMACSet() || ch.Settings.CRP != CRPNone || ch.EEPROMBytes != 16<<10-64 {
+		t.Fatalf("%+v", ch)
+	}
+}
+
+func TestIdentifyJN5164FromATESettings(t *testing.T) {
+	s := NewSim()
+	s.ChipIDVal = 0x10408686
+	// Three copies of the ATE word: flash code 4 (160 KiB), RAM code 3.
+	for i := 0; i < 3; i++ {
+		binary.BigEndian.PutUint32(s.Index[0x500+4*i:], 0xFFFFFFF4)
+	}
+	ch, err := Identify(New(s), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ch.Name != "JN5164" || ch.FlashBytes != 160<<10 || ch.FirmwareID != 0x04030008 || ch.EEPROMBytes != 4<<10-64 {
+		t.Fatalf("%+v", ch)
+	}
+}
+
+func TestUnsupportedPartsAreReadOnly(t *testing.T) {
+	for id, want := range map[uint32]string{0x1000A686: "JN517x", 0x12345678: "unknown"} {
+		s := NewSim()
+		s.ChipIDVal = id
+		ch, err := Identify(New(s), time.Second)
+		if err != nil || ch.Writable || ch.FlashBytes != 0 || !bytes.Contains([]byte(ch.Name), []byte(want)) {
+			t.Fatalf("%x: %+v %v", id, ch, err)
+		}
+	}
+}
+
+func TestDecodeSettings(t *testing.T) {
+	if s := DecodeSettings(0xFFFFFFFF); s.CRP != CRPNone || !s.CPUJTAG || s.ExtFlashEnc {
+		t.Fatalf("%+v", s)
+	}
+	// CRP bits 01 (read protection), JTAG off.
+	if s := DecodeSettings(0xFFFFFF9E); s.CRP != CRPReadProtected || s.CPUJTAG {
+		t.Fatalf("%+v", s)
+	}
+	if s := DecodeSettings(0xFFFFFF8F); s.CRP != CRPNoUART {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestParseImage(t *testing.T) {
+	bin := SimImage(64)
+	im, err := ParseImage(bin, false)
+	if err != nil || !im.Prefixed || im.FirmwareID != 0x0F03000B || len(im.Data) != 64 {
+		t.Fatalf("%+v %v", im, err)
+	}
+	im, err = ParseImage(bin[4:], false)
+	if err != nil || im.Prefixed || !im.Raw {
+		t.Fatalf("raw dump: %+v %v", im, err)
+	}
+	if _, err := ParseImage([]byte{1, 2, 3, 4, 5}, false); err == nil {
+		t.Fatal("garbage accepted")
+	}
+	if im, err := ParseImage([]byte{1, 2, 3}, true); err != nil || len(im.Data) != 3 {
+		t.Fatal("format=raw")
+	}
+}
+
+func TestParseExtension(t *testing.T) {
+	ext, err := ParseExtension(SimExtension(), 32<<10)
+	if err != nil || ext.TextStart != 0x04000400 || ext.TextLen != 0x200 || ext.BSSStart != 0x04000800 || ext.BSSLen != 0x40 || ext.Reset != 0x04000401 {
+		t.Fatalf("%+v %v", ext, err)
+	}
+	if _, err := ParseExtension(SimExtension(), 1<<10); err == nil {
+		t.Fatal("an extension outside RAM must be refused")
+	}
+	if _, err := ParseExtension(SimImage(0x40)[4:], 32<<10); err == nil {
+		t.Fatal("an unprefixed file is not an extension")
+	}
+}
+
+func TestWiringLevels(t *testing.T) {
+	w := Wiring{Entry: EntryDTRRTS, Circuit: CircuitDirect}
+	if d, r, ok := w.Levels(true, true); !d || !r || !ok {
+		t.Fatal("direct: both asserted")
+	}
+	w.Entry = EntryRTSDTR
+	if d, r, _ := w.Levels(true, false); d || !r {
+		t.Fatal("rts-dtr: RTS drives MISO")
+	}
+	w.Circuit = CircuitInverted
+	if d, r := w.Idle(); !d || !r {
+		t.Fatal("inverted idles asserted")
+	}
+	w.Circuit = CircuitCrossed
+	if _, _, ok := w.Levels(true, true); ok {
+		t.Fatal("crossed cannot hold both low")
+	}
+}
+
+func TestEnterAllCircuits(t *testing.T) {
+	h, sm, st := EntryHold, EntrySample, EntryStep
+	EntryHold, EntrySample, EntryStep = time.Millisecond, time.Millisecond, time.Millisecond
+	t.Cleanup(func() { EntryHold, EntrySample, EntryStep = h, sm, st })
+	for _, e := range []Entry{EntryDTRRTS, EntryRTSDTR} {
+		for _, c := range Circuits {
+			w := Wiring{Entry: e, Circuit: c}
+			s := NewSim()
+			s.Wiring = w
+			s.ManualReset(false)
+			if s.InBootloader() {
+				t.Fatal("sim must start in the application")
+			}
+			if _, err := w.Enter(t.Context(), func(d, r bool) (bool, error) { return true, s.SetLines(d, r) }); err != nil {
+				t.Fatal(err)
+			}
+			if !s.InBootloader() {
+				t.Fatalf("%v: not in the bootloader: %v", w, s.Boots)
+			}
+			if err := w.ResetToApp(t.Context(), func(d, r bool) (bool, error) { return true, s.SetLines(d, r) }); err != nil || s.LastBoot() != "app" {
+				t.Fatalf("%v: reset to app: %v %v", w, err, s.Boots)
+			}
+		}
+	}
+}

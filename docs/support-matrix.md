@@ -24,6 +24,7 @@ Code, fixtures and passing tests are not hardware validation.
 | ftdi: native Go FTDI protocol (Linux usbfs or macOS IOKit) + MPSSE + JTAG | partial | real-hardware-partial | real | native | no |
 | jlink: J-Link Commander + RTT telnet (jlink-segger) | complete | real-hardware-partial | real | external-tool | no |
 | jlinknative: native Go J-Link over Linux usbfs or macOS IOKit + SWD bit sequences + generic ADIv5 (internal/adiv5) + generic Cortex-M (internal/cortexm) + target-memory RTT (internal/rtt) + JTAG chain scan (internal/jtag) | partial | real-hardware-partial | real | native | no |
+| jn516x: native JN516x bootloader protocol over a UART (DTR/RTS or manual entry), passive USB-UART discovery | complete | synthetic | synthetic | native | no |
 | modbus: native Modbus (RTU over serial, TCP) | complete | synthetic | synthetic | native | no (was inherited from plugins/uart on darwin; split by build tags) |
 | nrf802154: nRF Sniffer for 802.15.4 over serial | complete | real-hardware-partial | real | native | linux/windows: no; darwin: only for VID/PID discovery |
 | nrf802154: zigbee-rs radio lab firmware: PacketInjection (transmit) and firmware_info | complete | real-hardware-partial | synthetic | native | linux/windows: no; darwin: only for VID/PID discovery |
@@ -505,6 +506,43 @@ Code, fixtures and passing tests are not hardware validation.
   - default SWD clock is 1 MHz; a 64 KiB read takes 1.15 s there and 0.49 s at 4 MHz (full-speed USB bound)
   - one single step costs about 6 ms (several USB round trips in the shared Cortex-M code): jlink-segger steps in about 0.3 ms inside one Commander session
   - the SAM-ICE class identity is what the probe reports; no claim about its origin is made
+
+### jn516x — NXP JN516x serial bootloader (UART): JN5169, JN5168/JN5164/JN5161 (ZiGate-style coordinators, bare modules)
+
+**native JN516x bootloader protocol over a UART (DTR/RTS or manual entry), passive USB-UART discovery**
+
+- implementation: complete; validation: synthetic; dependency: native (plugins/uart serial ports (DTR/RTS in one TIOCMSET on Linux/macOS), internal/usb for discovery; EEPROM (PDM) access and the OTP customer MAC need NXP's flash programmer extension (FlashProgrammerExtension_JN5169.bin / _JN5168.bin from JN-SW-4407) supplied by the user in $HWLAB_HOME/jn516x, not distributed with hwlab (ADR 0045); NXP's programmers and Python are not used)
+- capabilities:
+
+  | Capability | Status | Evidence |
+  |---|---|---|
+  | passive USB discovery with stable ids (CP210x, CH34x, FTDI, PL2303) | SIMULATED_ONLY | ids as tibsl/esprom; ports where tibsl or esprom identified their chip are flagged and refused unless allow_other_chip |
+  | DTR/RTS entry (dtr-rts, rts-dtr; direct, inverted and crossed circuits) | SIMULATED_ONLY | SPI MISO low while RESET_N is released; both lines changed in one ioctl |
+  | manual entry with manual_wait_ms | SIMULATED_ONLY | keeps asking for the chip id while the user resets with MISO held low |
+  | 38400 Bd start, SET_BAUD to 1 MBd and resync of a bootloader left at a higher speed | SIMULATED_ONLY | divisors 26/9/4/2/1 of 1 MHz |
+  | identify (chip id, bootloader version, ATE sizes, customer settings/CRP, factory and customer MAC, flash id) | SIMULATED_ONLY | addresses and decoding from JN-AN-1003 and the observable behaviour of NXP's programmer |
+  | flash read / backup (two reads) / verify by read back | SIMULATED_ONLY | 128-byte FLASH_READ requests, idempotent requests retried on a lost answer |
+  | program and restore of changed 32 KiB sectors only (SECTOR_ERASE), highest first, read back per sector | SIMULATED_ONLY | sector erase is not used by NXP's programmer: unverified on silicon; a refusal of the first sector erase leaves the flash untouched |
+  | whole-flash erase (erase=chip, mode=chip) | SIMULATED_ONLY | FLASH_ERASE as NXP's programmer, blank check |
+  | EEPROM (PDM) read / backup / erase / restore through the flash programmer extension | SIMULATED_ONLY | extension loaded into RAM (read back), BSS cleared, run; return through the bootloader entry 0x66 at 38400 Bd |
+  | customer MAC (OTP) programming | SIMULATED_ONLY | PROGRAM_INDEX_SECTOR page 5 word 7, only when blank, read back |
+  | reset to the application | SIMULATED_ONLY | RESET request, RESET_N pulse when unanswered |
+
+- verified:
+  - every operation against the in-process synthetic JN5169 bootloader (plugins/jn516x/jnbl/sim.go)
+- unverified:
+  - everything on silicon: no JN516x has been connected yet
+  - SECTOR_ERASE (0x0D) on the JN516x internal flash
+  - EEPROM erase value and the PDM-only erase variant (not offered)
+  - the OTP MAC write format (taken from NXP's programmer)
+  - rates above 115200 Bd on CP210x/CH34x/PL2303 adapters
+  - Windows (no atomic DTR/RTS change)
+- known gaps:
+  - JN5172/JN5179 (little-endian) and JN5189/K32W (ISP protocol) are not supported
+  - code read protection level 1/2 parts are identify-only
+  - no Intel HEX input (NXP .bin or raw flash images)
+  - customer settings (CRP, JTAG) and other index-sector words are never written
+  - external SPI flash is not supported
 
 ### modbus — Modbus RTU/TCP
 
