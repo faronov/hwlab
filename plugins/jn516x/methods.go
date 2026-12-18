@@ -517,7 +517,7 @@ func (d *device) flashRead(a map[string]any) (map[string]any, error) {
 	t0 := time.Now()
 	var b []byte
 	if space == "eeprom" {
-		err = d.withExtension(func() error {
+		err = d.withEEPROM(func() error {
 			b, err = d.readTwice(jnbl.SpaceEEPROM, addr, n)
 			return err
 		})
@@ -654,6 +654,9 @@ func parseMAC(s string) ([8]byte, error) {
 
 func (d *device) macWrite(a map[string]any) (map[string]any, error) {
 	if err := d.needSupported(); err != nil {
+		return nil, err
+	}
+	if err := d.needWritable(); err != nil {
 		return nil, err
 	}
 	s, _ := a["mac"].(string)

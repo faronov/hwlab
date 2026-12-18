@@ -283,18 +283,25 @@ func (p *writePlan) report(res map[string]any) {
 }
 
 // planSectors reads every sector data overlaps and keeps those whose content
-// changes; bytes of a partly covered sector outside data are kept.
+// changes; bytes of a partly covered sector outside data are kept, so such a
+// sector is read twice and both reads must agree.
 func (d *device) planSectors(addr uint32, data []byte) (*writePlan, error) {
 	p := &writePlan{}
 	end := int(addr) + len(data)
 	for s := int(addr) / jnbl.SectorBytes; s*jnbl.SectorBytes < end; s++ {
 		base := s * jnbl.SectorBytes
-		cur, err := d.cl.Read(jnbl.SpaceFlash, uint32(base), jnbl.SectorBytes, nil)
+		lo, hi := max(base, int(addr)), min(base+jnbl.SectorBytes, end)
+		var cur []byte
+		var err error
+		if lo == base && hi == base+jnbl.SectorBytes {
+			cur, err = d.cl.Read(jnbl.SpaceFlash, uint32(base), jnbl.SectorBytes, nil)
+		} else {
+			cur, err = d.readTwice(jnbl.SpaceFlash, uint32(base), jnbl.SectorBytes)
+		}
 		if err != nil {
 			return nil, err
 		}
 		want := append([]byte(nil), cur...)
-		lo, hi := max(base, int(addr)), min(base+jnbl.SectorBytes, end)
 		copy(want[lo-base:], data[lo-int(addr):hi-int(addr)])
 		if bytes.Equal(cur, want) {
 			p.unchanged++
@@ -305,8 +312,14 @@ func (d *device) planSectors(addr uint32, data []byte) (*writePlan, error) {
 	return p, nil
 }
 
-func errSectorErase(err error) error {
-	return status.Errorf(codes.FailedPrecondition, "this bootloader does not erase single sectors (%v); nothing was erased. Pass erase=chip to erase the whole flash first like NXP's programmer (flash outside the image is then lost; the EEPROM and index sector are not touched)", err)
+// errFirstSectorErase explains a failed first SECTOR_ERASE: refused means
+// nothing was erased; unanswered leaves that sector's state unknown.
+func errFirstSectorErase(sector int, err error) error {
+	addr := hex32(uint32(sector * jnbl.SectorBytes))
+	if jnbl.IsNotSupported(err) {
+		return status.Errorf(codes.FailedPrecondition, "this bootloader does not erase single sectors (%v); nothing was erased. Pass erase=chip to erase the whole flash first like NXP's programmer (flash outside the image is then lost; the EEPROM and index sector are not touched)", err)
+	}
+	return status.Errorf(codes.Unavailable, "the erase of sector %s was not answered (%v): its state is unknown, it may be erased. Check it with FlashProgramming.read/verify; if it changed, restore from the backup. A bootloader that ignores SECTOR_ERASE needs erase=chip", addr, err)
 }
 
 // executeSectors erases and rewrites the planned sectors, the highest first
@@ -319,7 +332,7 @@ func (d *device) executeSectors(p *writePlan) error {
 		done := n - 1 - i
 		if err := d.cl.SectorErase(s.idx); err != nil {
 			if done == 0 && (jnbl.IsNotSupported(err) || errors.Is(err, jnbl.ErrTimeout)) {
-				return errSectorErase(err)
+				return errFirstSectorErase(s.idx, err)
 			}
 			return fmt.Errorf("%w (%d of %d sectors done)", err, done, n)
 		}
@@ -641,7 +654,7 @@ func (d *device) flashErase(a map[string]any) (map[string]any, error) {
 		for i := first + count - 1; i >= first; i-- {
 			if err := d.cl.SectorErase(i); err != nil {
 				if i == first+count-1 && (jnbl.IsNotSupported(err) || errors.Is(err, jnbl.ErrTimeout)) {
-					return nil, errSectorErase(err)
+					return nil, errFirstSectorErase(i, err)
 				}
 				return nil, fmt.Errorf("%w (%d of %d sectors erased)", err, first+count-1-i, count)
 			}

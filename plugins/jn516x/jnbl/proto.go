@@ -285,7 +285,28 @@ func retryable(err error) bool {
 	return errors.Is(err, ErrTimeout) || errors.Is(err, ErrProtocol)
 }
 
-// Request sends one request; idempotent ones are retried on link errors.
+// DrainQuiet is how long the line must stay silent before a request is
+// repeated: the protocol has no sequence numbers, so a late answer to the
+// failed request would otherwise be taken for the answer to the repeat.
+var DrainQuiet = 200 * time.Millisecond
+
+// drain discards input until the line has been quiet for DrainQuiet (at
+// most limit).
+func (c *Client) drain(limit time.Duration) {
+	_ = c.Flush()
+	var tmp [256]byte
+	end, last := time.Now().Add(limit), time.Now()
+	for time.Since(last) < DrainQuiet && time.Now().Before(end) && c.ctx.Err() == nil {
+		_ = c.l.SetReadTimeout(pollSlice)
+		if n, _ := c.l.Read(tmp[:]); n > 0 {
+			last = time.Now()
+		}
+	}
+	_ = c.Flush()
+}
+
+// Request sends one request; idempotent ones are repeated after a lost or
+// corrupted answer once the line is quiet.
 func (c *Client) Request(typ byte, payload []byte, timeout time.Duration, idempotent bool) ([]byte, error) {
 	for try := 0; ; try++ {
 		d, err := c.exchange(typ, payload, timeout)
@@ -293,8 +314,7 @@ func (c *Client) Request(typ byte, payload []byte, timeout time.Duration, idempo
 			return d, err
 		}
 		c.stats.Retries++
-		time.Sleep(10 * time.Millisecond)
-		_ = c.Flush()
+		c.drain(timeout + DrainQuiet)
 	}
 }
 
@@ -353,10 +373,16 @@ func (c *Client) SelectFlash(typ byte) error {
 	return err
 }
 
+// Bounds of the erase answers; variables so tests can shorten them.
+var (
+	FlashEraseTimeout  = 15 * time.Second
+	SectorEraseTimeout = 5 * time.Second
+)
+
 // FlashErase erases the whole internal flash (the bootloader itself and the
 // index sector are not part of it).
 func (c *Client) FlashErase() error {
-	_, err := c.Request(MsgFlashErase, nil, max(c.Timeout, 15*time.Second), false)
+	_, err := c.Request(MsgFlashErase, nil, max(c.Timeout, FlashEraseTimeout), false)
 	return err
 }
 
@@ -365,7 +391,7 @@ func (c *Client) SectorErase(sector int) error {
 	if sector < 0 || sector > 255 {
 		return fmt.Errorf("sector %d out of range", sector)
 	}
-	_, err := c.Request(MsgSectorErase, []byte{byte(sector)}, max(c.Timeout, 5*time.Second), false)
+	_, err := c.Request(MsgSectorErase, []byte{byte(sector)}, max(c.Timeout, SectorEraseTimeout), false)
 	return err
 }
 

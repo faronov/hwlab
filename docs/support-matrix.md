@@ -521,7 +521,7 @@ Code, fixtures and passing tests are not hardware validation.
   | manual entry with manual_wait_ms | SIMULATED_ONLY | keeps asking for the chip id while the user resets with MISO held low |
   | 38400 Bd start, SET_BAUD to 1 MBd and resync of a bootloader left at a higher speed | SIMULATED_ONLY | divisors 26/9/4/2/1 of 1 MHz |
   | identify (chip id, bootloader version, ATE sizes, customer settings/CRP, factory and customer MAC, flash id) | SIMULATED_ONLY | addresses and decoding from JN-AN-1003 and the observable behaviour of NXP's programmer |
-  | flash read / backup (two reads) / verify by read back | SIMULATED_ONLY | 128-byte FLASH_READ requests, idempotent requests retried on a lost answer |
+  | flash read / backup (two reads) / verify by read back | SIMULATED_ONLY | 128-byte FLASH_READ requests; idempotent requests repeated after a lost answer once the line is quiet (no sequence numbers), kept bytes of partly covered sectors read twice |
   | program and restore of changed 32 KiB sectors only (SECTOR_ERASE), highest first, read back per sector | SIMULATED_ONLY | sector erase is not used by NXP's programmer: unverified on silicon; a refusal of the first sector erase leaves the flash untouched |
   | whole-flash erase (erase=chip, mode=chip) | SIMULATED_ONLY | FLASH_ERASE as NXP's programmer, blank check |
   | EEPROM (PDM) read / backup / erase / restore through the flash programmer extension | SIMULATED_ONLY | extension loaded into RAM (read back), BSS cleared, run; return through the bootloader entry 0x66 at 38400 Bd |

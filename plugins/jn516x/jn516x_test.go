@@ -23,11 +23,14 @@ func fast(t *testing.T) {
 	t.Helper()
 	h, sm, st := jnbl.EntryHold, jnbl.EntrySample, jnbl.EntryStep
 	so, mp, es, er := syncTimeout, manualPoll, extensionStart, extensionReturn
+	se, dq := jnbl.SectorEraseTimeout, jnbl.DrainQuiet
+	jnbl.SectorEraseTimeout, jnbl.DrainQuiet = 50*time.Millisecond, 10*time.Millisecond
 	jnbl.EntryHold, jnbl.EntrySample, jnbl.EntryStep = time.Millisecond, time.Millisecond, time.Millisecond
 	syncTimeout, manualPoll, extensionStart, extensionReturn = 20*time.Millisecond, 5*time.Millisecond, time.Millisecond, time.Millisecond
 	t.Cleanup(func() {
 		jnbl.EntryHold, jnbl.EntrySample, jnbl.EntryStep = h, sm, st
 		syncTimeout, manualPoll, extensionStart, extensionReturn = so, mp, es, er
+		jnbl.SectorEraseTimeout, jnbl.DrainQuiet = se, dq
 	})
 }
 
@@ -266,6 +269,10 @@ func TestSectorEraseUnsupportedErasesNothing(t *testing.T) {
 	if !bytes.Equal(s.Flash, orig) {
 		t.Fatal("flash changed")
 	}
+	// An unanswered erase is not reported as harmless.
+	s.SectorEraseUnsupported, s.SectorEraseSilent = false, true
+	_, err = call(t, p, "dut", "FlashProgramming.program", map[string]any{"path": writeFile(t, img), "confirm": tokProgram, "backup": bk})
+	wantCode(t, err, codes.Unavailable, "state is unknown")
 }
 
 func TestReadsMustAgree(t *testing.T) {
@@ -375,6 +382,25 @@ func TestCodeReadProtectionIsReadOnly(t *testing.T) {
 	}
 	_, err := call(t, p, "dut", "FlashProgramming.backup", map[string]any{"dir": t.TempDir()})
 	wantCode(t, err, codes.FailedPrecondition, "cannot be read")
+	installExtension(t)
+	_, err = call(t, p, "dut", "FlashProgramming.mac_write", map[string]any{"mac": "00:15:8D:00:AA:BB:CC:DD", "confirm": tokMAC})
+	wantCode(t, err, codes.FailedPrecondition, "modification refused")
+	if s.Commands[jnbl.MsgIndexSectorWrite]+s.Commands[jnbl.MsgRAMWrite] != 0 {
+		t.Fatal("nothing may be written to a protected chip")
+	}
+}
+
+func TestNativeEEPROMNeedsNoExtension(t *testing.T) {
+	s, e := wiredSim()
+	s.BLVersion |= jnbl.CapEEPROM
+	p := newPlugin(t, e)
+	r := must(t, p, "dut", "FlashProgramming.read", map[string]any{"space": "eeprom", "length": float64(64)})
+	if r["data"] != hex.EncodeToString(s.EEPROM[:64]) || s.Commands[jnbl.MsgRun] != 0 {
+		t.Fatalf("%v", r)
+	}
+	if r := must(t, p, "dut", "FlashProgramming.backup", map[string]any{"dir": t.TempDir()}); r["eeprom_included"] != true {
+		t.Fatalf("%v", r)
+	}
 }
 
 func TestMemoryReadWindows(t *testing.T) {

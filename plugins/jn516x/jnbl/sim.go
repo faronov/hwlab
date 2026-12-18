@@ -37,6 +37,8 @@ type Sim struct {
 	EEPROM    []byte
 	// SectorEraseUnsupported answers SECTOR_ERASE with "not supported".
 	SectorEraseUnsupported bool
+	// SectorEraseSilent ignores SECTOR_ERASE (no answer, nothing erased).
+	SectorEraseSilent bool
 	// IndexProtected refuses index-sector reads (code read protection).
 	IndexProtected bool
 	// Ext is the extension the simulated chip accepts when RAM holds its text.
@@ -377,6 +379,9 @@ func (s *Sim) flash(typ byte, p []byte) {
 		copy(s.Flash, fill(len(s.Flash), 0xFF))
 		s.reply(typ, StatusOK, nil)
 	case MsgSectorErase:
+		if s.SectorEraseSilent {
+			return
+		}
 		if s.SectorEraseUnsupported {
 			s.reply(typ, StatusNotSupported, nil)
 			return

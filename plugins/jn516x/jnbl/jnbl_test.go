@@ -56,6 +56,51 @@ func TestIdempotentRequestsAreRetried(t *testing.T) {
 	}
 }
 
+// late delays the answer to the n-th request beyond the client's timeout.
+type late struct {
+	*Sim
+	at, writes int
+	delay      time.Duration
+}
+
+func (l *late) Write(p []byte) (int, error) {
+	l.writes++
+	n, err := l.Sim.Write(p)
+	if l.writes == l.at {
+		l.mu.Lock()
+		held := l.out
+		l.out = nil
+		l.mu.Unlock()
+		go func() {
+			time.Sleep(l.delay)
+			l.mu.Lock()
+			l.out = append(l.out, held...)
+			l.mu.Unlock()
+		}()
+	}
+	return n, err
+}
+
+func TestLateAnswerDoesNotShiftLaterAnswers(t *testing.T) {
+	s := NewSim()
+	c := New(&late{Sim: s, at: 2, delay: 60 * time.Millisecond})
+	c.Timeout = 40 * time.Millisecond
+	if err := c.SelectFlash(FlashInternal); err != nil {
+		t.Fatal(err)
+	}
+	for _, addr := range []uint32{0x100, 0x200, 0x300} {
+		b, err := c.ReadChunk(SpaceFlash, addr, 16)
+		if err != nil || !bytes.Equal(b, s.Flash[addr:addr+16]) {
+			t.Fatalf("0x%x: % x %v", addr, b, err)
+		}
+		// Let a late answer to an earlier request arrive now.
+		time.Sleep(50 * time.Millisecond)
+	}
+	if c.Stats().Retries != 1 {
+		t.Fatalf("retries %d", c.Stats().Retries)
+	}
+}
+
 func TestIdentifyJN5169(t *testing.T) {
 	s := NewSim()
 	s.ReportBL = false
