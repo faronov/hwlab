@@ -597,14 +597,29 @@ func (s *Scope) Measure(item string, ch int) (map[string]any, error) {
 }
 
 // Waveform transfers one channel.
+// Waveform reads the whole record of one channel.
 func (s *Scope) Waveform(ch int) (*Waveform, error) {
+	return s.WaveformLimited(ch, 0)
+}
+
+// WaveformLimited reads at most maxPoints of the channel's record when the
+// profile supports a point limit (Tektronix); maxPoints <= 0 reads the whole
+// record. The timestamp origin and sample interval are unchanged; a truncated
+// waveform carries a Note.
+func (s *Scope) WaveformLimited(ch int, maxPoints int) (*Waveform, error) {
 	if err := s.ready(); err != nil {
 		return nil, err
 	}
 	if err := s.chanOK(ch); err != nil {
 		return nil, err
 	}
-	return s.P.Waveform(s.I, s.P, ch)
+	p := s.P
+	if maxPoints > 0 {
+		cp := *s.P
+		cp.WaveformLimit = maxPoints
+		p = &cp
+	}
+	return p.Waveform(s.I, p, ch)
 }
 
 // Screenshot transfers the screen image.

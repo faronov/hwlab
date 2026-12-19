@@ -22,6 +22,11 @@ const (
 	defaultEnvelope = 200
 	// inlineBinary is the largest binary reply returned inline (base64).
 	inlineBinary = 4096
+	// maxInvokeWaveformPoints caps the points transferred by the SAFE
+	// Oscilloscope.waveform method. Full deep records belong to captures: on
+	// the DPO2024B a second consecutive 1 Mpoint transfer wedged USBTMC,
+	// while 125,000-point transfers are reliable.
+	maxInvokeWaveformPoints = 125_000
 )
 
 func m(capability string, danger pluginv1.Danger, name, desc, schema string) *pluginv1.MethodSpec {
@@ -58,7 +63,7 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 			m(O, confirm, "acquire", "run, stop, single or force the acquisition", `{"type":"object","required":["action"],"properties":{"action":{"enum":["run","stop","single","force"]}}}`),
 			m(O, safe, "measure", "one built-in measurement of a channel (vpp, vmax, vmin, vavg, vrms, frequency, period, rise_time, fall_time, pulse_width, neg_pulse_width, duty)",
 				`{"type":"object","required":["item","channel"],"properties":{"item":{"type":"string"},`+chProp+`}}`),
-			m(O, safe, "waveform", "transfer the current waveform of one or more channels and return statistics plus a min/max envelope of at most `points` buckets (default 200, max 1000); it sets the instrument's waveform source; the full data belongs in a capture artifact",
+			m(O, safe, "waveform", "transfer the current waveform of one or more channels and return statistics plus a min/max envelope of at most `points` buckets (default 200, max 1000); on Tektronix the transfer is capped at the first 125000 points per channel and the statistics/envelope cover that prefix (a capture reads the full record); it sets the instrument's waveform source; the full data belongs in a capture artifact",
 				`{"type":"object","properties":{`+chProp+`,"channels":{"type":"array","items":{"type":"number"}},"points":{"type":"number","maximum":1000}}}`),
 		},
 	}
@@ -498,7 +503,7 @@ func (d *device) waveform(a map[string]any) (map[string]any, error) {
 	}
 	out := make([]any, 0, len(chans))
 	for _, ch := range chans {
-		w, err := d.scope.Waveform(ch)
+		w, err := d.scope.WaveformLimited(ch, maxInvokeWaveformPoints)
 		if err != nil {
 			return nil, wrapArg(err)
 		}

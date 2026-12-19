@@ -755,6 +755,28 @@ func TestDPOScreenshotWithoutTerminator(t *testing.T) {
 	}
 }
 
+func TestWaveformLimit(t *testing.T) {
+	s, f := fakeScope(t, Tektronix())
+	if _, err := s.Waveform(1); err != nil {
+		t.Fatal(err)
+	}
+	if log := strings.Join(f.Log(), "\n"); !strings.Contains(log, ":DATa:STOP 1250000") {
+		t.Errorf("full transfer did not read the whole record:\n%s", log)
+	}
+
+	s, f = fakeScope(t, Tektronix())
+	w, err := s.WaveformLimited(1, 100000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if log := strings.Join(f.Log(), "\n"); !strings.Contains(log, ":DATa:STOP 100000") {
+		t.Errorf("limited transfer not capped:\n%s", log)
+	}
+	if !strings.Contains(w.Note, "first 100000 of 1250000 points") {
+		t.Errorf("note = %q", w.Note)
+	}
+}
+
 func TestTektronixAcquisition(t *testing.T) {
 	s, _ := fakeScope(t, Tektronix())
 	mode, avg, err := s.Acquisition()

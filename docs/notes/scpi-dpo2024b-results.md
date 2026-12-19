@@ -368,14 +368,23 @@ The invoke CLI cannot pass the `channels` array (the schema wants an array and
 `-a` supplies a string), so the four-channel call ran through the plugin API
 directly. The method leaves `DATa:SOUrce` at the last channel.
 
-At the full 1,000,000-point record the invoke method also works with the
-default 5 s device timeout: 1,000,000 points at 2 ns/sample, vpp 5.28 V, and
-the whole call took 2.54 s. The 1,250,000-point actual record (nominal 1M at
-1 ms/div) does not fit: the retry failed with
-`CURVe?: binary block cut short (want 1250000 bytes)` after 5.7 s and left
-event 410, "Query INTERRUPTED". Use an explicit `timeout_ms` for that record;
-capture transfers with 60 s complete. The label "1.25 Mpoint actual record"
-comes from `HORizontal:ACQLENGTH?`, which reports `1.2500E+6` at 1 ms/div.
+`Oscilloscope.waveform` is SAFE and reachable over MCP, so its transfer is
+capped at 125,000 points per channel on Tektronix. For a longer record it
+returns the first 125,000 points with a note and computes statistics and
+envelope over that prefix. Verified on hardware with the cap:
+
+```text
+record 1,000,000: 125,000 points at 2 ns/sample,
+                  note "first 125000 of 1000000 points; use a capture for the full record"
+record   125,000: 125,000 points at 16 ns/sample, no note (whole record)
+```
+
+Full records belong to captures, which set an explicit `timeout_ms`. Before
+the cap, a single 1 Mpoint invoke transfer took 2.54 s under the default 5 s
+timeout, and the 1,250,000-point actual record (nominal 1M at 1 ms/div,
+`ACQLENGTH 1.2500E+6`) failed with `CURVe?: binary block cut short (want
+1250000 bytes)` after 5.7 s (event 410); a second consecutive 1 Mpoint
+transfer wedged USBTMC, which is why the invoke path is capped.
 
 ### SCPI.query_binary
 
@@ -617,10 +626,14 @@ Repeating a full-record transfer did not survive a second attempt:
 2nd: set REC 1,000,000, single, waveform -> no reply; *IDN? timed out
 ```
 
-A single 1 Mpoint transfer is reliable (2.54 s), but a second consecutive one
-wedged USBTMC; recovery again needed a physical reset. Record length and the
-session settings were restored to 125,000 points, 200 us/div, offset -136 us,
-CH1 rising 3 V normal.
+A single 1 Mpoint transfer can succeed (2.54 s), but repeated ones wedge:
+after resets, a 1 Mpoint capture loop completed 2 and then 3 captures before
+the next failed with 0 samples (the session reported `complete` and the error
+was swallowed) and left USBTMC unresponsive, needing a physical reset. A
+single retry after one such reset succeeded with 1,000,000 samples in 2.88 s.
+Large transfers are therefore intermittent rather than reliably repeatable.
+Record length and the session settings were restored to 125,000 points,
+200 us/div, offset -136 us, CH1 rising 3 V normal.
 
 ### Earlier wedge causes
 

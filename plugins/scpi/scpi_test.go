@@ -167,6 +167,25 @@ func TestCommandCheckError(t *testing.T) {
 	}
 }
 
+func TestWaveformInvokeCap(t *testing.T) {
+	p, f, id := fakePlugin(t, "tektronix")
+	r, err := invoke(t, p, id, pluginv1.CapOscilloscope, "waveform", map[string]any{"channel": 1, "points": 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if log := strings.Join(f.Log(), "\n"); !strings.Contains(log, ":DATa:STOP 125000") {
+		t.Errorf("invoke did not cap the transfer:\n%s", log)
+	}
+	ws, _ := r["waveforms"].([]any)
+	if len(ws) != 1 {
+		t.Fatalf("waveforms: %v", r)
+	}
+	note, _ := ws[0].(map[string]any)["note"].(string)
+	if !strings.Contains(note, "first 125000 of 1250000 points") {
+		t.Errorf("note = %q", note)
+	}
+}
+
 func TestWaveformIsSummarised(t *testing.T) {
 	for _, prof := range []string{"rigol", "siglent", "tektronix"} {
 		p, _, id := fakePlugin(t, prof)

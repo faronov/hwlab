@@ -54,6 +54,10 @@ type Profile struct {
 	// WaveformWidths lists the waveform_bits settings this profile decodes;
 	// empty means the profile has no width option and rejects it.
 	WaveformWidths []int
+	// WaveformLimit, when > 0, caps the points a waveform transfer reads.
+	// The summarized invoke path sets it so a SAFE call cannot pull a full
+	// deep record over USBTMC; the trace keeps its time base and start.
+	WaveformLimit int
 	// ErrorQuery is the error or event queue query; empty means
 	// :SYSTem:ERRor?.
 	ErrorQuery string
@@ -582,7 +586,11 @@ func dpoWaveform(i *Instrument, p *Profile, ch int) (*Waveform, error) {
 	if err != nil || rec <= 0 {
 		return nil, fmt.Errorf("record length %q is not a positive integer", strings.TrimSpace(recRaw))
 	}
-	if err := i.Command(fmt.Sprintf(":DATa:STOP %d", rec)); err != nil {
+	stop := rec
+	if p.WaveformLimit > 0 && p.WaveformLimit < stop {
+		stop = p.WaveformLimit
+	}
+	if err := i.Command(fmt.Sprintf(":DATa:STOP %d", stop)); err != nil {
 		return nil, err
 	}
 	pre, err := i.Query(":WFMOutpre?")
@@ -660,6 +668,9 @@ func dpoWaveform(i *Instrument, p *Profile, ch int) (*Waveform, error) {
 			}
 		}
 		w.Volts[k] = float32((float64(raw)-yoff)*ymul + yzero)
+	}
+	if stop < rec {
+		w.Note = fmt.Sprintf("first %d of %d points; use a capture for the full record", stop, rec)
 	}
 	return w, nil
 }
