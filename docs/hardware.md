@@ -447,9 +447,11 @@ last 20% of the record. Rigol and Siglent remain unvalidated end to end.
 - `query`, `query_binary` and all reads are safe and refuse anything that is not
   a query. `command`, `configure_channel`, `set_timebase`, `set_trigger` and
   `acquire` change the instrument and need `--yes`.
-- A capture writes `waveform-chN.csv`, optional `screenshot.*`, and analog
-  events that plot like any other analog stream. The `waveform` method returns
-  statistics and an envelope only; full data lives in artifacts.
+- A capture writes `waveform-chN.csv`, optional `screenshot.*`, and one
+  separate analog stream per channel with stream ID `analog-chN`
+  (`analog-ch1`, `analog-ch2`, ...; channels are never merged into one
+  stream). The events plot like any other analog stream. The `waveform` method
+  returns statistics and an envelope only; full data lives in artifacts.
 - Example: `examples/scpi-fake.yaml`.
 
 ## CMSIS-DAP probes

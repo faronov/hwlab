@@ -55,11 +55,13 @@ docs/notes/scpi-dpo2024b-results.md).
   LAN/VXI-11/mDNS discovery is not implemented.
 - **Capture is acquire-and-export, like Saleae, not a stream.** `trigger:
   single` arms the instrument and polls for a trigger (failing on timeout);
-  `none` reads whatever the instrument holds. Each channel becomes `AnalogBatch`
-  events (`CH<n>`, volts, sample period from the time axis, chunks of at most
-  50 000 samples) and a `waveform-chN.csv` artifact; `screenshot: true` adds an
-  image. Full waveforms are never returned from `Invoke`; the `waveform` method
-  returns statistics and a min/max envelope of at most 1000 buckets.
+  `none` reads whatever the instrument holds. Each channel becomes its own
+  analog stream `analog-chN` (one stream per channel, not merged) of
+  `AnalogBatch` events (`CH<n>`, volts, sample period from the time axis,
+  chunks of at most 50 000 samples) and a `waveform-chN.csv` artifact;
+  `screenshot: true` adds an image. Full waveforms are never returned from
+  `Invoke`; the `waveform` method returns statistics and a min/max envelope of
+  at most 1000 buckets.
 - **Honest clocks.** The instrument reports no acquisition timestamp. For
   `single` the event time is the host time the trigger was first seen plus the
   trace time axis; the lower error bound is the poll interval plus a measured
