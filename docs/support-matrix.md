@@ -702,7 +702,7 @@ Code, fixtures and passing tests are not hardware validation.
   - Oscilloscope.waveform at 125,000 points: single-channel statistics and 200-bucket envelope (16 ns/sample, vpp 5.16 V) and a four-channel call through the plugin API (vpp 5.12-5.20 V, 125,000 points each); the SAFE invoke path is capped at 125,000 points per channel on Tektronix (a 1,000,000-point record returned 125,000 points, 2 ns/sample, with a truncation note); before the cap a 1 Mpoint transfer took 2.54 s and the 1.25 Mpoint actual record was cut short at 5.7 s (event 410)
   - 16-bit average waveform transfer through SINGULAR_YT: 125,000 points, 306 distinct values, full record (use waveform_bits=16 in AVErage mode; the 8-bit average transfer pads the last 20% with a flat value)
   - acquisition modes: AVErage works after selecting the SINGULAR_YT composition; peak detect is available as COMPOSITE_ENV (PT_FMT ENV) in sample mode; ACQuire:MoDe HIRes is rejected with event 141
-  - capture acquire_mode/average_count: sets ACQuire:MoDe and ACQuire:NUMAVg (16 when average_count is omitted), restores both afterwards; average with trigger single and waveform_bits=16 gave 311 distinct values over the full 125,000-point record
+  - capture acquire_mode/average_count: sets ACQuire:MoDe and ACQuire:NUMAVg (16 when average_count is omitted), restores both afterwards; average with trigger single and waveform_bits=16 at counts 8, 16 and 32 gave 125,000 samples with 132, 200 and 318 distinct values and restored SAM/16
   - acquire_mode restore: the capture snapshots the raw vendor mode keyword and average count and restores them with SetAcquisitionRaw (keyword validated as a single SCPI token); tested with an unknown PEAK mode and average_count 32 -> restored PEAK/16, and on hardware average+single restoring SAM/16
   - concurrency: a per-device operation lock serialises invoke methods and the whole capture run (unit tests check waveform commands and capture-vs-invoke do not interleave); OpenUSBTMC takes an exclusive flock so a second process gets 'device is in use by another process', verified on hardware against a lock holder
   - coupling GND write: read back GND, flat trace (0.12 Vpp) under an AUTO sweep against 5.28 Vpp for the live DC input, then DC restored
@@ -716,6 +716,7 @@ Code, fixtures and passing tests are not hardware validation.
   - peak-detect envelope decoding (COMPOSITE_ENV min/max pairs are available but not decoded)
   - TIFF hardcopy transfer (the format is accepted and restored, but HARDCopy STARt returned no data and wedged USBTMC)
   - repeated full-record transfers (a second consecutive 1 Mpoint transfer wedged USBTMC; a reset is needed)
+  - average_count 64 and above (64 failed twice after ~12 s with 0 samples and wedged USBTMC; 8, 16 and 32 completed; the failing call is unknown because capture errors are swallowed)
 
 ### stlink — ST-LINK/V2 (V2J39S7) native SWD + generic Cortex-M + STM32 F1 flash (real) and F4 flash (simulated)
 

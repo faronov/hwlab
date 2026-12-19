@@ -762,6 +762,13 @@ before switching, and restores both afterwards through `SetAcquisitionRaw`
 name (for example a future `PEAK`) are written back verbatim, and a failed
 restore is reported rather than ignored.
 
+With `trigger: single`, `waveform_bits: 16` and the 125,000-point record,
+average captures at counts 8, 16 (default) and 32 completed with 125,000
+samples (132, 200 and 318 distinct values) and restored SAM/16 each time.
+`average_count: 64` failed twice after about 12 s with 0 samples and wedged
+USBTMC, needing a reset; the failing call is not known because the capture
+error is swallowed.
+
 ## Remaining unverified
 
 - DPO2000B models/options other than this DPO2024B v1.56.
@@ -772,6 +779,7 @@ restore is reported rather than ignored.
 - Peak-detect envelope decoding: `COMPOSITE_ENV` is available in sample mode as min/max pairs, but the profile does not decode it.
 - TIFF hardcopy transfer: `SAVe:IMAGe:FILEFormat TIFf` is accepted and restored, but `HARDCopy STARt` returned no data and wedged USBTMC.
 - Repeated full-record transfers: a second consecutive 1 Mpoint `Oscilloscope.waveform` wedged USBTMC and needed a physical reset.
+- `average_count` 64 and above: 64 failed twice after about 12 s with 0 samples and wedged USBTMC; 8, 16 and 32 completed on the same record.
 - Absolute accuracy against a calibrated source (the screen comparison above
   is consistency evidence, not calibration).
 
