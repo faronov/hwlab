@@ -757,6 +757,73 @@ func TestQueryRawUntil(t *testing.T) {
 	}
 }
 
+func TestReadBlockTerminatorTimeoutAccepted(t *testing.T) {
+	data := strings.Repeat("x", 100)
+	block := "#3100" + data
+	// The block reply has no trailing newline; the short read times out and
+	// the block is still accepted. The next reply starts with the late newline.
+	tr := &seqTransport{replies: []string{block, "\n", "OK\n"}}
+	i := NewInstrument(tr)
+	i.Timeout = 30 * time.Millisecond
+	got, _, err := i.QueryBinary(":CURVe?")
+	if err != nil || string(got) != data {
+		t.Fatalf("block: %d bytes %v", len(got), err)
+	}
+	if !i.pendingTerm {
+		t.Fatal("pendingTerm not set after terminator timeout")
+	}
+	line, err := i.Query("NEXT?")
+	if err != nil || line != "OK" {
+		t.Fatalf("next reply: %q %v", line, err)
+	}
+	if i.pendingTerm {
+		t.Fatal("pendingTerm not cleared")
+	}
+}
+
+type readStep struct {
+	data    string
+	timeout bool
+}
+
+type stepTransport struct{ steps []readStep }
+
+func (s *stepTransport) Write([]byte) error { return nil }
+func (s *stepTransport) Read(p []byte, _ time.Duration) (int, error) {
+	if len(s.steps) == 0 {
+		return 0, ErrTimeout
+	}
+	st := s.steps[0]
+	s.steps = s.steps[1:]
+	if st.timeout {
+		return 0, ErrTimeout
+	}
+	return copy(p, st.data), nil
+}
+func (s *stepTransport) Close() error     { return nil }
+func (s *stepTransport) Describe() string { return "steps" }
+
+func TestReadBlockStripsLateTerminatorBeforeNextBlock(t *testing.T) {
+	d1, d2 := strings.Repeat("a", 10), strings.Repeat("b", 10)
+	tr := &stepTransport{steps: []readStep{
+		{data: "#210" + d1},
+		{timeout: true},       // terminator read after the first block times out
+		{data: "\n#210" + d2}, // late terminator precedes the next block
+		{timeout: true},
+	}}
+	i := NewInstrument(tr)
+	i.Timeout = 30 * time.Millisecond
+	if g, _, err := i.QueryBinary("Q1?"); err != nil || string(g) != d1 {
+		t.Fatalf("first block: %q %v", g, err)
+	}
+	if !i.pendingTerm {
+		t.Fatal("pendingTerm not set after first block")
+	}
+	if g, _, err := i.QueryBinary("Q2?"); err != nil || string(g) != d2 {
+		t.Fatalf("second block: %q %v", g, err)
+	}
+}
+
 func TestDPOScreenshotWithoutTerminator(t *testing.T) {
 	want := fakePNG()
 	tr := &seqTransport{replies: []string{"PNG\n", "0\n", string(want)}}

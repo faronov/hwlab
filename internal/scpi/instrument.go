@@ -29,6 +29,9 @@ type Instrument struct {
 	t     Transport
 	buf   []byte
 	stale int
+	// pendingTerm is set when a binary block's trailing newline did not
+	// arrive in time; the next reply strips a leading terminator if it does.
+	pendingTerm bool
 }
 
 // NewInstrument wraps a transport. The instrument owns it from now on.
@@ -265,13 +268,15 @@ func (i *Instrument) more(deadline time.Time) error {
 
 func (i *Instrument) readLine(deadline time.Time) (string, error) {
 	for {
-		if k := bytes.IndexByte(i.buf, '\n'); k >= 0 {
-			line := string(i.buf[:k])
-			i.buf = i.buf[k+1:]
-			return strings.TrimRight(line, "\r"), nil
-		}
-		if len(i.buf) > maxLine {
-			return "", errors.New("reply line exceeds 1 MiB without a terminator")
+		if !i.skipStrayTerm() {
+			if k := bytes.IndexByte(i.buf, '\n'); k >= 0 {
+				line := string(i.buf[:k])
+				i.buf = i.buf[k+1:]
+				return strings.TrimRight(line, "\r"), nil
+			}
+			if len(i.buf) > maxLine {
+				return "", errors.New("reply line exceeds 1 MiB without a terminator")
+			}
 		}
 		if err := i.more(deadline); err != nil {
 			return "", err
@@ -289,12 +294,17 @@ func (i *Instrument) need(n int, deadline time.Time) error {
 }
 
 func (i *Instrument) readBlock(deadline time.Time) ([]byte, string, error) {
-	for bytes.IndexByte(i.buf, '#') < 0 {
-		if len(i.buf) > maxScan {
-			return nil, "", fmt.Errorf("reply is not a binary block (no \"#\" in the first %d bytes: %q)", maxScan, printable(i.buf))
-		}
-		if k := bytes.IndexByte(i.buf, '\n'); k >= 0 {
-			return nil, "", fmt.Errorf("reply is not a binary block: %q", printable(i.buf[:k]))
+	for {
+		if !i.skipStrayTerm() {
+			if bytes.IndexByte(i.buf, '#') >= 0 {
+				break
+			}
+			if len(i.buf) > maxScan {
+				return nil, "", fmt.Errorf("reply is not a binary block (no \"#\" in the first %d bytes: %q)", maxScan, printable(i.buf))
+			}
+			if k := bytes.IndexByte(i.buf, '\n'); k >= 0 {
+				return nil, "", fmt.Errorf("reply is not a binary block: %q", printable(i.buf[:k]))
+			}
 		}
 		if err := i.more(deadline); err != nil {
 			return nil, "", err
@@ -332,21 +342,56 @@ func (i *Instrument) readBlock(deadline time.Time) ([]byte, string, error) {
 	}
 	data := append([]byte(nil), i.buf[:size]...)
 	i.buf = i.buf[size:]
-	// Consume the message terminator so the stream stays in step.
+	i.consumeTerminator(deadline)
+	return data, prefix, nil
+}
+
+// trimTerm consumes leading CR/LF bytes of the read buffer.
+func (i *Instrument) trimTerm() {
+	for len(i.buf) > 0 && (i.buf[0] == '\r' || i.buf[0] == '\n') {
+		i.buf = i.buf[1:]
+	}
+}
+
+// skipStrayTerm discards a terminator left over from an earlier binary block
+// whose terminator read timed out. It reports true while the pending
+// terminator still hides the start of the reply (the buffer is empty).
+func (i *Instrument) skipStrayTerm() bool {
+	if !i.pendingTerm {
+		return false
+	}
+	i.trimTerm()
 	if len(i.buf) == 0 {
+		return true
+	}
+	i.pendingTerm = false
+	return false
+}
+
+// consumeTerminator removes the CR/LF that ends a binary block reply. The
+// scope sends it as a short message after the block data and it is usually
+// already buffered; the short read is bounded by 150 ms and the query
+// deadline. A timeout is not an error: the block is complete and the caller
+// keeps it. If the terminator arrives later, pendingTerm makes the next reply
+// strip it instead of mistaking it for data.
+func (i *Instrument) consumeTerminator(deadline time.Time) {
+	i.trimTerm()
+	if len(i.buf) > 0 {
+		return
+	}
+	if time.Now().Before(deadline) {
 		short := time.Now().Add(150 * time.Millisecond)
 		if short.After(deadline) {
 			short = deadline
 		}
-		_ = i.more(short)
+		if err := i.more(short); err == nil || len(i.buf) > 0 {
+			i.trimTerm()
+			if len(i.buf) > 0 {
+				return
+			}
+		}
 	}
-	if len(i.buf) > 0 && i.buf[0] == '\r' {
-		i.buf = i.buf[1:]
-	}
-	if len(i.buf) > 0 && i.buf[0] == '\n' {
-		i.buf = i.buf[1:]
-	}
-	return data, prefix, nil
+	i.pendingTerm = true
 }
 
 func printable(b []byte) string {

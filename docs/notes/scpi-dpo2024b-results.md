@@ -335,6 +335,16 @@ after every screenshot; the reader now consumes the terminator, and the queue
 is empty after a capture. If a reply ends at IEND without ever sending the
 terminator, the read timeout accepts the complete image instead of failing.
 
+`readBlock` (the `QueryBinary` path used by `CURVe?`) is hardened the same
+way: the short read for the trailing newline trims CR/LF bytes, a timeout
+still returns the completed block, and a late terminator sets a pending flag
+so the next text or block reply strips it instead of treating it as data.
+Skipping the terminator read altogether is not safe on this scope: a block
+left without its newline makes it queue event 200 ("Waveform transfer
+aborted; :CURVe?") and event 410 ("Query INTERRUPTED"). `FIONREAD` is not
+supported by the usbtmc device, so the newline cannot be checked without
+reading it.
+
 ### Screenshot formats
 
 `SAVe:IMAGe:FILEFormat` accepts PNG, BMP and TIFf. The profile always
