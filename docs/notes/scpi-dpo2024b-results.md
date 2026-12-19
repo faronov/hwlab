@@ -357,11 +357,17 @@ format set to BMP:
                         declared size 224,694
 format set to TIF:
   capture -> screenshot.png (480x234), format restored to TIF
-  raw HARDCopy STARt -> 0 bytes, EOF; USBTMC then wedged until a reset
+  raw HARDCopy STARt with exact TIFF-length predicate ->
+      337,140 bytes, big-endian "MM\0*", 480x234 RGB, 2/2 reads in ~1.1 s,
+      format restored to PNG, *IDN? answered afterwards
+  raw HARDCopy STARt with QueryRaw (idle read after the bytes) ->
+      337,141 bytes including the trailing newline, then USBTMC wedged
 ```
 
-So BMP works over the interface, while a TIFF hardcopy produced no data on
-this unit and is not used; the profile stays PNG-only.
+So BMP works over the interface and TIFF is also valid when read with an
+exact TIFF end predicate (`QueryRawUntilAccept` parsing the IFD's
+StripOffsets/StripByteCounts). An idle read after the TIFF bytes still
+wedges USBTMC, so the profile stays PNG-only and does not expose TIFF.
 
 ### Waveform method
 
@@ -625,29 +631,53 @@ average + single, 16-bit: 125,000 points, 230 distinct values, mode
 The completion wait runs before the timestamp anchor is used for the trace,
 so it does not shift the recorded time axis.
 
-### Remaining full-record limitation
+### Full-record limit and timebase dependence
 
-CH1-CH4 at **1,250,000 points** is not selectable on this unit in the current
-four-channel state: setting `HORizontal:RECOrdlength 1250000` is coerced back
-to `1000000` (observed after a reset). An earlier 1.25 Mpoint four-channel
-attempt was accepted but stored only CH1 before wedging. Use CH1-CH4 at
-1,000,000 points, CH1-CH3 at 1,250,000 points, or CH1-CH4 at 125,000 points.
+At 200 us/div with four channels enabled, setting
+`HORizontal:RECOrdlength 1250000` was coerced back to `1000000` on all 20
+attempts of a repeat loop (the earlier 1.25 Mpoint four-channel attempt also
+stored only CH1 before wedging). At that coerced 1,000,000-point record the
+20-capture loop gave 17 full four-channel captures (4,000,000 samples each,
+four CSVs, ~12.5 s average) and 3 channel-read stalls (1,000,000 samples/CH1
+only, 0 samples, and 3,000,000 samples missing CH4); all 3 recovered on
+probe 1, no physical reset.
+
+At 1 ms/div (`HORizontal:SCAle 1.0000E-3`, a 10 ms window), the same
+`1250000` setting read back `1250000` / `ACQLENGTH 1.2500E+6` with all four
+channels enabled. A 20-capture CH1-CH4 1.25 Mpoint run at 1 ms/div gave 13
+full captures (5,000,000 samples each, all four CSVs) and 7 interrupted by
+channel-read stalls, all recovered on probe 1; no physical reset. Use
+CH1-CH4 at 1,250,000 points at 1 ms/div, or 1,000,000 points at faster
+timebases.
 
 ### Long-transfer resilience
 
-Repeating a full-record transfer did not survive a second attempt:
+Before the read cap and recovery, repeating a full-record transfer did not
+survive a second attempt: a 1 Mpoint capture loop completed 2 then 3
+captures before failing with 0 samples and wedging USBTMC. Retested with the
+4000-byte read cap and abort/CLEAR recovery:
 
-```text
-1st: set REC 1,000,000, single, waveform -> 1,000,000 points, 2 ns, OK
-2nd: set REC 1,000,000, single, waveform -> no reply; *IDN? timed out
-```
+- Repeated 1 Mpoint captures, CH1, 8-bit: 8 attempts gave 7 passes (3.6-3.7 s
+  each) and #4 failed with 0 samples after 7.6 s; it recovered on probe 1 and
+  the following captures passed.
+- Repeated 1 Mpoint captures, CH1, 16-bit: 8/8 passed (5.5-5.6 s each).
+- 1.25 Mpoint CH1-CH3: 3/3 captures passed in 11.2-11.4 s each, returning
+  3,750,000 samples and all three waveform CSVs.
+- 1.25 Mpoint CH1-CH4 at 1 ms/div: 20 attempts gave 13 complete captures
+  (~15.0 s each, 5,000,000 samples, four CSVs) and 7 interrupted by the usual
+  channel-read stall (2 returned 0 samples, 4 stopped after CH3/3,750,000
+  samples, 1 stopped after CH2/2,500,000 samples); every interrupted capture
+  recovered on probe 1 and later captures passed, with record length staying
+  1,250,000 and no physical reset.
+- CH1-CH4 at 200 us/div with `RECOrdlength 1250000` requested before every
+  attempt: all 20 read back `1000000` (coerced; ACQLENGTH 1.0000E+6). The 20
+  attempts at that record gave 17 complete four-channel captures
+  (4,000,000 samples, four CSVs, ~12.5 s average) and 3 channel-read stalls
+  (1,000,000/CH1 only, 0, and 3,000,000 missing CH4); all 3 recovered on
+  probe 1, no physical reset. The interrupted sessions still printed
+  `status: complete` with fewer channels/artifacts because the SDK drops the
+  capture error when a result exists.
 
-A single 1 Mpoint transfer can succeed (2.54 s), but repeated ones wedge:
-after resets, a 1 Mpoint capture loop completed 2 and then 3 captures before
-the next failed with 0 samples (the session reported `complete` and the error
-was swallowed) and left USBTMC unresponsive, needing a physical reset. A
-single retry after one such reset succeeded with 1,000,000 samples in 2.88 s.
-Large transfers are therefore intermittent rather than reliably repeatable.
 Record length and the session settings were restored to 125,000 points,
 200 us/div, offset -136 us, CH1 rising 3 V normal.
 
@@ -792,6 +822,11 @@ gave 197 passing captures and 3 capture failures (iterations 105, 148 and
 reset. Combined recovery stress across the four 200-iteration runs: 785
 passing captures, 15 failures, 15/15 recovered.
 
+A 50-capture loop with `screenshot: true` (16-bit, trigger single, 125,000
+points) passed 50/50 in 2.68-2.91 s per capture (mean 2.75 s); every run
+produced `screenshot.png` and `waveform-ch1.csv`, sampled PNG headers were
+valid, the queue ended clean and no recovery was needed.
+
 ### 16-bit waveform transfer
 
 A `waveform_bits: 16` option was added to the device config (Tektronix only,
@@ -900,21 +935,27 @@ A second matrix covered timebase and CH1 vertical scale:
   `Device sent reply with wrong MsgID: 255 != 2`, then `Unable to send data,
   error -110` for all later writes: the scope sent a malformed USBTMC reply
   and the kernel driver stopped talking to it until a USB reset.
-- `average_count: 64` failed twice after about 12 s with 0 samples and
-  wedged USBTMC, needing a reset; the failing call is not known because the
-  capture error is swallowed.
+- `average_count: 64` failed twice before the read cap/recovery (about 12 s,
+  0 samples, wedged USBTMC, the capture error is swallowed). Retested with
+  the cap and recovery: 64, 128 and 256 each passed 3/3 with trigger single,
+  `waveform_bits: 16` and 125,000 points, restoring SAM/16 each time
+  (64: 6.5-6.6 s, 724-731 distinct values; 128: 10.8 s, 681-691 distinct;
+  256: 19.3-19.4 s, 645-659 distinct, min/max -0.004..5.093 V). 512 was then
+  tested 20 times: 20/20 passed in 36.4-36.7 s with 125,000 samples and
+  580-598 distinct values (min/max -0.009..5.098 V), restoring SAM/16 each
+  time.
 
 ## Remaining unverified
 
 - DPO2000B models/options other than this DPO2024B v1.56.
-- CH1-CH4 at 1.25 Mpoints (not selectable: 1,250,000 is coerced to 1,000,000
-  with four channels, and the earlier accepted attempt stored only CH1).
+- CH1-CH4 at 1.25 Mpoints at timebases faster than 1 ms/div (at 200 us/div the
+  record length is coerced to 1,000,000; 1 ms/div was verified).
 - Deep memory beyond 1.25 Mpoints.
 - Trigger types other than edge through the plugin: the instrument accepts `PULSe`, `LOGic` and `VIDeo`, but the profile exposes edge only and `Oscilloscope.trigger` does not report the active type.
 - Peak-detect envelope decoding: `COMPOSITE_ENV` is available in sample mode as min/max pairs, but the profile does not decode it.
-- TIFF hardcopy transfer: `SAVe:IMAGe:FILEFormat TIFf` is accepted and restored, but `HARDCopy STARt` returned no data and wedged USBTMC.
-- Repeated full-record transfers: a second consecutive 1 Mpoint `Oscilloscope.waveform` wedged USBTMC and needed a physical reset.
-- `average_count` 64 and above: 64 failed twice after about 12 s with 0 samples and wedged USBTMC; 8, 16 and 32 completed on the same record.
+- TIFF hardcopy is not exposed by the profile (PNG-only): raw `HARDCopy STARt` returns a valid 337,140-byte TIFF with an exact end predicate (2/2), while an idle read (`QueryRaw`) after the bytes still wedges USBTMC.
+- Repeated four-channel 1 Mpoint captures at 200 us/div were not rerun (the earlier single capture passed; CH1 1 Mpoint repeated and CH1-CH4 1.25 Mpoint repeated at 1 ms/div were retested above).
+- Capture-level channel errors are dropped by the SDK stop path, so a session that loses a channel reports `status: complete` with fewer streams/artifacts (seen in the four-channel 1.25 Mpoint loop).
 - Intermittent capture-time USBTMC stalls: with 32 KiB reads, average/16 at 400 us/div and 2 V/div failed twice with 0 samples (8.3-8.7 s), and repeated captures wedged on the second capture with a wrong USBTMC MsgID (255 != 2) from the scope; the 4000-byte read cap avoided the wrong-MsgID path in 346/348 captures, but rare bulk-transfer stalls remained. Recovery via `USBTMC_IOCTL_ABORT_BULK_IN` + `USBTMC_IOCTL_CLEAR` restored the device after all 15 failures in four 200-iteration recovery runs (USB3-socket hub path: 198 passed + 2 recovered; direct USB2 port `1-10`: 196 passed + 4 recovered, then 194 passed + 6 recovered; USB2 via 7-port hub `1-12.7`: 197 passed + 3 recovered; no physical reset). Buffer-size sweep results: 4096 gave 26/40 passes with 14/14 recovered; 8192, 16384 and 32768 each hit unrecoverable `SPLIT_IN_PROGRESS`/broken-pipe states on their 7th/11th/5th iteration, needing a physical cold USB reset. The timed-out capture or query itself still fails and must be retried; sustained runs beyond 200 iterations, other USB ports/hubs, and other recovery modes are not verified.
 - Absolute accuracy against a calibrated source (the screen comparison above
   is consistency evidence, not calibration).
