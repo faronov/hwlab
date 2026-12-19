@@ -240,8 +240,29 @@ func (p *Plugin) connect(e Entry, o options) (*device, error) {
 		}
 		prof = pr
 	}
-	if o.waveformBits == 16 {
-		prof.WaveformBits = 16
+	if len(prof.WaveformWidths) > 0 {
+		// WaveformWidths[0] is the profile default (8 for Tektronix). Copy the
+		// profile: profiles are shared singletons and the width is per device.
+		cp := *prof
+		if o.waveformBits == 0 {
+			cp.WaveformBits = prof.WaveformWidths[0]
+		} else {
+			supported := false
+			for _, w := range prof.WaveformWidths {
+				if w == o.waveformBits {
+					supported = true
+				}
+			}
+			if !supported {
+				_ = inst.Close()
+				return nil, status.Errorf(codes.InvalidArgument, "waveform_bits %d is not supported by the %s profile", o.waveformBits, prof.ID)
+			}
+			cp.WaveformBits = o.waveformBits
+		}
+		prof = &cp
+	} else if o.waveformBits != 0 {
+		_ = inst.Close()
+		return nil, status.Errorf(codes.InvalidArgument, "waveform_bits %d is not supported by the %s profile", o.waveformBits, prof.ID)
 	}
 	return &device{id: e.ID, entry: e, inst: inst, idn: idn, scope: scpi.NewScope(inst, prof, o.channels), opts: o}, nil
 }

@@ -341,6 +341,54 @@ func TestWaveformBitsOption(t *testing.T) {
 	if d == nil || d.scope.P.WaveformBits != 16 {
 		t.Fatalf("profile bits: %+v", d)
 	}
+	if scpi.Tektronix().WaveformBits != 0 {
+		t.Fatal("shared Tektronix profile was mutated")
+	}
+	if err := p.OpenDevice(context.Background(), id, map[string]any{"waveform_bits": 8.0}); err != nil {
+		t.Fatalf("Tektronix waveform_bits 8: %v", err)
+	}
+	if err := p.OpenDevice(context.Background(), id, nil); err != nil {
+		t.Fatal(err)
+	}
+	if d := p.device(id); d == nil || d.scope.P.WaveformBits != 8 {
+		t.Fatalf("default Tektronix width: %+v", d)
+	}
+	if scpi.Tektronix().WaveformBits != 0 {
+		t.Fatal("shared Tektronix profile was mutated")
+	}
+	// Profiles that do not decode the width reject the option instead of
+	// recording attributes the transfer does not honour.
+	for _, prof := range []string{"rigol", "siglent", "generic"} {
+		for _, bits := range []float64{16.0, 8.0} {
+			fp, _, fid := fakePlugin(t, prof)
+			err := fp.OpenDevice(context.Background(), fid, map[string]any{"waveform_bits": bits})
+			if status.Code(err) != codes.InvalidArgument {
+				t.Errorf("%s waveform_bits %v: err %v, want InvalidArgument", prof, bits, err)
+			}
+		}
+	}
+}
+
+func TestCaptureDefaultWaveformBits(t *testing.T) {
+	p, _, id := fakePlugin(t, "tektronix")
+	if err := p.OpenDevice(context.Background(), id, nil); err != nil {
+		t.Fatal(err)
+	}
+	sink := pluginsdk.NewTestSink(16)
+	c, start, err := p.StartCapture(context.Background(), pluginsdk.CaptureRequest{
+		DeviceID: id, CaptureID: "c1",
+		Config:      map[string]any{"channels": []any{1.0}, "trigger": "none"},
+		ArtifactDir: t.TempDir(), Clock: pluginsdk.NewClock(1_000),
+	}, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if len(start.Streams) != 1 || start.Streams[0].Attributes["waveform_bits"] != "8" {
+		t.Fatalf("stream attributes: %+v", start.Streams)
+	}
 }
 
 func TestCaptureValidation(t *testing.T) {

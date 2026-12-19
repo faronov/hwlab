@@ -643,8 +643,12 @@ duration.
 
 ### 16-bit waveform transfer
 
-A `waveform_bits: 16` option was added to the capture config. In sample mode
-the instrument returns a valid 16-bit RP-binary block:
+A `waveform_bits: 16` option was added to the device config (Tektronix only,
+default 8; the Rigol, Siglent and generic profiles reject `waveform_bits`
+instead of recording an attribute their transfer does not honour). Stream
+attributes record the effective width, including the default `8` when the
+option is omitted. In sample mode the instrument returns a valid 16-bit
+RP-binary block:
 
 ```text
 :WFMOutpre:BYT_Nr? -> 2

@@ -51,6 +51,9 @@ type Profile struct {
 	// means the profile default (8 for Tektronix). Only profiles that decode the
 	// width themselves use it.
 	WaveformBits int
+	// WaveformWidths lists the waveform_bits settings this profile decodes;
+	// empty means the profile has no width option and rejects it.
+	WaveformWidths []int
 	// ErrorQuery is the error or event queue query; empty means
 	// :SYSTem:ERRor?.
 	ErrorQuery string
@@ -397,8 +400,9 @@ func Tektronix() *Profile {
 				";:MEASUrement:IMMed:VALue?"
 		},
 
-		Waveform:   dpoWaveform,
-		Screenshot: dpoScreenshot,
+		Waveform:       dpoWaveform,
+		Screenshot:     dpoScreenshot,
+		WaveformWidths: []int{8, 16},
 	}
 }
 

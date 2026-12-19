@@ -437,7 +437,7 @@ last 20% of the record. Rigol and Siglent remain unvalidated end to end.
   `fake-<profile>`. `hwlab devices` shows them as `scpi/<name>`.
 - Device config: `timeout_ms`, `profile` (`rigol`, `siglent`, `tektronix`,
   `generic`; default detected from `*IDN?`), `channel_count`, `waveform_bits`
-  (`8` or `16`). Capture config: `channels`, `trigger` (`none` reads the
+  (`8` or `16`; Tektronix only, default 8, other profiles reject it). Capture config: `channels`, `trigger` (`none` reads the
   instrument's current memory, `single` arms and waits), `trigger_timeout_s`,
   `waveform`, `screenshot`. Tektronix screenshots use `HARDCopy STARt` and need
   no USB drive. Capture can also set the acquisition mode: `acquire_mode`
