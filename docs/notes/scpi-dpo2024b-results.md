@@ -278,6 +278,12 @@ pulse_width      480.4555 us
 neg_pulse_width  479.8626 us
 ```
 
+`vrms` was measured as `CRMs` (cycle RMS) in that run. The Tektronix profile
+now maps `vrms` to `RMS` (whole record), matching the Rigol/Siglent profiles
+and the offline `rms_v` statistic; on the same signal hardware reported
+`RMS` 3.3701 V against `CRMs` 3.4359 V, and `Oscilloscope.measure vrms`
+afterwards returned 3.3536 V with `MEASUrement:IMMed:TYPe?` = `RMS`.
+
 All returned valid values and agree with each other (Vpp 5.16 V, period about
 960 us). Two side effects were observed:
 

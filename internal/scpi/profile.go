@@ -393,7 +393,7 @@ func Tektronix() *Profile {
 		},
 
 		Measures: map[string]string{
-			"vpp": "PK2Pk", "vmax": "MAXimum", "vmin": "MINImum", "vavg": "MEAN", "vrms": "CRMs",
+			"vpp": "PK2Pk", "vmax": "MAXimum", "vmin": "MINImum", "vavg": "MEAN", "vrms": "RMS",
 			"frequency": "FREQuency", "period": "PERIod", "rise_time": "RISe", "fall_time": "FALL",
 			"pulse_width": "PWIdth", "neg_pulse_width": "NWIdth", "duty": "PDUty",
 		},

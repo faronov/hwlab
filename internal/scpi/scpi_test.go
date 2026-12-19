@@ -209,6 +209,30 @@ func TestQueryRawIdle(t *testing.T) {
 	}
 }
 
+func TestVRMSMapping(t *testing.T) {
+	for _, c := range []struct {
+		p   *Profile
+		typ string
+	}{
+		{Rigol(), "ITEM? VRMS"},
+		{Siglent(), "VALue? RMS"},
+		{Tektronix(), "TYPe RMS"},
+	} {
+		s, f := fakeScope(t, c.p)
+		m, err := s.Measure("vrms", 1)
+		if err != nil || m["valid"] != true {
+			t.Fatalf("%s: %v %v", c.p.ID, m, err)
+		}
+		log := strings.Join(f.Log(), "\n")
+		if !strings.Contains(log, c.typ) {
+			t.Errorf("%s: vrms did not use %q:\n%s", c.p.ID, c.typ, log)
+		}
+		if c.p.ID == "tektronix" && strings.Contains(log, "CRMs") {
+			t.Errorf("tektronix vrms still requests cycle RMS:\n%s", log)
+		}
+	}
+}
+
 func TestGenericErrorQueue(t *testing.T) {
 	s, _ := fakeScope(t, Generic())
 	if code, msg, err := s.ErrorQueue(); err != nil || code != 0 {
