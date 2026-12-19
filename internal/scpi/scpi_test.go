@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -1023,6 +1025,40 @@ func (s *seqTransport) Read(p []byte, _ time.Duration) (int, error) {
 }
 func (s *seqTransport) Close() error     { return nil }
 func (s *seqTransport) Describe() string { return "seq" }
+
+func TestUSBTMCLock(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("usbtmc flock is Linux only")
+	}
+	path := filepath.Join(t.TempDir(), "usbtmc")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lockUSBTMC(a); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lockUSBTMC(b); err == nil || !strings.Contains(err.Error(), "in use") {
+		t.Fatalf("second lock: %v", err)
+	}
+	_ = b.Close()
+	_ = a.Close()
+	c, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lockUSBTMC(c); err != nil {
+		t.Fatalf("lock after close: %v", err)
+	}
+	_ = c.Close()
+}
 
 func TestTCPTransport(t *testing.T) {
 	f := NewFake(Rigol())

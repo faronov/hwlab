@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -441,6 +442,126 @@ func TestCaptureDefaultWaveformBits(t *testing.T) {
 	}
 	if len(start.Streams) != 1 || start.Streams[0].Attributes["waveform_bits"] != "8" {
 		t.Fatalf("stream attributes: %+v", start.Streams)
+	}
+}
+
+type slowTransport struct {
+	t scpi.Transport
+	d time.Duration
+}
+
+func (s *slowTransport) Write(p []byte) error { time.Sleep(s.d); return s.t.Write(p) }
+func (s *slowTransport) Read(p []byte, timeout time.Duration) (int, error) {
+	return s.t.Read(p, timeout)
+}
+func (s *slowTransport) Close() error     { return s.t.Close() }
+func (s *slowTransport) Describe() string { return s.t.Describe() }
+
+func TestConcurrentInvokesAreSerialised(t *testing.T) {
+	pr, _ := scpi.ProfileByID("tektronix")
+	f := scpi.NewFake(pr)
+	t.Cleanup(f.Close)
+	id := "fake-serial"
+	list := func() ([]Entry, error) { return []Entry{{ID: id, Source: "fake", Fake: f}}, nil }
+	open := func(e Entry, _ time.Duration) (scpi.Transport, error) {
+		return &slowTransport{t: e.Fake.Dial(), d: 200 * time.Microsecond}, nil
+	}
+	p := NewWith(list, open)
+	if err := p.OpenDevice(context.Background(), id, nil); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for _, ch := range []float64{1, 2} {
+		wg.Add(1)
+		go func(ch float64) {
+			defer wg.Done()
+			_, err := invoke(t, p, id, pluginv1.CapOscilloscope, "waveform", map[string]any{"channel": ch, "points": 5})
+			errs <- err
+		}(ch)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines := f.Log()
+	src1, src2 := -1, -1
+	var curves []int
+	for i, ln := range lines {
+		switch {
+		case strings.Contains(ln, ":DATa:SOUrce CH1"):
+			src1 = i
+		case strings.Contains(ln, ":DATa:SOUrce CH2"):
+			src2 = i
+		case strings.Contains(ln, ":CURVe?"):
+			curves = append(curves, i)
+		}
+	}
+	if src1 < 0 || src2 < 0 || len(curves) < 2 {
+		t.Fatalf("unexpected commands: %q", lines)
+	}
+	first, second := src1, src2
+	if second < first {
+		first, second = second, first
+	}
+	if first >= second || curves[0] >= second {
+		t.Fatalf("waveform sequences interleaved (sources %d/%d, curves %v):\n%s", src1, src2, curves, strings.Join(lines, "\n"))
+	}
+}
+
+func TestCaptureBlocksInvoke(t *testing.T) {
+	pr, _ := scpi.ProfileByID("tektronix")
+	f := scpi.NewFake(pr)
+	t.Cleanup(f.Close)
+	id := "fake-cap-serial"
+	list := func() ([]Entry, error) { return []Entry{{ID: id, Source: "fake", Fake: f}}, nil }
+	open := func(e Entry, _ time.Duration) (scpi.Transport, error) {
+		return &slowTransport{t: e.Fake.Dial(), d: 200 * time.Microsecond}, nil
+	}
+	p := NewWith(list, open)
+	if err := p.OpenDevice(context.Background(), id, nil); err != nil {
+		t.Fatal(err)
+	}
+	sink := pluginsdk.NewTestSink(16)
+	c, _, err := p.StartCapture(context.Background(), pluginsdk.CaptureRequest{
+		DeviceID: id, CaptureID: "c1",
+		Config:      map[string]any{"channels": []any{1.0}, "trigger": "none"},
+		ArtifactDir: t.TempDir(), Clock: pluginsdk.NewClock(1_000),
+	}, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := invoke(t, p, id, pluginv1.CapOscilloscope, "waveform", map[string]any{"channel": 2, "points": 5})
+		done <- err
+	}()
+	if err := c.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	lines := f.Log()
+	src1, src2, curve1 := -1, -1, -1
+	for i, ln := range lines {
+		switch {
+		case strings.Contains(ln, ":DATa:SOUrce CH1"):
+			src1 = i
+		case strings.Contains(ln, ":DATa:SOUrce CH2"):
+			src2 = i
+		case strings.Contains(ln, ":CURVe?") && curve1 < 0:
+			curve1 = i
+		}
+	}
+	if src1 < 0 || src2 < 0 || curve1 < 0 {
+		t.Fatalf("unexpected commands: %q", lines)
+	}
+	if !(src1 < curve1 && curve1 < src2) {
+		t.Fatalf("capture and invoke interleaved (ch1 %d, curve %d, ch2 %d):\n%s", src1, curve1, src2, strings.Join(lines, "\n"))
 	}
 }
 

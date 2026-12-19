@@ -136,13 +136,16 @@ type fileTransport struct {
 	desc string
 }
 
-// OpenUSBTMC opens a Linux usbtmc device node. The driver applies its own
-// read timeout, so Read ignores the requested one when the node cannot set
-// deadlines.
+// OpenUSBTMC opens a Linux usbtmc device node and locks it exclusively so a
+// second process cannot interleave commands on the same instrument.
 func OpenUSBTMC(path string) (Transport, error) {
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		return nil, err
+	}
+	if err := lockUSBTMC(f); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return &fileTransport{f: f, desc: "usbtmc:" + path}, nil
 }

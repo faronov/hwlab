@@ -187,6 +187,9 @@ func (p *Plugin) StartCapture(ctx context.Context, req pluginsdk.CaptureRequest,
 	d.cap = c
 	d.mu.Unlock()
 
+	// Hold the operation lock for the whole capture so invokes cannot
+	// interleave with its multi-command waveform sequences.
+	d.op.Lock()
 	go c.run(ctx)
 
 	attrs := map[string]string{"profile": d.scope.P.ID, "profile_validated": fmt.Sprint(d.scope.P.Validated && !c.synth), "unit": "V"}
@@ -219,6 +222,7 @@ func (c *capture) run(ctx context.Context) {
 		}
 		c.dev.mu.Unlock()
 		c.release()
+		c.dev.op.Unlock()
 	}()
 	sc := c.dev.scope
 	ref := c.req.Clock.Now()

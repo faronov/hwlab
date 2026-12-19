@@ -170,6 +170,8 @@ func (p *Plugin) Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (*plug
 		return nil, err
 	}
 	defer release()
+	d.op.Lock()
+	defer d.op.Unlock()
 
 	var res map[string]any
 	switch req.GetCapability() + "." + req.GetMethod() {

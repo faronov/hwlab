@@ -64,6 +64,10 @@ type device struct {
 	scope *scpi.Scope
 	opts  options
 
+	// op serialises every instrument operation for this device, including
+	// whole multi-command waveform sequences and a running capture, so two
+	// invokes or a capture and an invoke cannot interleave commands.
+	op  sync.Mutex
 	mu  sync.Mutex // guards cap
 	cap *capture
 }
@@ -286,7 +290,9 @@ func (p *Plugin) OpenDevice(_ context.Context, id string, cfg map[string]any) er
 	p.devs[id] = d
 	p.mu.Unlock()
 	if old != nil {
+		old.op.Lock()
 		_ = old.inst.Close()
+		old.op.Unlock()
 	}
 	return nil
 }
@@ -298,6 +304,8 @@ func (p *Plugin) CloseDevice(_ context.Context, id string) error {
 	delete(p.devs, id)
 	p.mu.Unlock()
 	if d != nil {
+		d.op.Lock()
+		defer d.op.Unlock()
 		return d.inst.Close()
 	}
 	return nil
