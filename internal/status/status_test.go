@@ -37,6 +37,46 @@ func TestRegistryHasNoOverclaim(t *testing.T) {
 	}
 }
 
+// Tektronix has hardware evidence on one DPO2024B, but the Rigol and Siglent
+// profiles share the SCPI plugin and must stay simulator-only: removing scpi
+// from the generic overclaim list must not let them claim hardware validation.
+func TestSCPIOnlyTektronixClaimsHardware(t *testing.T) {
+	e, ok := Lookup("scpi")
+	if !ok {
+		t.Fatal("scpi missing")
+	}
+	seen := map[string]bool{}
+	for _, b := range e.Backends {
+		hw := b.Validation == ValHardware || b.Validation == ValHardwarePartial
+		switch {
+		case strings.HasPrefix(b.Name, "Rigol"):
+			seen["Rigol"] = true
+			if hw || b.Fixture != FixtureSynthetic {
+				t.Errorf("%s claims validation %q fixture %q; only the simulator ran", b.Name, b.Validation, b.Fixture)
+			}
+		case strings.HasPrefix(b.Name, "Siglent"):
+			seen["Siglent"] = true
+			if hw || b.Fixture != FixtureSynthetic {
+				t.Errorf("%s claims validation %q fixture %q; only the simulator ran", b.Name, b.Validation, b.Fixture)
+			}
+		case strings.HasPrefix(b.Name, "Tektronix"):
+			seen["Tektronix"] = true
+			if b.Validation != ValHardwarePartial {
+				t.Errorf("%s validation = %q, want %q", b.Name, b.Validation, ValHardwarePartial)
+			}
+		default:
+			if hw {
+				t.Errorf("%s claims validation %q without hardware evidence", b.Name, b.Validation)
+			}
+		}
+	}
+	for _, name := range []string{"Rigol", "Siglent", "Tektronix"} {
+		if !seen[name] {
+			t.Errorf("%s profile missing from the scpi entry", name)
+		}
+	}
+}
+
 // FTDI is validated on one adapter with no JTAG target attached: the scan and
 // every target-level claim must stay unverified.
 func TestFTDIDoesNotClaimTargetScan(t *testing.T) {
