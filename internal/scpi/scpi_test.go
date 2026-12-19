@@ -1060,6 +1060,45 @@ func TestUSBTMCLock(t *testing.T) {
 	_ = c.Close()
 }
 
+func TestFileTransportReadChunkCap(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	payload := make([]byte, 3*usbtmcReadChunk)
+	for i := range payload {
+		payload[i] = byte(i)
+	}
+	if _, err := w.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	tr := &fileTransport{f: r}
+	buf := make([]byte, 32<<10)
+	n, err := tr.Read(buf, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != usbtmcReadChunk {
+		t.Fatalf("Read returned %d bytes, want capped %d", n, usbtmcReadChunk)
+	}
+}
+
+func TestUSBTMCRecoveryIoctlOnRegularFile(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("usbtmc ioctls are Linux only")
+	}
+	f, err := os.CreateTemp(t.TempDir(), "usbtmc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := recoverUSBTMC(f); err == nil {
+		t.Fatal("recoverUSBTMC on a regular file returned nil error")
+	}
+}
+
 func TestTCPTransport(t *testing.T) {
 	f := NewFake(Rigol())
 	defer f.Close()

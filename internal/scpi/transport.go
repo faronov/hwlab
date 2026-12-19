@@ -152,6 +152,9 @@ func OpenUSBTMC(path string) (Transport, error) {
 
 func (t *fileTransport) Write(p []byte) error {
 	_, err := t.f.Write(p)
+	if err != nil && !errors.Is(err, os.ErrClosed) {
+		_ = recoverUSBTMC(t.f)
+	}
 	return err
 }
 
@@ -161,11 +164,28 @@ func isReadTimeout(err error) bool {
 	return err != nil && (errors.Is(err, os.ErrDeadlineExceeded) || os.IsTimeout(err))
 }
 
+// usbtmcReadChunk keeps one userspace read request below the kernel's
+// USBTMC_BUFSIZE (4096). Larger requests make usbtmc_read call the multi-URB
+// generic path; when a short packet ends a bulk transfer early the driver
+// kills the remaining URBs ("nonzero read bulk status received: -2") and the
+// scope stays mid-response, so the next request sees waveform bytes as a
+// USBTMC header ("wrong MsgID") and writes then time out.
+const usbtmcReadChunk = 4000
+
 func (t *fileTransport) Read(p []byte, timeout time.Duration) (int, error) {
+	if len(p) > usbtmcReadChunk {
+		p = p[:usbtmcReadChunk]
+	}
 	_ = t.f.SetReadDeadline(time.Now().Add(timeout))
 	n, err := t.f.Read(p)
 	if n > 0 {
 		return n, nil
+	}
+	if err != nil && !errors.Is(err, os.ErrClosed) {
+		// A timed-out usbtmc read leaves the bulk-IN endpoint and the scope's
+		// response state out of sync; abort bulk-in and INITIATE_CLEAR so the
+		// next command can talk to the device without a physical reset.
+		_ = recoverUSBTMC(t.f)
 	}
 	if isReadTimeout(err) {
 		return 0, ErrTimeout

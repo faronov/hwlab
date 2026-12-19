@@ -338,7 +338,7 @@ func (i *Instrument) readBlock(deadline time.Time) ([]byte, string, error) {
 	}
 	i.buf = i.buf[digits:]
 	if err := i.need(size, deadline); err != nil {
-		return nil, "", fmt.Errorf("binary block cut short (want %d bytes): %w", size, err)
+		return nil, "", fmt.Errorf("binary block cut short (want %d bytes, have %d): %w", size, len(i.buf), err)
 	}
 	data := append([]byte(nil), i.buf[:size]...)
 	i.buf = i.buf[size:]

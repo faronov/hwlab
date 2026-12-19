@@ -675,6 +675,123 @@ Record length and the session settings were restored to 125,000 points,
 Run one invocation at a time and give acquire-and-export captures enough
 duration.
 
+### USBTMC read chunk size and intermittent wedge
+
+A 32 KiB userspace read enters the Linux usbtmc driver's multi-URB path
+(`usbtmc_read` -> `usbtmc_generic_read`): a 32768-byte request queues 8
+async URBs. During a repeated-capture test this produced `dmesg` lines
+
+```text
+usbtmc ... usbtmc_read_bulk_cb - nonzero read bulk status received: -2   (x8)
+usbtmc ... Device sent reply with wrong MsgID: 255 != 2
+usbtmc ... Unable to send data, error -110
+```
+
+The driver returns 0 on the wrong MsgID (Go reports `EOF` mid-`:CURVe?`,
+`binary block cut short (want 250000 bytes): EOF`), and later writes time
+out. The 8 killed URBs match the multi-URB path for a 32 KiB read.
+
+`fileTransport.Read` now caps one userspace read at 4000 bytes, below the
+kernel's 4096-byte `USBTMC_BUFSIZE`, so each read is a single synchronous
+bulk transfer and the multi-URB path is not entered. Cycling all 8 capture
+configurations (sample/average 8/16/32; 200/400/500/1000 us per division;
+1-5 V/div; 16-bit; 125,000 points), 346 of 348 captures passed with this cap
+across several runs: 32/32, 24 then a stall, 50/50, 200/200 (25 full cycles,
+2.3-5.5 s per capture, mean 3.44 s), and 40 then a stall after switching to
+the USB3 socket. Before the cap, the second capture wedged with the
+wrong-MsgID/EOF path.
+
+The two stalls with the 4000 cap had a different signature from the
+malformed-MsgID path: no `-2` and no wrong MsgID, only
+`send_request_dev_dep_msg_in returned -110` (the bulk-out request header
+timed out) or a silent read timeout; before the recovery below the scope
+remained unresponsive until a USB reset. One occurred inside `:CURVe?` after
+244,000 of 250,000 waveform bytes (capture #41); the other stopped a
+200-capture run at capture #25. The cap avoids the malformed-MsgID path, and
+the stall is now handled by the recovery below.
+
+Other read chunks were worse:
+
+- `4084` (12-byte header + 4084-byte payload exactly fills the driver's
+  4096-byte buffer): 2 captures passed; #3 failed with
+  `binary block cut short (want 250000 bytes, have 118436): EOF` and dmesg
+  `usbtmc_read_bulk_cb ... -2`, `Device sent too small first packet: 0 < 12`,
+  `Unable to send data, error -110`.
+- `2048`: 3 captures passed; #4 failed with a read timeout at 232,768 bytes;
+  dmesg was only `send_request_dev_dep_msg_in returned -110`.
+- `4000` plus a 1 ms pause after each full 4000-byte chunk: 175 captures
+  passed; #176 stalled in the `:ACQuire:STATE?` poll during `WaitDone`
+  (`timeout waiting for the instrument`) with no dmesg lines, then `*IDN?`
+  timed out. This shows the stall is not specific to `:CURVe?`.
+
+A second buffer sweep (40 iterations each where reached, direct motherboard
+USB2 port, abort/CLEAR recovery enabled) compared powers of two:
+
+- `4096`: 26 passed, 14 failed (35%); all 14 recovered, some only on the
+  second recovery probe; no unrecoverable wedge.
+- `8192`: 6 passed, #7 failed and was unrecoverable. Dmesg showed
+  `Couldn't clear device buffer within 100 cycles`,
+  `usbtmc_write_bulk_cb - nonzero write bulk status received: -32`,
+  `INITIATE_ABORT_BULK_IN returned 83` and `INITIATE_CLEAR returned 83`
+  (`0x83` = `USBTMC_STATUS_SPLIT_IN_PROGRESS`), and `CLEAR_OUT_HALT` failed
+  with EPIPE.
+- `16384`: 10 passed, #11 failed and was unrecoverable. Dmesg showed 4x
+  `usbtmc_read_bulk_cb - nonzero read bulk status received: -2`, then
+  `Device sent reply with wrong MsgID: 153 != 2`, then
+  `CHECK_CLEAR_STATUS returned 82` (`SPLIT_NOT_IN_PROGRESS`), write status
+  -32, and later `INITIATE_ABORT_BULK_IN`/`INITIATE_CLEAR` returned 0x83.
+- `32768`: 4 passed, #5 failed with broken pipe and was unrecoverable.
+
+Only `4000` (below the driver's 4096-byte buffer, so no multi-URB path and
+no 12-byte generic-read tail) gave a usable failure rate with recoverable
+stalls. Recovery handles the bulk-transfer timeouts at `4000`, but not the
+multi-URB malformed-MsgID / SPLIT_IN_PROGRESS state left by 8192-32768.
+
+The 200/200 run was performed with the DPO2024B connected directly to a USB2
+socket on the host motherboard. On the USB3 socket the scope still
+enumerated through a 4-port hub at 480M (`1-3.2`), and 40 captures passed
+before the stall.
+
+### USBTMC abort/clear recovery
+
+`fileTransport` now attempts recovery after any read or write error (except a
+closed file): it calls `USBTMC_IOCTL_ABORT_BULK_IN` and then
+`USBTMC_IOCTL_CLEAR` (`_IO(USBTMC_IOC_NR=91, 4)` = `0x5b04` and
+`_IO(USBTMC_IOC_NR=91, 2)` = `0x5b02` from `linux/usb/tmc.h`; these issue the
+USBTMC control requests INITIATE_ABORT_BULK_IN and INITIATE_CLEAR). On a wedged DPO2024B the abort
+ioctl returned `ENOMSG` (the driver's TRANSFER_NOT_IN_PROGRESS / tag mismatch
+or non-empty bulk-out FIFO path) and `ABORT_BULK_OUT` returned `EPERM`, while
+`USBTMC_IOCTL_CLEAR` returned 0 in about 50 ms and `*IDN?` answered
+immediately after it (also verified manually on a wedged device, where
+CLEAR_IN_HALT and CLEAR_OUT_HALT returned 0).
+
+Stress test with the 4000-byte cap and recovery on the USB3-socket
+connection: 200 iterations (25 cycles of the 8 configurations) produced 198
+passing captures and 2 capture failures (iterations 54 and 190, 0 samples
+each). Both recovered automatically: the next process's `*IDN?` answered in
+0.1 s and the remaining captures passed. No physical reset was needed. The
+capture that hits the timeout still fails and must be retried; recovery
+restores the instrument session, it does not retry the failed operation.
+
+The same 200-iteration run on a direct motherboard USB2 port (sysfs path
+`1-10`, no intermediate hub, 480M) gave 196 passing captures and 4 failures
+(iterations 19, 177 and 183 capture failures with 0 samples, plus iteration
+149 where the capture passed but the following `:ACQuire:MODe?` query
+timed out). All four recovered automatically (`*IDN?` in 0.1 s) and the
+remaining captures passed; no physical reset was needed.
+
+A repeat 200-iteration run after a cold reset on the same direct USB2 port
+gave 194 passing captures and 6 capture failures (iterations 60, 69, 71,
+87, 159 and 165, all 0 samples); all six recovered on the first probe and
+the remaining captures passed, again with no physical reset.
+
+A fourth 200-iteration run with the scope connected through a USB2 hub
+(Bus 001 Port 012 7-port hub, scope on its port 7, sysfs `1-12.7`, 480M)
+gave 197 passing captures and 3 capture failures (iterations 105, 148 and
+150, all 0 samples); all three recovered on the first probe, no physical
+reset. Combined recovery stress across the four 200-iteration runs: 785
+passing captures, 15 failures, 15/15 recovered.
+
 ### 16-bit waveform transfer
 
 A `waveform_bits: 16` option was added to the device config (Tektronix only,
@@ -765,9 +882,27 @@ restore is reported rather than ignored.
 With `trigger: single`, `waveform_bits: 16` and the 125,000-point record,
 average captures at counts 8, 16 (default) and 32 completed with 125,000
 samples (132, 200 and 318 distinct values) and restored SAM/16 each time.
-`average_count: 64` failed twice after about 12 s with 0 samples and wedged
-USBTMC, needing a reset; the failing call is not known because the capture
-error is swallowed.
+A second matrix covered timebase and CH1 vertical scale:
+
+- sample mode, 200 us/div, 1/2/5 V/div -> 16 ns/sample, 29/39/29 distinct
+  values, restored SAM/16 and a clean queue each time;
+- sample mode at 500 us/div was coerced to 400 us/div (32 ns/sample) and
+  1 ms/div gave 80 ns/sample, both full 125,000-point records;
+- average/8 at 200 us/div 1 V/div (137 distinct), average/16 at 200 us/div
+  1 V/div (201), average/8 at 400 us/div 2 V/div (175), average/16 at
+  400 us/div 2 V/div (255) and average/32 at 1 ms/div 1 V/div (624) all
+  completed with 125,000 samples and restored SAM/16, with the queue empty;
+- average/16 at 400 us/div 2 V/div failed twice before that (8.3-8.7 s,
+  0 samples, USBTMC wedged each time) and passed on the third attempt after
+  two other captures; average/8 at the same timebase and scale passed.
+  `dmesg` during the wedge showed repeated
+  `usbtmc_read_bulk_cb - nonzero read bulk status received: -2`, then
+  `Device sent reply with wrong MsgID: 255 != 2`, then `Unable to send data,
+  error -110` for all later writes: the scope sent a malformed USBTMC reply
+  and the kernel driver stopped talking to it until a USB reset.
+- `average_count: 64` failed twice after about 12 s with 0 samples and
+  wedged USBTMC, needing a reset; the failing call is not known because the
+  capture error is swallowed.
 
 ## Remaining unverified
 
@@ -780,6 +915,7 @@ error is swallowed.
 - TIFF hardcopy transfer: `SAVe:IMAGe:FILEFormat TIFf` is accepted and restored, but `HARDCopy STARt` returned no data and wedged USBTMC.
 - Repeated full-record transfers: a second consecutive 1 Mpoint `Oscilloscope.waveform` wedged USBTMC and needed a physical reset.
 - `average_count` 64 and above: 64 failed twice after about 12 s with 0 samples and wedged USBTMC; 8, 16 and 32 completed on the same record.
+- Intermittent capture-time USBTMC stalls: with 32 KiB reads, average/16 at 400 us/div and 2 V/div failed twice with 0 samples (8.3-8.7 s), and repeated captures wedged on the second capture with a wrong USBTMC MsgID (255 != 2) from the scope; the 4000-byte read cap avoided the wrong-MsgID path in 346/348 captures, but rare bulk-transfer stalls remained. Recovery via `USBTMC_IOCTL_ABORT_BULK_IN` + `USBTMC_IOCTL_CLEAR` restored the device after all 15 failures in four 200-iteration recovery runs (USB3-socket hub path: 198 passed + 2 recovered; direct USB2 port `1-10`: 196 passed + 4 recovered, then 194 passed + 6 recovered; USB2 via 7-port hub `1-12.7`: 197 passed + 3 recovered; no physical reset). Buffer-size sweep results: 4096 gave 26/40 passes with 14/14 recovered; 8192, 16384 and 32768 each hit unrecoverable `SPLIT_IN_PROGRESS`/broken-pipe states on their 7th/11th/5th iteration, needing a physical cold USB reset. The timed-out capture or query itself still fails and must be retried; sustained runs beyond 200 iterations, other USB ports/hubs, and other recovery modes are not verified.
 - Absolute accuracy against a calibrated source (the screen comparison above
   is consistency evidence, not calibration).
 
