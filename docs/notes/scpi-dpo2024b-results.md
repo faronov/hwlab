@@ -752,6 +752,12 @@ converged average: its 16-bit data was quantized to 8-bit steps (71 distinct
 values). Use `trigger: single` or a settled/stopped average for average
 waveform data.
 
+The capture snapshots the instrument's raw mode keyword and the average count
+before switching, and restores both afterwards through `SetAcquisitionRaw`
+(the keyword is validated as a single SCPI token). Modes the profile does not
+name (for example a future `PEAK`) are written back verbatim, and a failed
+restore is reported rather than ignored.
+
 ## Remaining unverified
 
 - DPO2000B models/options other than this DPO2024B v1.56.

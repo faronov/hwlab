@@ -495,21 +495,24 @@ func (s *Scope) ErrorQueue() (int, string, error) {
 	return s.I.ErrorQueueOf(s.P.ErrorPre, s.P.ErrorQuery, s.P.ErrorOK)
 }
 
-// Acquisition reads the acquisition mode ("sample" or "average") and the
-// average count, where the profile supports acquisition modes.
-func (s *Scope) Acquisition() (mode string, average int, err error) {
+// Acquisition reads the acquisition mode, the raw vendor keyword and the
+// average count. mode is "sample" or "average" for the modes the profile
+// models, otherwise the lower-cased reply; raw is the keyword as reported,
+// which SetAcquisitionRaw writes back.
+func (s *Scope) Acquisition() (mode, raw string, average int, err error) {
 	sp := s.P.Acquire
 	if sp == nil {
-		return "", 0, errors.New("acquisition mode is not supported by this profile")
+		return "", "", 0, errors.New("acquisition mode is not supported by this profile")
 	}
 	if err := s.ready(); err != nil {
-		return "", 0, err
+		return "", "", 0, err
 	}
-	raw, err := s.I.Query(sp.ModeQuery)
+	replyRaw, err := s.I.Query(sp.ModeQuery)
 	if err != nil {
-		return "", 0, err
+		return "", "", 0, err
 	}
-	reply := strings.ToUpper(lastValue(raw))
+	raw = lastValue(replyRaw)
+	reply := strings.ToUpper(raw)
 	mode = strings.ToLower(reply)
 	for k, v := range sp.Modes {
 		if reply == strings.ToUpper(v) {
@@ -517,15 +520,56 @@ func (s *Scope) Acquisition() (mode string, average int, err error) {
 		}
 	}
 	if sp.AverageQuery != "" {
-		raw, err := s.I.Query(sp.AverageQuery)
+		avgRaw, err := s.I.Query(sp.AverageQuery)
 		if err != nil {
-			return "", 0, err
+			return "", "", 0, err
 		}
-		if n, err := strconv.Atoi(lastValue(raw)); err == nil {
+		if n, err := strconv.Atoi(lastValue(avgRaw)); err == nil {
 			average = n
 		}
 	}
-	return mode, average, nil
+	return mode, raw, average, nil
+}
+
+// ValidSCPIKeyword reports whether s is a single SCPI keyword token (ASCII
+// letters, digits or underscore only), safe to echo back to an instrument as
+// an acquisition mode.
+func ValidSCPIKeyword(s string) bool {
+	if s == "" || len(s) > 32 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// SetAcquisitionRaw writes the raw vendor mode keyword back and, when
+// average > 0, the average count. It restores modes the profile does not
+// model (for example a future PEAK mode) that SetAcquisition cannot name.
+func (s *Scope) SetAcquisitionRaw(raw string, average int) error {
+	sp := s.P.Acquire
+	if sp == nil {
+		return errors.New("acquisition mode is not supported by this profile")
+	}
+	if err := s.ready(); err != nil {
+		return err
+	}
+	if !ValidSCPIKeyword(raw) {
+		return fmt.Errorf("acquisition mode keyword %q is not a single printable token", raw)
+	}
+	cmds := []string{sp.ModeCmd + " " + raw}
+	if average > 0 {
+		if sp.AverageCmd == "" {
+			return errors.New("average count is not supported by this profile")
+		}
+		cmds = append(cmds, sp.AverageCmd+" "+strconv.Itoa(average))
+	}
+	return s.send(cmds)
 }
 
 // SetAcquisition selects sample or average acquisition. In average mode the

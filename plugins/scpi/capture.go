@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/faronov/hwlab/internal/scpi"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 	"github.com/faronov/hwlab/pkg/pluginsdk"
 )
@@ -223,16 +224,24 @@ func (c *capture) run(ctx context.Context) {
 	ref := c.req.Clock.Now()
 	c.refMode = "read"
 	if c.cs.acquireMode != "" {
-		origMode, origAvg, err := sc.Acquisition()
+		_, origRaw, origAvg, err := sc.Acquisition()
 		if err != nil {
 			c.fail(fmt.Errorf("acquisition: %w", err))
 			return
 		}
-		if origMode == "average" {
-			defer func() { _ = sc.SetAcquisition(origMode, origAvg) }()
-		} else {
-			defer func() { _ = sc.SetAcquisition(origMode, 0) }()
+		if !scpi.ValidSCPIKeyword(origRaw) {
+			c.fail(fmt.Errorf("acquisition: the scope's current mode %q cannot be restored; leave acquire_mode unset", origRaw))
+			return
 		}
+		restoreAvg := 0
+		if c.cs.acquireMode == "average" {
+			restoreAvg = origAvg
+		}
+		defer func() {
+			if err := sc.SetAcquisitionRaw(origRaw, restoreAvg); err != nil {
+				c.fail(fmt.Errorf("restore acquisition mode %q: %w", origRaw, err))
+			}
+		}()
 		if err := sc.SetAcquisition(c.cs.acquireMode, c.cs.averageCount); err != nil {
 			c.fail(fmt.Errorf("acquisition: %w", err))
 			return

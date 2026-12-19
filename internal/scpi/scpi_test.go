@@ -870,20 +870,20 @@ func TestWaveformLimit(t *testing.T) {
 
 func TestTektronixAcquisition(t *testing.T) {
 	s, _ := fakeScope(t, Tektronix())
-	mode, avg, err := s.Acquisition()
-	if err != nil || mode != "sample" || avg != 16 {
-		t.Fatalf("initial: %q %d %v", mode, avg, err)
+	mode, raw, avg, err := s.Acquisition()
+	if err != nil || mode != "sample" || raw != "SAM" || avg != 16 {
+		t.Fatalf("initial: %q %q %d %v", mode, raw, avg, err)
 	}
 	if err := s.SetAcquisition("average", 0); err != nil {
 		t.Fatal(err)
 	}
-	if mode, avg, err = s.Acquisition(); err != nil || mode != "average" || avg != 16 {
-		t.Fatalf("average default: %q %d %v", mode, avg, err)
+	if mode, raw, avg, err = s.Acquisition(); err != nil || mode != "average" || raw != "AVE" || avg != 16 {
+		t.Fatalf("average default: %q %q %d %v", mode, raw, avg, err)
 	}
 	if err := s.SetAcquisition("average", 32); err != nil {
 		t.Fatal(err)
 	}
-	if _, avg, _ = s.Acquisition(); avg != 32 {
+	if _, _, avg, _ = s.Acquisition(); avg != 32 {
 		t.Fatalf("count 32: %d", avg)
 	}
 	for name, f := range map[string]func() error{
@@ -901,8 +901,31 @@ func TestTektronixAcquisition(t *testing.T) {
 	if err := s.SetAcquisition("sample", 0); err != nil {
 		t.Fatal(err)
 	}
-	if mode, _, _ := s.Acquisition(); mode != "sample" {
+	if mode, _, _, _ := s.Acquisition(); mode != "sample" {
 		t.Fatalf("back to sample: %q", mode)
+	}
+}
+
+func TestSetAcquisitionRaw(t *testing.T) {
+	s, _ := fakeScope(t, Tektronix())
+	if err := s.SetAcquisitionRaw("PEAK", 0); err != nil {
+		t.Fatal(err)
+	}
+	mode, raw, avg, err := s.Acquisition()
+	if err != nil || mode != "peak" || raw != "PEAK" || avg != 16 {
+		t.Fatalf("raw mode: %q %q %d %v", mode, raw, avg, err)
+	}
+	// The count is restored too when given.
+	if err := s.SetAcquisitionRaw("AVE", 8); err != nil {
+		t.Fatal(err)
+	}
+	if _, raw, avg, _ = s.Acquisition(); raw != "AVE" || avg != 8 {
+		t.Fatalf("raw restore: %q %d", raw, avg)
+	}
+	for _, bad := range []string{"", "PEAK RUN", "PEAK\nRUN", "\"PEAK\"", "PEAK;"} {
+		if s.SetAcquisitionRaw(bad, 0) == nil {
+			t.Errorf("bad keyword %q accepted", bad)
+		}
 	}
 }
 

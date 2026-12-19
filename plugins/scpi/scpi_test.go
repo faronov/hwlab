@@ -233,6 +233,40 @@ func waitLog(t *testing.T, f *scpi.Fake, want string) string {
 	}
 }
 
+func TestCaptureRestoresRawAcquireMode(t *testing.T) {
+	p, f, id := fakePlugin(t, "tektronix")
+	if err := p.OpenDevice(context.Background(), id, nil); err != nil {
+		t.Fatal(err)
+	}
+	d := p.device(id)
+	if err := d.inst.Command(":ACQuire:MODe PEAK"); err != nil {
+		t.Fatal(err)
+	}
+	c, _, err := startCap(t, p, id, map[string]any{
+		"channels": []any{1.0}, "trigger": "none",
+		"acquire_mode": "average", "average_count": 32.0,
+	}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	log := strings.Join(f.Log(), "\n")
+	for _, want := range []string{
+		":ACQuire:MODe AVE", ":ACQuire:NUMAVg 32",
+		":ACQuire:MODe PEAK", ":ACQuire:NUMAVg 16",
+	} {
+		if !strings.Contains(log, want) {
+			t.Errorf("capture log lacks %q:\n%s", want, log)
+		}
+	}
+	mode, raw, avg, err := d.scope.Acquisition()
+	if err != nil || mode != "peak" || raw != "PEAK" || avg != 16 {
+		t.Fatalf("restored acquisition: %q %q %d %v", mode, raw, avg, err)
+	}
+}
+
 func TestCaptureAverageMode(t *testing.T) {
 	p, f, id := fakePlugin(t, "tektronix")
 	dir := t.TempDir()
