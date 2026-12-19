@@ -191,6 +191,14 @@ func (i *Instrument) QueryRaw(cmd string, idle time.Duration, max int) ([]byte, 
 // the reply, which is important for USBTMC instruments that do not honour read
 // deadlines: an extra blocked read can leave the driver wedged.
 func (i *Instrument) QueryRawUntil(cmd string, end func([]byte) int, max int) ([]byte, error) {
+	return i.QueryRawUntilAccept(cmd, end, nil, max)
+}
+
+// QueryRawUntilAccept is QueryRawUntil with a timeout fallback: when the read
+// times out, accept(out) may return the length of data that is already a
+// complete reply (for example an image that ends at IEND and never sends the
+// optional terminator), and that data is returned without error.
+func (i *Instrument) QueryRawUntilAccept(cmd string, end, accept func([]byte) int, max int) ([]byte, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if err := i.send(cmd); err != nil {
@@ -200,6 +208,14 @@ func (i *Instrument) QueryRawUntil(cmd string, end func([]byte) int, max int) ([
 	for len(out) < max {
 		b, err := i.fill(time.Now().Add(i.Timeout))
 		if err != nil {
+			if accept != nil && errors.Is(err, ErrTimeout) {
+				if n := accept(out); n >= 0 {
+					if n > len(out) {
+						n = len(out)
+					}
+					return out[:n], nil
+				}
+			}
 			return nil, fmt.Errorf("%s: %w", strings.TrimSpace(cmd), err)
 		}
 		out = append(out, b...)

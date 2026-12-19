@@ -326,7 +326,8 @@ image. That path has not been changed here.
 The hardcopy reply ends with a newline after IEND. Stopping the read at IEND
 left that byte unread and the scope raised event 410, "Query INTERRUPTED",
 after every screenshot; the reader now consumes the terminator, and the queue
-is empty after a capture.
+is empty after a capture. If a reply ends at IEND without ever sending the
+terminator, the read timeout accepts the complete image instead of failing.
 
 ### Screenshot formats
 

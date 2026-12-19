@@ -703,9 +703,20 @@ func TestPNGEnd(t *testing.T) {
 	if n := pngAnywhereEnd(withHeader); n != len(withHeader) {
 		t.Fatalf("header plus PNG end = %d, want %d", n, len(withHeader))
 	}
-	// A bare PNG is not complete until the terminating byte arrives.
+	// A bare PNG is not complete until the terminating byte arrives, but the
+	// image itself is complete at IEND and can be accepted on timeout.
 	if n := pngAnywhereEnd(png); n != -1 {
 		t.Fatalf("unterminated PNG end = %d, want -1", n)
+	}
+	if n := pngAnywhereLen(png); n != len(png) {
+		t.Fatalf("pngAnywhereLen = %d, want %d", n, len(png))
+	}
+	headerOnly := append([]byte("#9ABCDEFGH"), png...)
+	if n := pngAnywhereLen(headerOnly); n != len(headerOnly) {
+		t.Fatalf("pngAnywhereLen with header = %d, want %d", n, len(headerOnly))
+	}
+	if n := pngAnywhereLen(png[:len(png)-1]); n != -1 {
+		t.Fatalf("truncated pngAnywhereLen = %d", n)
 	}
 	if n := pngAnywhereEnd(png[:len(png)-1]); n != -1 {
 		t.Fatalf("truncated pngAnywhereEnd = %d", n)
@@ -719,6 +730,28 @@ func TestQueryRawUntil(t *testing.T) {
 	got, err := i.QueryRawUntil("READ?", pngEnd, 1<<20)
 	if err != nil || string(got) != string(png) {
 		t.Fatalf("QueryRawUntil: %d bytes, %v", len(got), err)
+	}
+}
+
+func TestDPOScreenshotWithoutTerminator(t *testing.T) {
+	want := fakePNG()
+	tr := &seqTransport{replies: []string{"PNG\n", "0\n", string(want)}}
+	i := NewInstrument(tr)
+	i.Timeout = 50 * time.Millisecond
+	img, mime, err := NewScope(i, Tektronix(), 4).Screenshot()
+	if err != nil {
+		t.Fatalf("screenshot without terminator: %v", err)
+	}
+	if mime != "image/png" || string(img) != string(want) {
+		t.Fatalf("image: %d bytes %q", len(img), mime)
+	}
+
+	// A reply that stops before IEND is still an error.
+	tr = &seqTransport{replies: []string{"PNG\n", "0\n", string(want[:len(want)-1])}}
+	i = NewInstrument(tr)
+	i.Timeout = 20 * time.Millisecond
+	if _, _, err := NewScope(i, Tektronix(), 4).Screenshot(); err == nil {
+		t.Fatal("truncated image accepted")
 	}
 }
 

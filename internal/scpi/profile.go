@@ -688,20 +688,28 @@ func pngEnd(b []byte) int {
 // pngSignature starts every PNG file.
 var pngSignature = []byte("\x89PNG\r\n\x1a\n")
 
-// pngAnywhereEnd returns the length through IEND of the first PNG in b, or -1
+// pngAnywhereLen returns the length through IEND of the first PNG in b, or -1
 // while incomplete. It tolerates an IEEE 488.2 block header before the
-// signature and consumes the newline the scope appends after the image; that
-// terminator must be read or the instrument reports a Query INTERRUPTED event.
-func pngAnywhereEnd(b []byte) int {
+// signature.
+func pngAnywhereLen(b []byte) int {
 	i := bytes.Index(b, pngSignature)
 	if i < 0 {
 		return -1
 	}
-	n := pngEnd(b[i:])
-	if n < 0 {
+	if n := pngEnd(b[i:]); n >= 0 {
+		return i + n
+	}
+	return -1
+}
+
+// pngAnywhereEnd returns the length of the first PNG in b plus the newline
+// the scope appends after it. The terminator must be read or the instrument
+// reports a Query INTERRUPTED event; if no byte follows IEND yet, it waits.
+func pngAnywhereEnd(b []byte) int {
+	end := pngAnywhereLen(b)
+	if end < 0 {
 		return -1
 	}
-	end := i + n
 	if len(b) > end {
 		if b[end] == '\n' {
 			return end + 1
@@ -748,7 +756,7 @@ func dpoScreenshot(i *Instrument) ([]byte, string, error) {
 		}
 	}
 
-	b, err := i.QueryRawUntil(":HARDCopy STARt", pngAnywhereEnd, 16<<20)
+	b, err := i.QueryRawUntilAccept(":HARDCopy STARt", pngAnywhereEnd, pngAnywhereLen, 16<<20)
 	if err != nil {
 		return nil, "", err
 	}
