@@ -1085,6 +1085,34 @@ func TestFileTransportReadChunkCap(t *testing.T) {
 	}
 }
 
+func TestUSBTMCChunkGapEnv(t *testing.T) {
+	t.Setenv(usbtmcChunkGapEnv, "")
+	if d, err := usbtmcChunkGapFromEnv(); err != nil || d != defaultUSBTMCChunkGap {
+		t.Fatalf("default gap: got %v, %v; want %v, nil", d, err, defaultUSBTMCChunkGap)
+	}
+	for _, tc := range []struct {
+		v    string
+		want time.Duration
+	}{
+		{"0", 0},
+		{"0.1", 100 * time.Microsecond},
+		{"0.5", 500 * time.Microsecond},
+		{"2", 2 * time.Millisecond},
+	} {
+		t.Setenv(usbtmcChunkGapEnv, tc.v)
+		d, err := usbtmcChunkGapFromEnv()
+		if err != nil || d != tc.want {
+			t.Fatalf("%s=%q: got %v, %v; want %v, nil", usbtmcChunkGapEnv, tc.v, d, err, tc.want)
+		}
+	}
+	for _, bad := range []string{"-1", "abc", "NaN", "Inf", "3600001"} {
+		t.Setenv(usbtmcChunkGapEnv, bad)
+		if _, err := usbtmcChunkGapFromEnv(); err == nil {
+			t.Fatalf("%s=%q: expected an error", usbtmcChunkGapEnv, bad)
+		}
+	}
+}
+
 func TestUSBTMCRecoveryIoctlOnRegularFile(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("usbtmc ioctls are Linux only")

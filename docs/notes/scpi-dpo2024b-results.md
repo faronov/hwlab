@@ -827,6 +827,42 @@ points) passed 50/50 in 2.68-2.91 s per capture (mean 2.75 s); every run
 produced `screenshot.png` and `waveform-ch1.csv`, sampled PNG headers were
 valid, the queue ended clean and no recovery was needed.
 
+### Inter-chunk pacing
+
+The remaining 4000-byte stalls are rate-dependent: a longer kernel timeout
+(15, 30 or 45 s via `USBTMC_IOCTL_SET_TIMEOUT`) did not prevent them, only
+made each failed capture wait longer before recovery, and a capture that
+stalled never self-resolved even with 45 s. Interleaved 4-channel
+1.25 Mpoint / 1 ms/div runs measured attempts to complete; with no gap the
+read error rate was about 2.5e-4 per request (6 errors / 24,200 requests in
+two 10-capture baseline rows), while adding a pause after each full
+4000-byte read reduced it:
+
+| gap | captures | failures (recovered) | read errors / requests | avg capture |
+|---|---:|---:|---:|---:|
+| 0.05 ms | 20 | 1 | 1 / 26,078 | 15.3 s |
+| 0.1 ms | 50 | 1 | 1 / 54,594 | 12.9 s* |
+| 0.2 ms | 50 | 1 | 1 / 54,564 | 13.0 s* |
+| 0.3 ms | 300 | 1 | 1 / 333,485 | 13.1 s* |
+| 0.4 ms | 300 | 2 | 2 / 332,669 | 13.2 s* |
+| 0.5 ms | 600 | 0 | 0 / 667,938 | 13.3 s* |
+| 1-10 ms | 70 | 0 | 0 / ~95,000 | 15-28 s |
+
+`*` 4-channel @ 200 us/div runs (record length requested 1,250,000 is coerced
+to 1,000,000 per channel, 4,000,000 samples); other rows are 4-channel 1.25
+Mpoint at 1 ms/div. A 50/50 pass at 0.1 ms was also seen on 4ch @ 200 us/div
+before a later 1/50 failure, so 0.1-0.2 ms is not fully clean; 0.3-0.4 ms had
+1-2 stalls per 300; 0.5 ms had zero in 600 captures (95% upper bound about
+4.5e-6 per request). The gap must be a real sub-millisecond wait
+(`unix.Nanosleep`): Go's `time.Sleep` has a ~1 ms floor on this host.
+
+The default is now **0.5 ms** after each full 4000-byte chunk read,
+implemented in `fileTransport.Read`; `HWLAB_USBTMC_CHUNK_GAP_MS` overrides it
+in milliseconds (for example `0.1`, or `0` to disable) and validates
+non-negative finite values up to 3,600,000 ms. The gap is only applied to
+full chunk reads, not to text queries or the final short chunk; a timed-out
+request still fails and is recovered by abort/clear as above.
+
 ### 16-bit waveform transfer
 
 A `waveform_bits: 16` option was added to the device config (Tektronix only,
@@ -956,7 +992,7 @@ A second matrix covered timebase and CH1 vertical scale:
 - TIFF hardcopy is not exposed by the profile (PNG-only): raw `HARDCopy STARt` returns a valid 337,140-byte TIFF with an exact end predicate (2/2), while an idle read (`QueryRaw`) after the bytes still wedges USBTMC.
 - Repeated four-channel 1 Mpoint captures at 200 us/div were not rerun (the earlier single capture passed; CH1 1 Mpoint repeated and CH1-CH4 1.25 Mpoint repeated at 1 ms/div were retested above).
 - Capture-level channel errors are dropped by the SDK stop path, so a session that loses a channel reports `status: complete` with fewer streams/artifacts (seen in the four-channel 1.25 Mpoint loop).
-- Intermittent capture-time USBTMC stalls: with 32 KiB reads, average/16 at 400 us/div and 2 V/div failed twice with 0 samples (8.3-8.7 s), and repeated captures wedged on the second capture with a wrong USBTMC MsgID (255 != 2) from the scope; the 4000-byte read cap avoided the wrong-MsgID path in 346/348 captures, but rare bulk-transfer stalls remained. Recovery via `USBTMC_IOCTL_ABORT_BULK_IN` + `USBTMC_IOCTL_CLEAR` restored the device after all 15 failures in four 200-iteration recovery runs (USB3-socket hub path: 198 passed + 2 recovered; direct USB2 port `1-10`: 196 passed + 4 recovered, then 194 passed + 6 recovered; USB2 via 7-port hub `1-12.7`: 197 passed + 3 recovered; no physical reset). Buffer-size sweep results: 4096 gave 26/40 passes with 14/14 recovered; 8192, 16384 and 32768 each hit unrecoverable `SPLIT_IN_PROGRESS`/broken-pipe states on their 7th/11th/5th iteration, needing a physical cold USB reset. The timed-out capture or query itself still fails and must be retried; sustained runs beyond 200 iterations, other USB ports/hubs, and other recovery modes are not verified.
+- Intermittent capture-time USBTMC stalls: with 32 KiB reads, average/16 at 400 us/div and 2 V/div failed twice with 0 samples (8.3-8.7 s), and repeated captures wedged on the second capture with a wrong USBTMC MsgID (255 != 2) from the scope; the 4000-byte read cap avoided the wrong-MsgID path in 346/348 captures, but rare bulk-transfer stalls remained. Recovery via `USBTMC_IOCTL_ABORT_BULK_IN` + `USBTMC_IOCTL_CLEAR` restored the device after all 15 failures in four 200-iteration recovery runs (USB3-socket hub path: 198 passed + 2 recovered; direct USB2 port `1-10`: 196 passed + 4 recovered, then 194 passed + 6 recovered; USB2 via 7-port hub `1-12.7`: 197 passed + 3 recovered; no physical reset), and a 0.5 ms inter-chunk gap (now the default) gave 600/600 4-channel @ 200 us/div captures with 0 errors in 667,938 requests. Buffer-size sweep results: 4096 gave 26/40 passes with 14/14 recovered; 8192, 16384 and 32768 each hit unrecoverable `SPLIT_IN_PROGRESS`/broken-pipe states on their 7th/11th/5th iteration, needing a physical cold USB reset. The timed-out capture or query itself still fails and must be retried; sustained runs beyond 200 iterations, other USB ports/hubs, and other recovery modes are not verified.
 - Absolute accuracy against a calibrated source (the screen comparison above
   is consistency evidence, not calibration).
 

@@ -440,7 +440,10 @@ last 20% of the record. Rigol and Siglent remain unvalidated end to end.
   (`8` or `16`; Tektronix only, default 8, other profiles reject it). Capture config: `channels`, `trigger` (`none` reads the
   instrument's current memory, `single` arms and waits), `trigger_timeout_s`,
   `waveform`, `screenshot`. Tektronix screenshots use `HARDCopy STARt` and need
-  no USB drive. Capture can also set the acquisition mode: `acquire_mode`
+  no USB drive. USBTMC reads are capped at 4000 bytes with an exclusive
+  `flock`; a 0.5 ms gap follows each full chunk read
+  (`HWLAB_USBTMC_CHUNK_GAP_MS` in milliseconds overrides it; `0` disables),
+  and read/write errors trigger `ABORT_BULK_IN` + `CLEAR` recovery. Capture can also set the acquisition mode: `acquire_mode`
   (`sample` or `average`; omitted leaves the instrument alone) and
   `average_count` (2..512, a power of two; 16 when omitted in average mode).
   The mode and count are restored after the capture.

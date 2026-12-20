@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -65,4 +66,11 @@ func recoverUSBTMC(f *os.File) error {
 		return fmt.Errorf("clear: %w", cerr)
 	}
 	return nil
+}
+
+// sleepUSBTMC waits between chunk requests with nanosleep; Go's time.Sleep
+// has a ~1 ms floor here, which is too coarse for the sub-millisecond gap.
+func sleepUSBTMC(d time.Duration) {
+	ts := unix.NsecToTimespec(int64(d))
+	_ = unix.Nanosleep(&ts, nil)
 }
