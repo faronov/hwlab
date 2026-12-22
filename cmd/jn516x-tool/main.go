@@ -57,11 +57,20 @@ Options:
                     115200, 500000 or 1000000 (default)
   --extension F     NXP's FlashProgrammerExtension_JN5169.bin for the
                     EEPROM (default /usr/share/iot/..., as installed by
-                    OpenLumi's jntools; not distributed with this tool)
+                    OpenLumi's jntools; not distributed with this tool).
+                    Only that file (sha256 3a703b62...) is run; another
+                    needs --any-extension (not in the read-only build)
   --force           run although another process holds the port
 
 Exit status: 0 ok, 1 error, 2 usage, 3 read protected (no backup
-possible), 4 verify found a difference.
+possible), 4 verify found a difference, 5 the chip could not be returned
+to its application (it may still be in its bootloader: run info once
+more, or power the device off and on), whatever else happened.
+Hardware access needs root; check does not.
+verify reads the chip again in a new bootloader session: the firmware ran
+in between and may have saved records (a ZiGate does at start), so a
+correct backup can differ from it; backup's two matching reads, check and
+sha256sum -c of the copy are what prove a backup.
 Test only: --port sim runs against a simulated JN5169 (--sim-crp: read
 protected, --sim-native-eeprom: the bootloader serves the EEPROM,
 --sim-no-extension: no NXP extension).
@@ -73,6 +82,7 @@ type common struct {
 	force                  bool
 	simCRP, simNativeEEP   bool
 	simNoExt               bool
+	anyExtension           bool
 }
 
 func (c *common) register(fs *flag.FlagSet) {
@@ -84,6 +94,9 @@ func (c *common) register(fs *flag.FlagSet) {
 	fs.BoolVar(&c.simCRP, "sim-crp", false, "")
 	fs.BoolVar(&c.simNativeEEP, "sim-native-eeprom", false, "")
 	fs.BoolVar(&c.simNoExt, "sim-no-extension", false, "")
+	if !readOnly {
+		fs.BoolVar(&c.anyExtension, "any-extension", false, "")
+	}
 }
 
 type exitErr struct {
@@ -187,6 +200,9 @@ func run(cmd string, args []string, stdout, stderr io.Writer) error {
 		_, _ = fmt.Fprint(stderr, usage)
 		return &exitErr{2, fmt.Errorf("%s takes %d argument(s)", cmd, want)}
 	}
+	if c.port != "sim" && euid() != 0 {
+		return &exitErr{1, errors.New("hardware access needs root (the GPIOs and the port); check works without")}
+	}
 	if _, ok := jnbl.Bauds[c.baud]; !ok {
 		return &exitErr{2, fmt.Errorf("--baud %d: want 38400, 115200, 250000, 500000 or 1000000", c.baud)}
 	}
@@ -222,11 +238,12 @@ func run(cmd string, args []string, stdout, stderr io.Writer) error {
 	// The chip back in its application (MISO high, a RESET pulse) is part
 	// of every command: a failure there fails the command.
 	if cerr := s.Close(); cerr != nil {
-		cerr = fmt.Errorf("the chip may still be in its bootloader: %w", cerr)
-		if err == nil {
-			return &exitErr{1, cerr}
+		// Takes precedence: the gateway's Zigbee chip may not run.
+		cerr = fmt.Errorf("the chip may still be in its bootloader (run info once more, or power the device off and on): %w", cerr)
+		if err != nil {
+			cerr = errors.Join(err, cerr)
 		}
-		return errors.Join(err, cerr)
+		return &exitErr{5, cerr}
 	}
 	if err == nil && cmd == "flash" && !fo.noProbe && c.port != "sim" {
 		return probe(c.port, stdout)
@@ -297,6 +314,7 @@ func printInfo(w io.Writer, in jntool.Info) {
 
 // Test hooks.
 var (
+	euid       = os.Geteuid
 	procRoot   = "/proc"
 	openSerial = openSerialPort
 	simHook    func(*jnbl.Sim, *jntool.SimEntry)
@@ -318,7 +336,7 @@ func openSerialPort(port string) (jntool.Conn, error) {
 func (l serialLink) ResetInput() error { return l.ResetInputBuffer() }
 
 func (c *common) open(stderr io.Writer) (jntool.Conn, jntool.Entry, jntool.Options, error) {
-	o := jntool.Options{Baud: c.baud, Extension: c.extension, Timeout: time.Second}
+	o := jntool.Options{Baud: c.baud, Extension: c.extension, Timeout: time.Second, AnyExtension: c.anyExtension}
 	if c.port == "sim" {
 		sim := jnbl.NewSim()
 		sim.IndexProtected = c.simCRP

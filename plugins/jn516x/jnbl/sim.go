@@ -44,6 +44,8 @@ type Sim struct {
 	IndexProtected bool
 	// IndexSilent leaves index-sector reads unanswered (a link failure).
 	IndexSilent bool
+	// IndexStatus, when not OK, answers index-sector reads with this status.
+	IndexStatus byte
 	// OnCommand, when set, sees every request type before it is handled
 	// (called with the simulator locked: it must not call it).
 	OnCommand func(typ byte)
@@ -322,6 +324,10 @@ func (s *Sim) handle(msg []byte) {
 	case MsgRAMRead:
 		a, n := addr(), int(p[4])
 		if s.IndexSilent && a >= IndexSectorBase && a < IndexSectorBase+0x800 {
+			return
+		}
+		if s.IndexStatus != StatusOK && a >= IndexSectorBase && a < IndexSectorBase+0x800 {
+			s.reply(typ, s.IndexStatus, nil)
 			return
 		}
 		if s.IndexProtected && a >= IndexSectorBase && a < IndexSectorBase+0x800 {

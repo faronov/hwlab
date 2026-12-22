@@ -38,7 +38,10 @@ type Options struct {
 	Extension string
 	// ExtensionBytes, when set, replaces reading Extension (the simulator).
 	ExtensionBytes []byte
-	Log            io.Writer
+	// AnyExtension runs an extension file of another SHA-256 than
+	// KnownExtensionSHA256 (never in the read-only build).
+	AnyExtension bool
+	Log          io.Writer
 }
 
 // DefaultExtension is where OpenLumi's jntools package installs NXP's

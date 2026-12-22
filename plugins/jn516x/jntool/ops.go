@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -103,7 +104,10 @@ func (s *Session) EEPROMAccess() (string, bool) {
 	if _, err := os.Stat(s.o.Extension); err != nil {
 		return fmt.Sprintf("not reachable: NXP's %s is not at %s (OpenLumi's jntools installs it there; pass --extension)", s.Chip.ExtensionName(), s.o.Extension), false
 	}
-	return "extension " + s.o.Extension, true
+	if _, err := s.extension(); err != nil {
+		return "not reachable: " + err.Error(), false
+	}
+	return "extension " + s.o.Extension + " (the known file)", true
 }
 
 // Info describes the chip.
@@ -120,6 +124,17 @@ func (s *Session) Info() Info {
 	return in
 }
 
+// KnownExtensionSHA256 is NXP's FlashProgrammerExtension_JN5169.bin as
+// OpenLumi's jntools ships it (2,871 bytes, the same in lumi-22.03 to
+// lumi-25.12). Static inspection of its BA2 code found no autonomous
+// nonvolatile write; other files are not run unless asked for.
+const KnownExtensionSHA256 = "3a703b62be6ac85bd2e1113488a507715553f1fda0264997513445f785f2903e"
+
+// ErrUnknownExtension is an extension file of another SHA-256.
+var ErrUnknownExtension = errors.New("the extension file is not the known one")
+
+// extension reads NXP's extension and identifies it by its SHA-256 before
+// anything of it reaches the chip.
 func (s *Session) extension() ([]byte, error) {
 	if s.o.ExtensionBytes != nil {
 		return s.o.ExtensionBytes, nil
@@ -127,6 +142,9 @@ func (s *Session) extension() ([]byte, error) {
 	b, err := os.ReadFile(s.o.Extension)
 	if err != nil {
 		return nil, fmt.Errorf("the EEPROM of the %s needs NXP's %s (not distributed with this tool; OpenLumi's jntools installs it in /usr/share/iot/, its public source is openlumi/openwrt package/utils/jntools/src/jennicProgrammer/): %w", s.Chip.Name, s.Chip.ExtensionName(), err)
+	}
+	if sum := shaHex(b); sum != KnownExtensionSHA256 && !s.o.AnyExtension {
+		return nil, fmt.Errorf("%w: %s has sha256 %s, the tool runs only %s (OpenLumi's)", ErrUnknownExtension, s.o.Extension, sum, KnownExtensionSHA256)
 	}
 	return b, nil
 }
@@ -250,6 +268,9 @@ func (s *Session) Backup(dir string, o BackupOptions) (*Manifest, string, error)
 	}
 	m := s.identity()
 	m.Port = o.Port
+	if err := checkDest(dir, int64(s.Chip.FlashBytes+s.Chip.EEPROMBytes)+64<<10); err != nil {
+		return nil, "", err
+	}
 	if !s.Chip.Writable {
 		if s.Chip.Settings.CRP == jnbl.CRPNone {
 			return nil, "", fmt.Errorf("cannot read the chip: %s", s.Chip.ReadOnlyWhy)
@@ -259,8 +280,15 @@ func (s *Session) Backup(dir string, o BackupOptions) (*Manifest, string, error)
 			return nil, "", why
 		}
 		m.NoBackup, m.CreatedUTC, m.SizeBytes = why.Error(), time.Now().UTC().Format(time.RFC3339), 0
-		path, err := writeManifest(dir, fmt.Sprintf("jn516x-no-backup-%s.json", strings.ToLower(strings.TrimPrefix(m.ChipID, "0x"))), &m)
-		return &m, path, err
+		name := fmt.Sprintf("jn516x-no-backup-%s.json", strings.ToLower(strings.TrimPrefix(m.ChipID, "0x")))
+		mb, err := json.MarshalIndent(&m, "", "  ")
+		if err != nil {
+			return nil, "", err
+		}
+		if err := s.publish(dir, map[string][]byte{name: append(mb, '\n')}); err != nil {
+			return nil, "", err
+		}
+		return &m, filepath.Join(dir, name), nil
 	}
 	access, reachable := s.EEPROMAccess()
 	if o.EEPROM == "on" && !reachable {
@@ -293,69 +321,110 @@ func (s *Session) Backup(dir string, o BackupOptions) (*Manifest, string, error)
 		m.EEPROMRead2, m.EEPROMBytes, m.Extension = m.EEPROMSHA, len(eep), s.ExtensionSHA
 	}
 	m.ReadSeconds = time.Since(t0).Seconds()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, "", err
-	}
 	mac := strings.ToLower(strings.ReplaceAll(m.FactoryMAC, ":", ""))
 	m.File = fmt.Sprintf("jn516x-flash-%s-%s.bin", mac, m.SHA256[:12])
+	files := map[string][]byte{}
 	if eep != nil {
 		m.EEPROMFile = fmt.Sprintf("jn516x-eeprom-%s-%s.bin", mac, m.EEPROMSHA[:12])
 		m.File = fmt.Sprintf("jn516x-flash-%s-%s-%s.bin", mac, m.SHA256[:12], m.EEPROMSHA[:8])
-		if err := writeNew(filepath.Join(dir, m.EEPROMFile), eep); err != nil {
-			return nil, "", err
-		}
+		files[m.EEPROMFile] = eep
 	}
-	if err := writeNew(filepath.Join(dir, m.File), flash); err != nil {
-		return nil, "", err
-	}
+	files[m.File] = flash
 	m.CreatedUTC = time.Now().UTC().Format(time.RFC3339)
-	if _, err := writeManifest(dir, m.File+".json", &m); err != nil {
+	mb, err := json.MarshalIndent(&m, "", "  ")
+	if err != nil {
 		return nil, "", err
 	}
-	if err := writeSums(dir, m.File, m.File+".json", m.EEPROMFile); err != nil {
+	files[m.File+".json"] = append(mb, '\n')
+	if err := s.publish(dir, files); err != nil {
 		return nil, "", err
 	}
 	return &m, filepath.Join(dir, m.File), nil
 }
 
-// writeSums stores SHA256SUMS of the backup's files (sha256sum -c on any
-// machine checks a copy).
-func writeSums(dir string, names ...string) error {
-	var b strings.Builder
-	for _, n := range names {
-		if n == "" {
-			continue
+// freeSpace is freeBytes (a variable for tests).
+var freeSpace = freeBytes
+
+// checkDest refuses a destination that exists and is not an empty
+// directory, or whose file system has less than need bytes free.
+func checkDest(dir string, need int64) error {
+	if ents, err := os.ReadDir(dir); err == nil {
+		if len(ents) > 0 {
+			return fmt.Errorf("%s exists and is not empty: name a new directory (nothing was read)", dir)
 		}
-		d, err := os.ReadFile(filepath.Join(dir, n))
-		if err != nil {
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%s: %w", dir, err)
+	}
+	at := dir
+	for {
+		if _, err := os.Stat(at); err == nil {
+			break
+		}
+		up := filepath.Dir(at)
+		if up == at {
+			break
+		}
+		at = up
+	}
+	if free, ok := freeSpace(at); ok && free < need {
+		return fmt.Errorf("%s has %d KiB free, the backup needs %d KiB: nothing was read", at, free>>10, need>>10)
+	}
+	return nil
+}
+
+// publish writes files into dir (created 0700 when missing) as .part files
+// first, then renames them and writes SHA256SUMS last: an interrupt, an
+// error or a cancelled session leaves no file of the backup behind.
+func (s *Session) publish(dir string, files map[string][]byte) (err error) {
+	created := false
+	if _, statErr := os.Stat(dir); errors.Is(statErr, os.ErrNotExist) {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
-		fmt.Fprintf(&b, "%s  %s\n", shaHex(d), n)
+		created = true
 	}
-	return os.WriteFile(filepath.Join(dir, "SHA256SUMS"), []byte(b.String()), 0o600)
-}
-
-// writeNew stores b at path (0600) unless an identical file is there.
-func writeNew(path string, b []byte) error {
-	if old, err := os.ReadFile(path); err == nil {
-		if !bytes.Equal(old, b) {
-			return fmt.Errorf("%s exists with different content: refusing to overwrite it", path)
+	var done []string
+	defer func() {
+		if err == nil {
+			return
 		}
-		return nil
+		for _, p := range done {
+			_ = os.Remove(p)
+		}
+		if created {
+			_ = os.RemoveAll(dir)
+		}
+	}()
+	names := make([]string, 0, len(files))
+	for n := range files {
+		names = append(names, n)
 	}
-	return os.WriteFile(path, b, 0o600)
-}
-
-func writeManifest(dir, name string, m *Manifest) (string, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
+	sort.Strings(names)
+	for _, n := range names {
+		if err := s.ctx.Err(); err != nil {
+			return fmt.Errorf("interrupted: nothing was stored: %w", err)
+		}
+		p := filepath.Join(dir, n+".part")
+		done = append(done, p)
+		if err := os.WriteFile(p, files[n], 0o600); err != nil {
+			return err
+		}
 	}
-	b, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return "", err
+	if err := s.ctx.Err(); err != nil {
+		return fmt.Errorf("interrupted: nothing was stored: %w", err)
 	}
-	p := filepath.Join(dir, name)
-	return p, os.WriteFile(p, append(b, '\n'), 0o600)
+	var sums strings.Builder
+	for _, n := range names {
+		final := filepath.Join(dir, n)
+		if err := os.Rename(filepath.Join(dir, n+".part"), final); err != nil {
+			return err
+		}
+		done = append(done, final)
+		fmt.Fprintf(&sums, "%s  %s\n", shaHex(files[n]), n)
+	}
+	sumsPath := filepath.Join(dir, "SHA256SUMS")
+	done = append(done, sumsPath)
+	return os.WriteFile(sumsPath, []byte(sums.String()), 0o600)
 }
 
 // Backup is a stored backup, checked against its manifest.

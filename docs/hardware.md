@@ -1294,8 +1294,8 @@ Build: `CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath
 ```sh
 jn516x-tool info                      # chip, MACs, read protection, EEPROM access
 jn516x-tool backup /tmp/jn-backup     # flash x2 + EEPROM x2, manifest, SHA256SUMS; exit 3: read protected
-jn516x-tool verify /tmp/jn-backup     # the chip against the backup
-jn516x-tool check /tmp/jn-backup      # offline: the files against the manifest
+jn516x-tool check /tmp/jn-backup      # offline, no root: the files against the manifest
+jn516x-tool verify /tmp/jn-backup     # optional: the chip again (may differ: the firmware ran)
 jn516x-tool restore --confirm-restore 00:15:8D:... /tmp/jn-backup   # not in the read-only build
 jn516x-tool flash --backup /tmp/jn-backup IMAGE.bin  # board check, EEPROM erased, version probe; not read-only
 ```
@@ -1304,9 +1304,13 @@ Defaults: `--port /dev/ttymxc1`, `--entry openlumi` (GPIO 40 MISO, GPIO 41
 RESET, as OpenLumi's `jnflash`; `manual` elsewhere), `--baud 1000000`
 (switched once after the chip answers at 38400 Bd), `--extension
 /usr/share/iot/FlashProgrammerExtension_JN5169.bin` (installed by OpenLumi's
-`jntools`; without it the backup fails unless `--eeprom off`). It refuses a
-port another process holds, and fails closed when it cannot tell. The
-read-only build (`-tags jn516x_readonly`) has no restore or other write. The backups are the plugin's format, restorable with
+`jntools`; without it the backup fails unless `--eeprom off`; only that
+file, sha256 `3a703b62…`, is run, another only with `--any-extension`, not in
+the read-only build). Hardware commands need root. It refuses a port another
+process holds, and fails closed when it cannot tell. Exit status: 0 ok, 1
+error, 2 usage, 3 read protected, 4 verify difference, 5 the chip not
+returned to its application (takes precedence; `info` again or a power
+cycle). The read-only build (`-tags jn516x_readonly`) has no restore or other write. The backups are the plugin's format, restorable with
 `FlashProgramming.restore` too; they hold the network key and frame
 counters. **Status: simulator only; not run on a gateway.**
 

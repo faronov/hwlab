@@ -48,8 +48,24 @@ of the pure protocol package `jnbl`:
   the text is not longer than the whole file and sends the declared length.
   `jnbl.ParseExtension` accepts exactly that, a partial final text word
   (padded with zero), and refuses anything shorter.
+- **Only that extension runs**: it is code the bootloader runs from RAM, so
+  the tool sends nothing to RAM unless the file's SHA-256 is OpenLumi's
+  (`3a703b62be6ac85bd2e1113488a507715553f1fda0264997513445f785f2903e`;
+  static inspection found no nonvolatile write it does on its own). The
+  full build runs another only with `--any-extension`; the read-only build
+  has no such option.
 - **SHA256SUMS** beside the backup, for `sha256sum -c` on any machine;
-  `check BACKUP` checks the files against the manifest offline.
+  `check BACKUP` checks the files against the manifest offline (no root
+  needed). The destination must be new or empty and have room for the
+  flash, EEPROM and some margin; the files are written as `.part`, renamed
+  when all are written, `SHA256SUMS` last; an interrupt or error before
+  that leaves no backup files (a directory the tool created is removed).
+- **`verify` is not part of proving a backup**: it reads the chip again in
+  another bootloader session after the firmware ran, and a ZiGate saves
+  records at start, so a correct backup can differ. The two matching reads
+  inside `backup`, `check`, and `sha256sum -c` of the copy prove it.
+- **Root**: hardware commands need root (GPIOs, the port, other
+  processes' open files); `check` and the simulator do not.
 - **Code read protection**: a level 1 part (seen on a JN5169 plug module:
   its index sector and MAC read, its settings word says level 1) refuses
   flash reads, so `backup` fails with exit status 3; only
@@ -62,7 +78,11 @@ of the pure protocol package `jnbl`:
   touched), unless `--force`. The check fails closed: no `/proc`, or a
   process whose open files cannot be read (not root), refuses.
 - **The end**: returning the chip to its application is part of every
-  command; a failure there (a GPIO not written) fails it.
+  command; a failure there (a GPIO not written) fails it with exit status
+  5, which takes precedence over the command's own result. Recovery after
+  a crash of the tool itself (no cleanup ran) is not automatic: `info`
+  again (its cleanup releases the GPIOs) or a full power cycle of the
+  device.
 - **Restore order**: the extension parsed and the EEPROM read before
   anything is erased; then the whole flash erased (nothing bootable), the
   EEPROM written, the flash written with the boot header last. Interrupted
@@ -89,8 +109,10 @@ of the pure protocol package `jnbl`:
 
 Tested against `jnbl`'s simulator (EEPROM natively and through the
 extension, OpenLumi's real extension file when `JN516X_EXTENSION` names a
-copy, code read protection, an unanswered index read, a link that fails at
-the high speed, SIGINT and SIGTERM during a backup, a failed release) and
+copy, code read protection, an unanswered index read, other refusals that are not
+protection, a link that fails at the high speed, SIGINT and SIGTERM during a
+backup, a failed release, an unknown extension, an occupied or full
+destination, an interrupted publish) and
 the GPIO sequence against a fake sysfs. Not run on either
 gateway: whether their JN5169s are read protected (to be checked per device
 with `info`), the bootloader's EEPROM bit, and NXP's extension from

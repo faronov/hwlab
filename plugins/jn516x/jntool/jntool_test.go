@@ -684,3 +684,69 @@ func TestProbeFirmware(t *testing.T) {
 		t.Fatal("a corrupt frame passed")
 	}
 }
+
+// Only OpenLumi's extension (by SHA-256) is run; another file never reaches
+// the chip's RAM unless asked for.
+func TestOnlyTheKnownExtensionIsRun(t *testing.T) {
+	sim := jnbl.NewSim()
+	other := filepath.Join(t.TempDir(), "FlashProgrammerExtension_JN5169.bin")
+	if err := os.WriteFile(other, jnbl.SimExtension(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(t, sim, Options{Extension: other})
+	if access, ok := r.s.EEPROMAccess(); ok || !strings.Contains(access, "not the known one") {
+		t.Fatalf("%q", access)
+	}
+	_, _, err := r.s.Backup(filepath.Join(t.TempDir(), "bk"), BackupOptions{EEPROM: "on"})
+	if err == nil || sim.Commands[jnbl.MsgRAMWrite] != 0 || sim.Commands[jnbl.MsgRun] != 0 {
+		t.Fatalf("ran an unknown extension: %v %v", err, sim.Commands)
+	}
+	r.close(t)
+	r = newRig(t, sim, Options{Extension: other, AnyExtension: true})
+	if _, _, err := r.s.Backup(filepath.Join(t.TempDir(), "bk"), BackupOptions{EEPROM: "on"}); err != nil {
+		t.Fatalf("with AnyExtension: %v", err)
+	}
+	r.close(t)
+}
+
+func TestTheDestinationMustBeNewWithRoom(t *testing.T) {
+	sim := jnbl.NewSim()
+	r := newRig(t, sim, Options{})
+	full := t.TempDir()
+	_ = os.WriteFile(filepath.Join(full, "old"), []byte("x"), 0o600)
+	if _, _, err := r.s.Backup(full, BackupOptions{}); err == nil || !strings.Contains(err.Error(), "not empty") {
+		t.Fatalf("got %v", err)
+	}
+	old := freeSpace
+	freeSpace = func(string) (int64, bool) { return 100 << 10, true }
+	_, _, err := r.s.Backup(filepath.Join(t.TempDir(), "bk"), BackupOptions{})
+	freeSpace = old
+	if err == nil || !strings.Contains(err.Error(), "free") {
+		t.Fatalf("got %v", err)
+	}
+	if sim.Commands[jnbl.MsgFlashRead] != 0 {
+		t.Fatal("read before refusing")
+	}
+	r.close(t)
+}
+
+func TestACancelledPublishLeavesNothing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s := &Session{ctx: ctx}
+	dir := filepath.Join(t.TempDir(), "bk")
+	if err := s.publish(dir, map[string][]byte{"a.bin": {1}, "a.bin.json": {2}}); err == nil {
+		t.Fatal("published")
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("left files behind")
+	}
+	s.ctx = context.Background()
+	if err := s.publish(dir, map[string][]byte{"a.bin": {1}, "a.bin.json": {2}}); err != nil {
+		t.Fatal(err)
+	}
+	ents, _ := os.ReadDir(dir)
+	if len(ents) != 3 {
+		t.Fatalf("%v", ents)
+	}
+}

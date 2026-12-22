@@ -302,3 +302,15 @@ func TestEnterAllCircuits(t *testing.T) {
 		}
 	}
 }
+
+// Only the authentication status counts as read protection.
+func TestIdentifyOtherRefusalsAreNotReadProtection(t *testing.T) {
+	for _, st := range []byte{StatusInvalid, StatusNotSupported, StatusFailed, StatusReadFail} {
+		s := NewSim()
+		s.IndexStatus = st
+		ch, err := Identify(New(s), time.Second)
+		if err == nil {
+			t.Fatalf("status 0x%02X: identified %+v", st, ch)
+		}
+	}
+}

@@ -269,11 +269,12 @@ func Identify(c *Client, timeout time.Duration) (*Chip, error) {
 	return ch, nil
 }
 
-// refused reports a request the bootloader answered with a status other
-// than OK (as opposed to no or a corrupt answer).
+// refused reports a request the bootloader refused with the status of
+// code read protection (authentication error). Any other failure, no or a
+// corrupt answer, or another status, is not taken for protection.
 func refused(err error) bool {
 	var se *StatusError
-	return errors.As(err, &se)
+	return errors.As(err, &se) && se.Status == StatusAuthError
 }
 
 // BootMagic is the boot image record at the start of a JN516x flash image.

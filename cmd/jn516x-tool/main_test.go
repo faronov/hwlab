@@ -86,11 +86,34 @@ func TestAFailedReleaseIsAnError(t *testing.T) {
 	})
 	var out, errb bytes.Buffer
 	err := run("info", []string{"--port", "sim"}, &out, &errb)
-	if code(err) != 1 || !strings.Contains(err.Error(), "gpio41") {
+	if code(err) != 5 || !strings.Contains(err.Error(), "gpio41") {
 		t.Fatalf("got %v", err)
 	}
 	if entry.Apps != 1 {
 		t.Fatalf("apps %d", entry.Apps)
+	}
+	// It takes precedence over the command's own failure (here: protected).
+	withSim(t, func(s *jnbl.Sim, e *jntool.SimEntry) {
+		s.IndexProtected = true
+		e.Fail = errors.New("gpio41: write failed")
+	})
+	err = run("backup", []string{"--port", "sim", filepath.Join(t.TempDir(), "bk")}, &out, &errb)
+	if code(err) != 5 || !strings.Contains(err.Error(), "protected") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestHardwareAccessNeedsRoot(t *testing.T) {
+	euid = func() int { return 1000 }
+	opened := 0
+	openSerial = func(string) (jntool.Conn, error) { opened++; return jntool.Conn{}, errors.New("x") }
+	t.Cleanup(func() { euid = os.Geteuid; openSerial = openSerialPort })
+	var out, errb bytes.Buffer
+	if err := run("info", []string{"--port", "/dev/ttymxc1"}, &out, &errb); err == nil || !strings.Contains(err.Error(), "root") || opened != 0 {
+		t.Fatalf("got %v, opened %d", err, opened)
+	}
+	if err := run("info", []string{"--port", "sim"}, &out, &errb); err != nil {
+		t.Fatalf("sim: %v", err)
 	}
 }
 
@@ -130,7 +153,8 @@ func TestThePortHolderCheckFailsClosed(t *testing.T) {
 		opened++
 		return jntool.Conn{Close: func() error { closed++; return nil }}, nil
 	}
-	t.Cleanup(func() { openSerial = openSerialPort; procRoot = "/proc" })
+	euid = func() int { return 0 }
+	t.Cleanup(func() { openSerial = openSerialPort; procRoot = "/proc"; euid = os.Geteuid })
 	var out, errb bytes.Buffer
 	// No /proc: refused before the port is opened.
 	procRoot = filepath.Join(t.TempDir(), "missing")
