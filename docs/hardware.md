@@ -1283,6 +1283,30 @@ inside `$HWLAB_HOME/artifacts`, `confirm: true` for program/reset) or
 `device_invoke` (`FlashProgramming.*`); long backups and programs continue as
 jobs (`job_status`) and a second call on the same port is refused as BUSY.
 
+### Standalone tool on a gateway (`jn516x-tool`)
+
+`cmd/jn516x-tool` backs up, verifies and restores a JN516x without the hwlab
+core, on the device the chip sits in, such as the OpenLumi gateways
+(Xiaomi DGNWG05LM, Aqara ZHWG11LM) ([ADR 0046](adr/0046-jn516x-standalone-tool.md)).
+Build: `CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath
+-ldflags='-s -w' ./cmd/jn516x-tool`.
+
+```sh
+jn516x-tool info                      # chip, MACs, read protection, EEPROM access
+jn516x-tool backup /tmp/jn-backup     # flash x2 + EEPROM x2, manifest; exit 3: read protected
+jn516x-tool verify /tmp/jn-backup
+jn516x-tool restore --confirm-restore 00:15:8D:... /tmp/jn-backup
+```
+
+Defaults: `--port /dev/ttymxc1`, `--entry openlumi` (GPIO 40 MISO, GPIO 41
+RESET, as OpenLumi's `jnflash`; `manual` elsewhere), `--baud 1000000`
+(switched once after the chip answers at 38400 Bd), `--extension
+/usr/share/iot/FlashProgrammerExtension_JN5169.bin` (installed by OpenLumi's
+`jntools`; without it the backup is flash only). It refuses a port another
+process holds. The backups are the plugin's format, restorable with
+`FlashProgramming.restore` too; they hold the network key and frame
+counters. **Status: simulator only; not run on a gateway.**
+
 ## USB hub port power (`usbhub`)
 
 Per-port power switching of USB hubs through uhubctl
