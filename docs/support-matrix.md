@@ -531,7 +531,7 @@ Code, fixtures and passing tests are not hardware validation.
 - verified:
   - every operation against the in-process synthetic JN5169 bootloader (plugins/jn516x/jnbl/sim.go)
 - unverified:
-  - everything on silicon: no JN516x has been connected yet
+  - on silicon: everything but identify, manual entry and write_only programming at 38400 Bd (one read-protected JN5169)
   - SECTOR_ERASE (0x0D) on the JN516x internal flash
   - EEPROM erase value and the PDM-only erase variant (not offered)
   - the OTP MAC write format (taken from NXP's programmer)
@@ -539,7 +539,7 @@ Code, fixtures and passing tests are not hardware validation.
   - Windows (no atomic DTR/RTS change)
 - known gaps:
   - JN5172/JN5179 (little-endian) and JN5189/K32W (ISP protocol) are not supported
-  - code read protection level 1/2 parts are identify-only
+  - code read protection level 1 parts: only write_only programming (no backup, no verify); level 2 parts are identify-only
   - no Intel HEX input (NXP .bin or raw flash images)
   - customer settings (CRP, JTAG) and other index-sector words are never written
   - external SPI flash is not supported

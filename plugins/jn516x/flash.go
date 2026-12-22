@@ -410,10 +410,57 @@ func (d *device) maybeReset(ctx context.Context, a map[string]any, res map[strin
 	}
 	r, err := d.reset(ctx)
 	if err != nil {
-		return fmt.Errorf("%s and verified, but reset failed: %w", what, err)
+		return fmt.Errorf("%s, but reset failed: %w", what, err)
 	}
 	res["reset"] = r
 	return nil
+}
+
+// programBlind erases the whole flash and writes an NXP .bin on a part whose
+// flash cannot be read (code read protection level 1): the previous content is
+// lost without a backup, and only the bootloader's per-write status is checked.
+func (d *device) programBlind(ctx context.Context, a map[string]any, im *jnbl.Image, path, mode string, dry bool) (map[string]any, error) {
+	switch {
+	case !d.chip.WriteOnly:
+		return nil, status.Errorf(codes.FailedPrecondition, "write_only is for parts with code read protection level 1; this %s is %s: use a normal program with a backup", d.chip.Name, d.chip.Settings.CRP)
+	case mode != "chip":
+		return nil, argErr(errors.New("write_only needs erase=chip: sectors cannot be compared or kept without reading them"))
+	case !im.Prefixed:
+		return nil, argErr(errors.New("write_only takes only an NXP .bin with its firmware id and boot header, which can be checked against the chip"))
+	}
+	res := map[string]any{"address": hex32(0), "bytes": float64(len(im.Data)), "image_sha256": shaHex(im.Data), "erase": mode, "prefixed_image": true,
+		"firmware_id": hex32(im.FirmwareID), "write_only": true, "verified": false,
+		"kept":    "the EEPROM and the index sector; the whole flash is erased and its previous content cannot be saved",
+		"warning": "no backup and no read back: only the bootloader's status of every write is checked; start the application to see that it runs"}
+	if path != "" {
+		res["path"] = path
+	}
+	if dry {
+		res["dry_run"] = true
+		res["would_need"] = "confirm=" + tokProgram + ", confirm_config=" + tokBlind
+		return res, nil
+	}
+	if err := tokenIs(a, "confirm", tokProgram, "programming flash"); err != nil {
+		return nil, err
+	}
+	if err := tokenIs(a, "confirm_config", tokBlind, "write_only=true (the whole flash is erased, no backup is possible, the result cannot be read back)"); err != nil {
+		return nil, err
+	}
+	t0 := time.Now()
+	if err := d.cl.FlashErase(); err != nil {
+		return nil, fmt.Errorf("flash erase: %w", err)
+	}
+	if err := d.cl.Write(jnbl.SpaceFlash, 0, im.Data, true); err != nil {
+		return nil, fmt.Errorf("%w (the flash was erased; the image is partly written: program again)", err)
+	}
+	res["seconds"] = time.Since(t0).Seconds()
+	// A read-protected JN5169 answered RESET with 0x7F: the image is written
+	// all the same, so this is no failed program.
+	if err := d.maybeReset(ctx, a, res, "programmed"); err != nil {
+		res["reset_error"] = err.Error()
+		res["next"] = "reset the board by hand with SPI MISO released"
+	}
+	return res, nil
 }
 
 func (d *device) flashProgram(ctx context.Context, a map[string]any) (map[string]any, error) {
@@ -431,11 +478,21 @@ func (d *device) flashProgram(ctx context.Context, a map[string]any) (map[string
 	if err != nil {
 		return nil, argErr(err)
 	}
+	blind, err := optBool(a, "write_only")
+	if err != nil {
+		return nil, argErr(err)
+	}
 	im, addr, path, err := d.loadImage(a)
 	if err != nil {
 		return nil, err
 	}
+	if blind {
+		return d.programBlind(ctx, a, im, path, mode, dry)
+	}
 	if err := d.needWritable(); err != nil {
+		if d.chip.WriteOnly {
+			return nil, status.Errorf(codes.FailedPrecondition, "%v; it can be programmed without backup and verify: write_only=true, erase=chip, confirm_config=%s", err, tokBlind)
+		}
 		return nil, err
 	}
 	var bk *backup

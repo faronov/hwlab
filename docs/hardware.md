@@ -1158,8 +1158,9 @@ A native Go client of the serial bootloader of the NXP JN5169 and the
 JN5168/JN5164/JN5161 over a UART ([ADR 0045](adr/0045-jn516x-serial-bootloader.md)):
 messages `[len][type][payload][xor]`, 38400 Bd after reset, then SET_BAUD to
 1 MBd (divisor of 1 MHz). NXP's programmers, JennicModuleProgrammer and Python
-are not used. **Status: tested against a synthetic bootloader only; no JN516x
-has been connected yet** (support matrix: every capability SIMULATED_ONLY).
+are not used. **Status: identify, manual entry and `write_only` programming ran
+on one JN5169** (a read-protected module from a Xiaomi plug, 38400 Bd, CH340);
+everything else is tested against a synthetic bootloader only.
 
 1. Wiring (3.3 V USB-UART adapter: CP210x, CH34x, FTDI or PL2303). Module
    UART0 (TXD0 = DIO6, RXD0 = DIO7 on JN516x modules) to the adapter's RX/TX,
@@ -1179,8 +1180,10 @@ has been connected yet** (support matrix: every capability SIMULATED_ONLY).
    * `bsl_entry=manual` — no lines: hold MISO low (to GND), reset or
      power-cycle the module, release MISO. With `manual_wait_ms=20000` the
      plugin keeps asking for the chip id for 20 s while you do it; without
-     it, do it first and then call. A bootloader left at 1 MBd by an earlier
-     session is found again.
+     it, do it first and then call. A manual session returns the bootloader to
+     38400 Bd when it ends, so the next call finds it. Bytes at another speed
+     leave a real bootloader waiting for the rest of a garbled message: if it
+     stops answering, enter it again.
    If the adapter cannot run 1 MBd, use `baud=500000` or `baud=115200`.
 2. Plug the adapter in. Bridges are listed as candidates with tibsl's ids
    (`cp210x-<serial>`, `cp210x-loc<USB path>`, `ftdi-<serial>`,
@@ -1242,8 +1245,14 @@ Safety:
 * The EEPROM is only changed by `erase mode=eeprom` (needs a backup that
   includes the EEPROM) and `restore include_eeprom=true`. The index sector
   (MACs, customer settings) is never erased; `mac_write` programs the
-  one-time-programmable customer MAC only while it is blank. Parts with code
-  read protection are identify-only.
+  one-time-programmable customer MAC only while it is blank.
+* Parts with code read protection level 1 (Xiaomi/Lumi modules) cannot be read,
+  so no backup and no verify exist. `program` with `write_only=true`,
+  `erase=chip`, `confirm_config=program-without-backup` and an NXP .bin erases
+  the whole flash and writes it blind: only the bootloader's status of every
+  write is checked. The previous firmware and the flash data sectors are lost,
+  the EEPROM stays. Such a part refused RESET: start it by hand. Level 2 parts
+  are identify-only.
 
 Flashing the zigate-jn5169-firmware HUB_NCP image (CI artifact
 `zigate-jn5169-gp-proxy-hub-ncp-<sha>`, file

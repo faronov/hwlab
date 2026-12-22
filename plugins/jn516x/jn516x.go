@@ -443,6 +443,9 @@ func (d *device) findBootloader(ctx context.Context) error {
 	t0 := time.Now()
 	for {
 		for _, b := range speeds {
+			// A request at another speed leaves a real bootloader waiting
+			// for the rest of a garbled message: after the first sweep ask
+			// only at the speed a freshly reset one listens at.
 			if err := d.setHostBaud(b); err != nil {
 				return err
 			}
@@ -456,6 +459,7 @@ func (d *device) findBootloader(ctx context.Context) error {
 		if time.Since(t0) >= d.o.manualWait {
 			return jnbl.ErrTimeout
 		}
+		speeds = speeds[:1]
 		if err := sleepCtx(ctx, manualPoll); err != nil {
 			return err
 		}
@@ -563,6 +567,11 @@ func (p *Plugin) connect(ctx context.Context, e Entry, o options) (*device, erro
 }
 
 func (d *device) close() error {
+	// Without a reset line the next session finds the bootloader as this one
+	// leaves it, so leave it at the speed it is asked at first.
+	if !d.o.wiring.Entry.Wired() && !d.left && d.linkBaud != romBaud && d.cl != nil {
+		_ = d.switchBaud(romBaud)
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.conn.Close()

@@ -613,8 +613,8 @@ func Registry() []Entry {
 				{"reset to the application", CapSimulatedOnly, "RESET request, RESET_N pulse when unanswered"},
 			},
 			Verified:   []string{"every operation against the in-process synthetic JN5169 bootloader (plugins/jn516x/jnbl/sim.go)"},
-			Unverified: []string{"everything on silicon: no JN516x has been connected yet", "SECTOR_ERASE (0x0D) on the JN516x internal flash", "EEPROM erase value and the PDM-only erase variant (not offered)", "the OTP MAC write format (taken from NXP's programmer)", "rates above 115200 Bd on CP210x/CH34x/PL2303 adapters", "Windows (no atomic DTR/RTS change)"},
-			Gaps:       []string{"JN5172/JN5179 (little-endian) and JN5189/K32W (ISP protocol) are not supported", "code read protection level 1/2 parts are identify-only", "no Intel HEX input (NXP .bin or raw flash images)", "customer settings (CRP, JTAG) and other index-sector words are never written", "external SPI flash is not supported"},
+			Unverified: []string{"on silicon: everything but identify, manual entry and write_only programming at 38400 Bd (one read-protected JN5169)", "SECTOR_ERASE (0x0D) on the JN516x internal flash", "EEPROM erase value and the PDM-only erase variant (not offered)", "the OTP MAC write format (taken from NXP's programmer)", "rates above 115200 Bd on CP210x/CH34x/PL2303 adapters", "Windows (no atomic DTR/RTS change)"},
+			Gaps:       []string{"JN5172/JN5179 (little-endian) and JN5189/K32W (ISP protocol) are not supported", "code read protection level 1 parts: only write_only programming (no backup, no verify); level 2 parts are identify-only", "no Intel HEX input (NXP .bin or raw flash images)", "customer settings (CRP, JTAG) and other index-sector words are never written", "external SPI flash is not supported"},
 		}}},
 		{Plugin: "usbhub", Title: "USB hub per-port power switching (PowerSwitch through uhubctl): power-cycle the port a registered device sits on", Backends: []Backend{{
 			Name: "uhubctl (external program) + passive USB topology (internal/usb) + core op usb-power-cycle", Implementation: ImplComplete, Validation: ValHardwarePartial, Fixture: FixtureSynthetic,

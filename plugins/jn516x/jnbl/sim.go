@@ -39,7 +39,8 @@ type Sim struct {
 	SectorEraseUnsupported bool
 	// SectorEraseSilent ignores SECTOR_ERASE (no answer, nothing erased).
 	SectorEraseSilent bool
-	// IndexProtected refuses index-sector reads (code read protection).
+	// IndexProtected refuses index-sector and flash reads (code read
+	// protection level 1); erase and program still work.
 	IndexProtected bool
 	// Ext is the extension the simulated chip accepts when RAM holds its text.
 	Ext *Extension
@@ -343,6 +344,10 @@ func (s *Sim) handle(msg []byte) {
 			s.Boots = append(s.Boots, "ram-crash")
 		}
 	case MsgReset:
+		if s.IndexProtected {
+			s.out = append(s.out, 0x02, 0x7F, 0x7D)
+			return
+		}
 		prog, _ := s.pins()
 		s.boot(s.Wiring.Entry.Wired() && prog)
 		// The answer leaves the UART before the reset takes effect.
@@ -396,6 +401,10 @@ func (s *Sim) flash(typ byte, p []byte) {
 		s.reply(typ, StatusOK, nil)
 	case MsgFlashRead:
 		a, n := int(binary.LittleEndian.Uint32(p)), int(p[4])
+		if s.IndexProtected {
+			s.reply(typ, StatusFailed, nil)
+			return
+		}
 		if a+n > len(s.Flash) {
 			s.reply(typ, StatusInvalid, nil)
 			return

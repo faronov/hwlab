@@ -172,9 +172,10 @@ func TestManualEntryWaitsForTheUser(t *testing.T) {
 	if r["chip"] != "JN5169" {
 		t.Fatalf("%v", r)
 	}
-	// The bootloader stays at 1 MBd; the next session finds it there.
+	// The session leaves the bootloader at 38400 Bd, where the next one asks
+	// first: nobody resets the chip in between.
 	r = must(t, p, "dut", "TargetIdentify.identify", map[string]any{"bsl_entry": "manual"})
-	if r["resynced_at_baud"] != float64(1000000) {
+	if _, resynced := r["resynced_at_baud"]; resynced || s.ChipBaud() != romBaud {
 		t.Fatalf("%v", r)
 	}
 }
@@ -387,6 +388,55 @@ func TestCodeReadProtectionIsReadOnly(t *testing.T) {
 	wantCode(t, err, codes.FailedPrecondition, "modification refused")
 	if s.Commands[jnbl.MsgIndexSectorWrite]+s.Commands[jnbl.MsgRAMWrite] != 0 {
 		t.Fatal("nothing may be written to a protected chip")
+	}
+}
+
+func TestReadProtectedPartIsProgrammedBlind(t *testing.T) {
+	s, e := wiredSim()
+	s.IndexProtected = true
+	p := newPlugin(t, e)
+	img := jnbl.SimImage(0x12000 - 4)
+	fw := writeFile(t, img)
+	args := func(kv ...any) map[string]any {
+		m := map[string]any{"path": fw, "write_only": true, "erase": "chip", "confirm": tokProgram, "confirm_config": tokBlind}
+		for i := 0; i < len(kv); i += 2 {
+			m[kv[i].(string)] = kv[i+1]
+		}
+		return m
+	}
+	_, err := call(t, p, "dut", "FlashProgramming.program", args("write_only", false))
+	wantCode(t, err, codes.FailedPrecondition, "write_only=true")
+	_, err = call(t, p, "dut", "FlashProgramming.program", args("confirm_config", tokEraseChip))
+	wantCode(t, err, codes.PermissionDenied, tokBlind)
+	_, err = call(t, p, "dut", "FlashProgramming.program", args("erase", "sectors"))
+	wantCode(t, err, codes.InvalidArgument, "erase=chip")
+	_, err = call(t, p, "dut", "FlashProgramming.program", args("path", writeFile(t, img[4:])))
+	wantCode(t, err, codes.InvalidArgument, "firmware id")
+	must(t, p, "dut", "FlashProgramming.program", args("dry_run", true))
+	if s.ChipErases != 0 {
+		t.Fatal("nothing may be erased before every check passed")
+	}
+	r := must(t, p, "dut", "FlashProgramming.program", args())
+	if r["verified"] != false || s.ChipErases != 1 || !bytes.Equal(s.Flash[:len(img)-4], img[4:]) {
+		t.Fatalf("%v", r)
+	}
+
+	// Entered by hand: the refused RESET leaves a written image, not a failure.
+	s, e = wiredSim()
+	s.IndexProtected, s.Wiring = true, jnbl.Wiring{Entry: jnbl.EntryManual}
+	s.ManualReset(true)
+	p = newPlugin(t, e)
+	r = must(t, p, "dut", "FlashProgramming.program", args("reset_after", true, "bsl_entry", "manual"))
+	if r["reset_error"] == nil || !bytes.Equal(s.Flash[:len(img)-4], img[4:]) {
+		t.Fatalf("%v", r)
+	}
+
+	s, e = wiredSim()
+	p = newPlugin(t, e)
+	_, err = call(t, p, "dut", "FlashProgramming.program", args())
+	wantCode(t, err, codes.FailedPrecondition, "level 1")
+	if s.ChipErases != 0 {
+		t.Fatal("an unprotected part needs a backup")
 	}
 }
 

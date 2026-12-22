@@ -125,6 +125,8 @@ type Chip struct {
 	// MACReadable is false when code read protection hides the index sector.
 	MACReadable bool
 	Writable    bool
+	// WriteOnly: read protected (level 1), but can be erased and programmed blind.
+	WriteOnly   bool
 	ReadOnlyWhy string
 }
 
@@ -247,6 +249,8 @@ func Identify(c *Client, timeout time.Duration) (*Chip, error) {
 		ch.ReadOnlyWhy = fmt.Sprintf("flash id %02X %02X is not the JN516x internal flash (CC EE)", ch.FlashMfr, ch.FlashDev)
 	case ch.Settings.CRP != CRPNone:
 		ch.ReadOnlyWhy = "code read protection " + ch.Settings.CRP.String() + ": flash cannot be read back, so no backup or verify is possible"
+		// Level 1 only blocks reads; the bootloader still erases and programs.
+		ch.WriteOnly = ch.Settings.CRP == CRPReadProtected && c.SelectFlash(FlashInternal) == nil
 	default:
 		if err := c.SelectFlash(FlashInternal); err != nil {
 			return nil, fmt.Errorf("select internal flash: %w", err)
