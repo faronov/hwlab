@@ -137,6 +137,23 @@ var (
 	ExtensionReturn = 500 * time.Millisecond
 )
 
+// parsedExtension reads NXP's extension and checks it against the chip.
+func (s *Session) parsedExtension() (*jnbl.Extension, []byte, error) {
+	b, err := s.extension()
+	if err != nil {
+		return nil, nil, err
+	}
+	ext, err := jnbl.ParseExtension(b, s.Chip.RAMBytes)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", s.o.Extension, err)
+	}
+	got, want := jnbl.PartByte(ext.FirmwareID), byte(s.Chip.Part>>12)
+	if got != want && (s.Chip.Part != jnbl.PartJN5169 || got != 0x09) {
+		return nil, nil, fmt.Errorf("%s is built for another part (firmware id %s) than this %s", s.o.Extension, hex32(ext.FirmwareID), s.Chip.Name)
+	}
+	return ext, b, nil
+}
+
 // withEEPROM runs fn with EEPROM requests served: by the bootloader itself,
 // or inside NXP's extension loaded into RAM. The bootloader restarts at
 // 38400 Bd after the extension: the session stays there.
@@ -144,17 +161,9 @@ func (s *Session) withEEPROM(fn func() error) error {
 	if s.Chip.NativeEEPROM() {
 		return fn()
 	}
-	b, err := s.extension()
+	ext, b, err := s.parsedExtension()
 	if err != nil {
 		return err
-	}
-	ext, err := jnbl.ParseExtension(b, s.Chip.RAMBytes)
-	if err != nil {
-		return fmt.Errorf("%s: %w", s.o.Extension, err)
-	}
-	got, want := jnbl.PartByte(ext.FirmwareID), byte(s.Chip.Part>>12)
-	if got != want && (s.Chip.Part != jnbl.PartJN5169 || got != 0x09) {
-		return fmt.Errorf("%s is built for another part (firmware id %s) than this %s", s.o.Extension, hex32(ext.FirmwareID), s.Chip.Name)
 	}
 	for off := 0; off < len(ext.Text); off += jnbl.MaxChunk {
 		ch := ext.Text[off:min(off+jnbl.MaxChunk, len(ext.Text))]
@@ -489,9 +498,19 @@ type RestoreOptions struct {
 	NoEEPROM bool
 }
 
-// Restore writes a backup of this chip back: the whole flash erased,
-// written and read back, then the EEPROM written and read back. Every
-// precondition is checked before anything is erased.
+// Restore writes a backup of this chip back. Every precondition is checked
+// and the EEPROM proven reachable before anything is changed; then:
+//
+//  1. the whole flash is erased: the chip has no image to boot, a reset
+//     starts its bootloader;
+//  2. the EEPROM is written and read back;
+//  3. the flash is written, the highest address first, so the boot header
+//     at offset 0 comes last, and read back.
+//
+// Interrupted at any step, the chip boots nothing but its bootloader (no
+// valid boot header), never the old firmware on the backup's network state
+// or the backup's firmware on a half-written EEPROM: running restore again
+// completes it.
 func (s *Session) Restore(bk *Backup, o RestoreOptions) error {
 	if err := s.supported(); err != nil {
 		return err
@@ -505,6 +524,9 @@ func (s *Session) Restore(bk *Backup, o RestoreOptions) error {
 	if !strings.EqualFold(strings.TrimSpace(o.Confirm), bk.M.FactoryMAC) {
 		return fmt.Errorf("restore overwrites the chip's flash and EEPROM with the backup's: pass --confirm-restore %s (the factory MAC of this chip and backup)", bk.M.FactoryMAC)
 	}
+	if len(bk.Flash) < 16 || !bytes.Equal(bk.Flash[:12], jnbl.BootMagic) {
+		return errors.New("the backup's flash has no boot header: nothing was changed")
+	}
 	withEEPROM := bk.EEPROM != nil && !o.NoEEPROM
 	if withEEPROM {
 		if len(bk.EEPROM) != s.Chip.EEPROMBytes {
@@ -514,7 +536,7 @@ func (s *Session) Restore(bk *Backup, o RestoreOptions) error {
 			return fmt.Errorf("the backup has an EEPROM copy but the EEPROM is %s (or pass --no-eeprom): nothing was changed", access)
 		}
 		if !s.Chip.NativeEEPROM() {
-			if _, err := s.extension(); err != nil {
+			if _, _, err := s.parsedExtension(); err != nil {
 				return fmt.Errorf("%w: nothing was changed", err)
 			}
 		}
@@ -522,9 +544,19 @@ func (s *Session) Restore(bk *Backup, o RestoreOptions) error {
 	if err := s.Fast(); err != nil {
 		return err
 	}
+	if withEEPROM {
+		s.logf("checking EEPROM access")
+		err := s.withEEPROM(func() error {
+			_, err := s.cl.Read(jnbl.SpaceEEPROM, 0, jnbl.EEPROMChunk, nil)
+			return err
+		})
+		if err != nil {
+			return fmt.Errorf("the EEPROM is not reachable (%w): nothing was changed", err)
+		}
+	}
 	s.logf("erasing the whole flash")
 	if err := s.cl.FlashErase(); err != nil {
-		return fmt.Errorf("flash erase: %w", err)
+		return fmt.Errorf("flash erase: %w (run restore again)", err)
 	}
 	b, err := s.cl.Read(jnbl.SpaceFlash, 0, 64, nil)
 	if err != nil {
@@ -533,32 +565,35 @@ func (s *Session) Restore(bk *Backup, o RestoreOptions) error {
 	if !jnbl.Blank(b) {
 		return errors.New("the flash is not blank after the erase: run restore again")
 	}
-	s.logf("writing the flash (%d bytes)", len(bk.Flash))
+	if withEEPROM {
+		s.logf("writing the EEPROM (%d bytes)", len(bk.EEPROM))
+		err := s.withEEPROM(func() error {
+			if err := s.cl.Write(jnbl.SpaceEEPROM, 0, bk.EEPROM, false); err != nil {
+				return err
+			}
+			e, err := s.cl.Read(jnbl.SpaceEEPROM, 0, len(bk.EEPROM), nil)
+			if err != nil {
+				return fmt.Errorf("read-back: %w", err)
+			}
+			if !bytes.Equal(e, bk.EEPROM) {
+				return errors.New("it reads back different bytes")
+			}
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("EEPROM: %w (the flash is erased, the chip starts only its bootloader: run restore again)", err)
+		}
+	}
+	s.logf("writing the flash (%d bytes), the boot header last", len(bk.Flash))
 	if err := s.cl.Write(jnbl.SpaceFlash, 0, bk.Flash, true); err != nil {
-		return fmt.Errorf("%w (the flash is erased and partly written: run restore again)", err)
+		return fmt.Errorf("%w (the flash is partly written without its boot header: run restore again)", err)
 	}
 	got, err := s.cl.Read(jnbl.SpaceFlash, 0, len(bk.Flash), nil)
 	if err != nil {
-		return fmt.Errorf("flash read-back: %w", err)
+		return fmt.Errorf("flash read-back: %w (run restore again)", err)
 	}
 	if !bytes.Equal(got, bk.Flash) {
 		return errors.New("the flash reads back different bytes after writing: run restore again")
 	}
-	if !withEEPROM {
-		return nil
-	}
-	s.logf("writing the EEPROM (%d bytes)", len(bk.EEPROM))
-	return s.withEEPROM(func() error {
-		if err := s.cl.Write(jnbl.SpaceEEPROM, 0, bk.EEPROM, false); err != nil {
-			return fmt.Errorf("EEPROM: %w (the flash is restored; run restore again)", err)
-		}
-		e, err := s.cl.Read(jnbl.SpaceEEPROM, 0, len(bk.EEPROM), nil)
-		if err != nil {
-			return fmt.Errorf("EEPROM read-back: %w", err)
-		}
-		if !bytes.Equal(e, bk.EEPROM) {
-			return errors.New("the EEPROM reads back different bytes after writing: run restore again")
-		}
-		return nil
-	})
+	return nil
 }

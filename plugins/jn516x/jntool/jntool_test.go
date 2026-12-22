@@ -29,6 +29,11 @@ type rig struct {
 // newRig opens a session on a simulated JN5169 sitting in its application.
 func newRig(t *testing.T, sim *jnbl.Sim, o Options) *rig {
 	t.Helper()
+	return newRigCtx(t, context.Background(), sim, o)
+}
+
+func newRigCtx(t *testing.T, ctx context.Context, sim *jnbl.Sim, o Options) *rig {
+	t.Helper()
 	sim.ManualReset(false)
 	if o.Baud == 0 {
 		o.Baud = 1000000
@@ -38,7 +43,7 @@ func newRig(t *testing.T, sim *jnbl.Sim, o Options) *rig {
 	}
 	r := &rig{sim: sim, entry: &SimEntry{Sim: sim}, o: o}
 	conn := Conn{Link: sim, SetBaud: sim.SetBaud}
-	s, err := Open(context.Background(), conn, r.entry, o)
+	s, err := Open(ctx, conn, r.entry, o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -413,5 +418,73 @@ func TestALinkFailureIsNotReadProtection(t *testing.T) {
 	}
 	if err := s.Close(); err != nil || entry.Apps != 1 {
 		t.Fatalf("close %v, apps %d", err, entry.Apps)
+	}
+}
+
+// A backup with an EEPROM copy changes nothing when NXP's extension is not
+// usable: a file that is no extension, or one the chip does not run.
+func TestRestoreProvesEEPROMAccessBeforeTheErase(t *testing.T) {
+	sim := jnbl.NewSim()
+	bk, dir := backupOf(t, sim)
+	bad := filepath.Join(dir, "not-an-extension.bin")
+	if err := os.WriteFile(bad, []byte("garbage"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sim.Commands = map[byte]int{}
+	r := newRig(t, sim, Options{Extension: bad})
+	if err := r.s.Restore(bk, RestoreOptions{Confirm: bk.M.FactoryMAC}); err == nil {
+		t.Fatal("restored with a broken extension")
+	}
+	if written(sim) != 0 || sim.ChipErases != 0 {
+		t.Fatalf("changed the chip: %v", sim.Commands)
+	}
+	r.close(t)
+
+	sim.Ext = nil // the chip does not run this extension
+	r = newRig(t, sim, Options{})
+	if err := r.s.Restore(bk, RestoreOptions{Confirm: bk.M.FactoryMAC}); err == nil {
+		t.Fatal("restored without EEPROM access")
+	}
+	if written(sim) != 0 || sim.ChipErases != 0 {
+		t.Fatalf("changed the chip: %v", sim.Commands)
+	}
+	_ = r.s.Close()
+}
+
+// Interrupted while writing the EEPROM or the flash, the chip boots only
+// its bootloader; restore again completes it.
+func TestAnInterruptedRestoreLeavesNoBootableImage(t *testing.T) {
+	for _, at := range []byte{jnbl.MsgEEPROMWrite, jnbl.MsgFlashProgram} {
+		sim := jnbl.NewSim()
+		bk, _ := backupOf(t, sim)
+		want, wantE := append([]byte(nil), sim.Flash...), append([]byte(nil), sim.EEPROM...)
+		copy(sim.Flash[0x100:], []byte("another image"))
+		copy(sim.EEPROM[10:], []byte("another network"))
+		ctx, cancel := context.WithCancel(context.Background())
+		n := 0
+		sim.OnCommand = func(typ byte) {
+			if typ == at {
+				if n++; n == 20 {
+					cancel()
+				}
+			}
+		}
+		r := newRigCtx(t, ctx, sim, Options{})
+		if err := r.s.Restore(bk, RestoreOptions{Confirm: bk.M.FactoryMAC}); err == nil {
+			t.Fatalf("0x%02X: not interrupted", at)
+		}
+		sim.OnCommand = nil
+		_ = r.s.Close()
+		if sim.LastBoot() != "bootloader" {
+			t.Fatalf("0x%02X: interrupted, the chip booted %q", at, sim.LastBoot())
+		}
+		r = newRig(t, sim, Options{})
+		if err := r.s.Restore(bk, RestoreOptions{Confirm: bk.M.FactoryMAC}); err != nil {
+			t.Fatalf("0x%02X: again: %v", at, err)
+		}
+		r.close(t)
+		if string(sim.Flash) != string(want) || string(sim.EEPROM) != string(wantE) {
+			t.Fatalf("0x%02X: not restored", at)
+		}
 	}
 }
