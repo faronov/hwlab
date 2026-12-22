@@ -1297,6 +1297,7 @@ jn516x-tool backup /tmp/jn-backup     # flash x2 + EEPROM x2, manifest, SHA256SU
 jn516x-tool verify /tmp/jn-backup     # the chip against the backup
 jn516x-tool check /tmp/jn-backup      # offline: the files against the manifest
 jn516x-tool restore --confirm-restore 00:15:8D:... /tmp/jn-backup   # not in the read-only build
+jn516x-tool flash --backup /tmp/jn-backup IMAGE.bin  # board check, EEPROM erased, version probe; not read-only
 ```
 
 Defaults: `--port /dev/ttymxc1`, `--entry openlumi` (GPIO 40 MISO, GPIO 41

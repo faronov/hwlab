@@ -63,9 +63,26 @@ of the pure protocol package `jnbl`:
   process whose open files cannot be read (not root), refuses.
 - **The end**: returning the chip to its application is part of every
   command; a failure there (a GPIO not written) fails it.
+- **Restore order**: the extension parsed and the EEPROM read before
+  anything is erased; then the whole flash erased (nothing bootable), the
+  EEPROM written, the flash written with the boot header last. Interrupted
+  at any step the chip boots only its bootloader; restore again completes
+  it.
+- **`flash IMAGE`** (`--backup DIR` or `--no-backup`): one program enforces
+  the order the gateways need. Checked first: the image (an NXP .bin of this
+  part), the board (`/tmp/sysinfo/board_name`, else the device tree) against
+  the RF module name the image carries (`xiaomi,dgnwg05lm`: `JN5169-001-M00`;
+  `aqara,zhwg11lm`: `ZHWG11LM SKY66112`; LEGACY images carry none and are
+  refused on both; `--any-image` skips the check), the backup (this chip's,
+  with its EEPROM, the chip's flash still equal to it) and EEPROM access.
+  Then: the flash erased, the EEPROM erased (the old network: a fresh
+  start), the image written with the boot header last and read back, the
+  chip reset, and the new firmware asked for its version (ZiGate `0x0010`
+  at 115200 Bd). A read-protected part is programmed blind only with
+  `--no-backup`.
 - **Read-only build** (tag `jn516x_readonly`): `info`, `backup`, `verify`
-  and `check` only; no restore and no erase or flash or EEPROM write is
-  linked in (RAM writes load NXP's extension). The first kit for gateway
+  and `check` only; no restore, no flash and no erase or flash or EEPROM
+  write is linked in (RAM writes load NXP's extension). The first kit for gateway
   testers is this build.
 
 ## Unverified

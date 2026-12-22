@@ -1,6 +1,7 @@
 package jntool
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -486,5 +487,200 @@ func TestAnInterruptedRestoreLeavesNoBootableImage(t *testing.T) {
 		if string(sim.Flash) != string(want) || string(sim.EEPROM) != string(wantE) {
 			t.Fatalf("0x%02X: not restored", at)
 		}
+	}
+}
+
+// An image with an RF module name, as zigate-jn5169-firmware's variants.
+func imageWith(variant string) []byte {
+	im := jnbl.SimImage(0x6000)
+	if variant != "" {
+		copy(im[0x4000:], variant)
+	}
+	return im
+}
+
+func TestFlashEraseTheOldNetworkAndWritesTheImage(t *testing.T) {
+	sim := jnbl.NewSim()
+	bk, _ := backupOf(t, sim)
+	r := newRig(t, sim, Options{})
+	im := imageWith("JN5169-001-M00 ETSI")
+	res, err := r.s.Flash(im, FlashOptions{Backup: bk, Board: "xiaomi,dgnwg05lm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.close(t)
+	if !res.Verified || !res.EEPROMErased || res.Variant != "JN5169-001-M00 ETSI" {
+		t.Fatalf("%+v", res)
+	}
+	if !bytes.Equal(sim.Flash[:len(im)-4], im[4:]) || !jnbl.Blank(sim.Flash[len(im)-4:]) {
+		t.Fatal("flash is not the image")
+	}
+	if !jnbl.Blank(sim.EEPROM) {
+		t.Fatal("the old network is still in the EEPROM")
+	}
+}
+
+func TestFlashChecksEverythingBeforeTheErase(t *testing.T) {
+	sim := jnbl.NewSim()
+	bk, dir := backupOf(t, sim)
+	flashOnly := *bk
+	flashOnly.EEPROM = nil
+	other := *bk
+	other.M.FactoryMAC = "00:15:8D:00:09:09:09:09"
+	m00, zh := imageWith("JN5169-001-M00 ETSI"), imageWith("ZHWG11LM SKY66112")
+	wrongPart := append([]byte(nil), m00...)
+	wrongPart[3] = 0x08
+	for _, c := range []struct {
+		what  string
+		image []byte
+		o     FlashOptions
+		ext   string
+	}{
+		{"no backup, no --no-backup", m00, FlashOptions{Board: "xiaomi,dgnwg05lm"}, ""},
+		{"another chip's backup", m00, FlashOptions{Backup: &other, Board: "xiaomi,dgnwg05lm"}, ""},
+		{"a backup without the EEPROM", m00, FlashOptions{Backup: &flashOnly, Board: "xiaomi,dgnwg05lm"}, ""},
+		{"the FEM image on the board without one", zh, FlashOptions{Backup: bk, Board: "xiaomi,dgnwg05lm"}, ""},
+		{"the image without the FEM on the board with one", m00, FlashOptions{Backup: bk, Board: "aqara,zhwg11lm"}, ""},
+		{"LEGACY on a gateway", imageWith(""), FlashOptions{Backup: bk, Board: "aqara,zhwg11lm"}, ""},
+		{"an unknown board", m00, FlashOptions{Backup: bk, Board: "acme,box"}, ""},
+		{"an image for another part", wrongPart, FlashOptions{Backup: bk, SkipBoardCheck: true}, ""},
+		{"no extension", m00, FlashOptions{Backup: bk, Board: "xiaomi,dgnwg05lm"}, filepath.Join(dir, "none.bin")},
+	} {
+		sim.Commands = map[byte]int{}
+		o := Options{}
+		if c.ext != "" {
+			o.Extension = c.ext
+		}
+		r := newRig(t, sim, o)
+		if _, err := r.s.Flash(c.image, c.o); err == nil {
+			t.Fatalf("%s: flashed", c.what)
+		}
+		if written(sim) != 0 || sim.ChipErases != 0 {
+			t.Fatalf("%s: changed the chip: %v", c.what, sim.Commands)
+		}
+		r.close(t)
+	}
+	// The chip changed since the backup.
+	sim.Flash[0x48001] ^= 1
+	sim.Commands = map[byte]int{}
+	r := newRig(t, sim, Options{})
+	if _, err := r.s.Flash(m00, FlashOptions{Backup: bk, Board: "xiaomi,dgnwg05lm"}); err == nil || written(sim) != 0 {
+		t.Fatalf("flashed over a flash that is not the backup's: %v", err)
+	}
+	r.close(t)
+}
+
+func TestAnInterruptedFlashLeavesNoBootableImage(t *testing.T) {
+	for _, at := range []byte{jnbl.MsgEEPROMErase, jnbl.MsgFlashProgram} {
+		sim := jnbl.NewSim()
+		bk, _ := backupOf(t, sim)
+		im := imageWith("ZHWG11LM SKY66112")
+		ctx, cancel := context.WithCancel(context.Background())
+		n := 0
+		sim.OnCommand = func(typ byte) {
+			if typ == at {
+				if n++; n == 1+int(at&1)*20 {
+					cancel()
+				}
+			}
+		}
+		r := newRigCtx(t, ctx, sim, Options{})
+		if _, err := r.s.Flash(im, FlashOptions{Backup: bk, Board: "aqara,zhwg11lm"}); err == nil {
+			t.Fatalf("0x%02X: not interrupted", at)
+		}
+		sim.OnCommand = nil
+		_ = r.s.Close()
+		if sim.LastBoot() != "bootloader" {
+			t.Fatalf("0x%02X: interrupted, the chip booted %q", at, sim.LastBoot())
+		}
+		r = newRig(t, sim, Options{})
+		if _, err := r.s.Flash(im, FlashOptions{NoBackup: true, Board: "aqara,zhwg11lm"}); err != nil {
+			t.Fatalf("0x%02X: again: %v", at, err)
+		}
+		r.close(t)
+	}
+}
+
+func TestAReadProtectedChipIsFlashedBlindOnlyWithoutABackup(t *testing.T) {
+	sim := jnbl.NewSim()
+	sim.IndexProtected = true
+	r := newRig(t, sim, Options{})
+	im := imageWith("JN5169-001-M00 ETSI")
+	if _, err := r.s.Flash(im, FlashOptions{Board: "xiaomi,dgnwg05lm"}); !errors.Is(err, ErrReadProtected) {
+		t.Fatalf("got %v", err)
+	}
+	res, err := r.s.Flash(im, FlashOptions{NoBackup: true, Board: "xiaomi,dgnwg05lm"})
+	if err != nil || res.Verified || !res.EEPROMErased {
+		t.Fatalf("%+v %v", res, err)
+	}
+	_ = r.s.Close()
+	if !bytes.Equal(sim.Flash[:len(im)-4], im[4:]) {
+		t.Fatal("not written")
+	}
+}
+
+func TestDetectBoard(t *testing.T) {
+	d := t.TempDir()
+	old := BoardFiles
+	t.Cleanup(func() { BoardFiles = old })
+	BoardFiles = []string{filepath.Join(d, "board_name"), filepath.Join(d, "compatible")}
+	if _, err := DetectBoard(); err == nil {
+		t.Fatal("no board files")
+	}
+	_ = os.WriteFile(BoardFiles[1], []byte("aqara,zhwg11lm\x00fsl,imx6ull\x00"), 0o644)
+	if b, err := DetectBoard(); err != nil || b != "aqara,zhwg11lm" {
+		t.Fatalf("%q %v", b, err)
+	}
+	_ = os.WriteFile(BoardFiles[0], []byte("xiaomi,dgnwg05lm\n"), 0o644)
+	if b, err := DetectBoard(); err != nil || b != "xiaomi,dgnwg05lm" {
+		t.Fatalf("%q %v", b, err)
+	}
+}
+
+// pipeLink answers GET_VERSION after a few boot frames.
+type pipeLink struct {
+	out   []byte
+	asked int
+}
+
+func (p *pipeLink) Write(b []byte) (int, error) {
+	if bytes.Equal(b, ZiGateFrame(0x0010, nil)) {
+		if p.asked++; p.asked == 2 {
+			// The restart frame, then the status and the version with the
+			// trailing LQI byte.
+			p.out = append(p.out, ZiGateFrame(0x8006, []byte{0})...)
+			p.out = append(p.out, 0x55, 0x01)
+			p.out = append(p.out, ziGateWithLQI(0x8010, []byte{0x00, 0x03, 0x03, 0x23}, 0xB4)...)
+		}
+	}
+	return len(b), nil
+}
+func (p *pipeLink) Read(b []byte) (int, error)         { n := copy(b, p.out); p.out = p.out[n:]; return n, nil }
+func (p *pipeLink) SetReadTimeout(time.Duration) error { return nil }
+func (p *pipeLink) ResetInput() error                  { return nil }
+
+// ziGateWithLQI is a ZiGate frame as the ZiGate sends it: the length
+// counts the data, an LQI byte follows them.
+func ziGateWithLQI(typ uint16, data []byte, lqi byte) []byte {
+	f := ZiGateFrame(typ, data)
+	return append(f[:len(f)-1], lqi, 0x03)
+}
+
+func TestProbeFirmware(t *testing.T) {
+	old := ProbeTimeout
+	ProbeTimeout = 5 * time.Second
+	t.Cleanup(func() { ProbeTimeout = old })
+	v, err := ProbeFirmware(&pipeLink{})
+	if err != nil || v != "3.23" {
+		t.Fatalf("%q %v", v, err)
+	}
+	var d ZiGateDeframer
+	if m := d.Push(ziGateWithLQI(0x8010, []byte{0x00, 0x03, 0x03, 0x1e}, 0x10)); len(m) != 1 || m[0].Type != 0x8010 {
+		t.Fatalf("%+v", m)
+	}
+	bad := ziGateWithLQI(0x8010, []byte{0x00, 0x03, 0x03, 0x1e}, 0x10)
+	bad[6] ^= 0x20
+	if m := d.Push(bad); len(m) != 0 {
+		t.Fatal("a corrupt frame passed")
 	}
 }

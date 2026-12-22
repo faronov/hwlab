@@ -191,3 +191,29 @@ func TestTheEEPROMIsRequiredAndACopyIsCheckedOffline(t *testing.T) {
 		t.Fatal("a changed EEPROM copy passed the check")
 	}
 }
+
+func TestFlashOnTheSimulator(t *testing.T) {
+	if readOnly {
+		t.Skip("read-only build")
+	}
+	img := filepath.Join(t.TempDir(), "hub.bin")
+	if err := os.WriteFile(img, jnbl.SimImage(0x6000), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if err := run("flash", []string{"--port", "sim", img}, &out, &errb); code(err) != 2 {
+		t.Fatalf("without --backup or --no-backup: %v", err)
+	}
+	dir := filepath.Join(t.TempDir(), "bk")
+	if err := run("backup", []string{"--port", "sim", dir}, &out, &errb); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := run("flash", []string{"--port", "sim", "--backup", dir, img}, &out, &errb); err != nil || !strings.Contains(out.String(), "EEPROM erased") {
+		t.Fatalf("flash: %v\n%s%s", err, out.String(), errb.String())
+	}
+	// A named board checks the image: this one has no RF module variant.
+	if err := run("flash", []string{"--port", "sim", "--no-backup", "--board", "aqara,zhwg11lm", img}, &out, &errb); err == nil || !strings.Contains(err.Error(), "ZHWG11LM SKY66112") {
+		t.Fatalf("board check: %v", err)
+	}
+}

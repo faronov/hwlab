@@ -18,4 +18,8 @@ func TestTheReadOnlyBuildHasNoRestore(t *testing.T) {
 	if code(err) != 2 {
 		t.Fatalf("got %v", err)
 	}
+	err = run("flash", []string{"--port", "sim", "--no-backup", dir}, &out, &errb)
+	if code(err) != 2 {
+		t.Fatalf("flash: got %v", err)
+	}
 }

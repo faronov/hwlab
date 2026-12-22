@@ -30,7 +30,16 @@ const usage = `jn516x-tool: back up, verify and restore a JN516x (flash and EEPR
   jn516x-tool verify  [options] BACKUP
   jn516x-tool check   BACKUP          (offline: the files against the manifest)
   jn516x-tool restore [options] [--no-eeprom] --confirm-restore FACTORY_MAC BACKUP
-                      (not in the read-only build)
+  jn516x-tool flash   [options] (--backup DIR | --no-backup) [--board B] IMAGE
+                      (restore and flash: not in the read-only build)
+
+flash replaces the firmware with IMAGE (an NXP .bin) and erases the EEPROM
+(the old network): a fresh start. It needs this chip's backup with the
+EEPROM, the chip's flash still equal to it, or --no-backup (no way back).
+--board auto (default: /tmp/sysinfo/board_name) refuses an image whose RF
+settings are not the board's (xiaomi,dgnwg05lm: JN5169-001-M00;
+aqara,zhwg11lm: ZHWG11LM SKY66112); --any-image skips the check. Then the
+new firmware is asked for its version at 115200 Bd (--no-probe: not).
 
 BACKUP is a backup's .bin, its .json, or a directory with one backup.
 backup reads the flash twice and the EEPROM twice; the reads must agree;
@@ -139,11 +148,17 @@ func run(cmd string, args []string, stdout, stderr io.Writer) error {
 	allowNo := fs.Bool("allow-no-backup", false, "")
 	noEEP := fs.Bool("no-eeprom", false, "")
 	confirm := fs.String("confirm-restore", "", "")
+	var fo flashFlags
+	fs.StringVar(&fo.backup, "backup", "", "")
+	fs.BoolVar(&fo.noBackup, "no-backup", false, "")
+	fs.StringVar(&fo.board, "board", "auto", "")
+	fs.BoolVar(&fo.anyImage, "any-image", false, "")
+	fs.BoolVar(&fo.noProbe, "no-probe", false, "")
 	switch cmd {
 	case "info", "backup", "verify":
-	case "restore":
+	case "restore", "flash":
 		if readOnly {
-			return &exitErr{2, errors.New("this is the read-only build: it has no restore (nor any other write)")}
+			return &exitErr{2, fmt.Errorf("this is the read-only build: it has no %s (nor any other write)", cmd)}
 		}
 	case "check":
 		// Offline: the backup's files against its manifest, no port.
@@ -167,7 +182,7 @@ func run(cmd string, args []string, stdout, stderr io.Writer) error {
 	if err := fs.Parse(moveFlags(fs, args)); err != nil {
 		return &exitErr{2, err}
 	}
-	want := map[string]int{"info": 0, "backup": 1, "verify": 1, "restore": 1}[cmd]
+	want := map[string]int{"info": 0, "backup": 1, "verify": 1, "restore": 1, "flash": 1}[cmd]
 	if fs.NArg() != want {
 		_, _ = fmt.Fprint(stderr, usage)
 		return &exitErr{2, fmt.Errorf("%s takes %d argument(s)", cmd, want)}
@@ -182,6 +197,13 @@ func run(cmd string, args []string, stdout, stderr io.Writer) error {
 			return err
 		}
 	}
+	var fl *flashPlan
+	if cmd == "flash" {
+		var err error
+		if fl, err = fo.plan(fs.Arg(0), c.port == "sim"); err != nil {
+			return err
+		}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	conn, entry, o, err := c.open(stderr)
@@ -191,7 +213,11 @@ func run(cmd string, args []string, stdout, stderr io.Writer) error {
 	o.Log = stderr
 	s, err := jntool.Open(ctx, conn, entry, o)
 	if err == nil {
-		err = c.command(cmd, s, fs, bk, *eeprom, *allowNo, *noEEP, *confirm, stdout)
+		if cmd == "flash" {
+			err = flash(s, fl, stdout)
+		} else {
+			err = c.command(cmd, s, fs, bk, *eeprom, *allowNo, *noEEP, *confirm, stdout)
+		}
 	}
 	// The chip back in its application (MISO high, a RESET pulse) is part
 	// of every command: a failure there fails the command.
@@ -201,6 +227,9 @@ func run(cmd string, args []string, stdout, stderr io.Writer) error {
 			return &exitErr{1, cerr}
 		}
 		return errors.Join(err, cerr)
+	}
+	if err == nil && cmd == "flash" && !fo.noProbe && c.port != "sim" {
+		return probe(c.port, stdout)
 	}
 	return err
 }
