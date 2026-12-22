@@ -186,7 +186,8 @@ func (s *Session) Close() error {
 }
 
 // PortHolders lists the processes (other than this one) that have port
-// open, from procRoot (/proc).
+// open, from procRoot (/proc). It fails when it cannot see a process's
+// open files (not root): the check must not pass by not looking.
 func PortHolders(procRoot, port string) ([]int, error) {
 	want := map[string]bool{port: true}
 	if r, err := filepath.EvalSymlinks(port); err == nil {
@@ -198,13 +199,18 @@ func PortHolders(procRoot, port string) ([]int, error) {
 	}
 	self := os.Getpid()
 	var out []int
+	hidden := 0
 	for _, e := range ents {
 		pid, err := strconv.Atoi(e.Name())
 		if err != nil || pid == self {
 			continue
 		}
 		fds, err := os.ReadDir(filepath.Join(procRoot, e.Name(), "fd"))
+		if errors.Is(err, os.ErrNotExist) {
+			continue // the process ended meanwhile
+		}
 		if err != nil {
+			hidden++
 			continue
 		}
 		for _, fd := range fds {
@@ -214,6 +220,9 @@ func PortHolders(procRoot, port string) ([]int, error) {
 				break
 			}
 		}
+	}
+	if hidden > 0 && len(out) == 0 {
+		return nil, fmt.Errorf("the open files of %d processes are not readable (run as root)", hidden)
 	}
 	return out, nil
 }

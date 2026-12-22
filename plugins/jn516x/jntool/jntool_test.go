@@ -357,4 +357,61 @@ func TestPortHolders(t *testing.T) {
 	if err != nil || len(h) != 1 || h[0] != 123 || ProcessName(proc, 123) != "zigbee2mqtt" {
 		t.Fatalf("%v %v", h, err)
 	}
+	// A process whose open files cannot be read fails the check.
+	if os.Getuid() == 0 {
+		return
+	}
+	if err := os.RemoveAll(filepath.Join(proc, "123")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(proc, "125", "fd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(proc, "125", "fd"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(proc, "125", "fd"), 0o755) })
+	if h, err := PortHolders(proc, "/dev/ttymxc1"); err == nil {
+		t.Fatalf("passed without looking: %v", h)
+	}
+	if _, err := PortHolders(filepath.Join(proc, "none"), "/dev/ttymxc1"); err == nil {
+		t.Fatal("no /proc passed")
+	}
+}
+
+// OpenLumi's real NXP extension (JN516X_EXTENSION, outside the repository)
+// loaded into a simulated chip that accepts exactly its text.
+func TestBackupWithOpenLumisExtension(t *testing.T) {
+	path := os.Getenv("JN516X_EXTENSION")
+	if path == "" {
+		t.Skip("JN516X_EXTENSION not set")
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Skip(err)
+	}
+	sim := jnbl.NewSim()
+	if sim.Ext, err = jnbl.ParseExtension(b, len(sim.RAM)); err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(t, sim, Options{Extension: path})
+	m, _, err := r.s.Backup(t.TempDir(), BackupOptions{EEPROM: "on"})
+	if err != nil || m.Extension != shaHex(b) || m.EEPROMBytes != len(sim.EEPROM) {
+		t.Fatalf("%+v %v", m, err)
+	}
+	r.close(t)
+}
+
+func TestALinkFailureIsNotReadProtection(t *testing.T) {
+	sim := jnbl.NewSim()
+	sim.IndexSilent = true
+	sim.ManualReset(false)
+	entry := &SimEntry{Sim: sim}
+	s, err := Open(context.Background(), Conn{Link: sim, SetBaud: sim.SetBaud}, entry, Options{Timeout: 50 * time.Millisecond, ExtensionBytes: jnbl.SimExtension()})
+	if err == nil || errors.Is(err, ErrReadProtected) {
+		t.Fatalf("got %v", err)
+	}
+	if err := s.Close(); err != nil || entry.Apps != 1 {
+		t.Fatalf("close %v, apps %d", err, entry.Apps)
+	}
 }

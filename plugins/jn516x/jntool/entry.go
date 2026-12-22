@@ -219,6 +219,8 @@ type SimEntry struct {
 	Sim *jnbl.Sim
 	// Bootloaders and Apps count the resets.
 	Bootloaders, Apps int
+	// Fail makes Application fail (a GPIO that cannot be written).
+	Fail error
 }
 
 func (s *SimEntry) String() string { return "sim" }
@@ -236,6 +238,9 @@ func (s *SimEntry) Bootloader(context.Context) error {
 // Application implements Entry.
 func (s *SimEntry) Application() error {
 	s.Apps++
+	if s.Fail != nil {
+		return s.Fail
+	}
 	s.Sim.ManualReset(false)
 	return nil
 }

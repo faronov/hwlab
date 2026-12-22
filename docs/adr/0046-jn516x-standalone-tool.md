@@ -41,17 +41,40 @@ of the pure protocol package `jnbl`:
   `jntools` installs it (its public source carries it in
   `package/utils/jntools/src/jennicProgrammer/`); `--extension` names
   another. Without it the backup is flash only and says so.
-- **Code read protection**: a level 1 part (seen on a JN5169 plug module)
-  refuses flash reads, so `backup` fails with exit status 3; only
-  `--allow-no-backup` records the chip without data and exits 0.
+- **The EEPROM is required**: `backup` fails without it unless `--eeprom
+  auto` or `off` asks for a flash-only backup. NXP's extension as OpenLumi
+  ships it (2,871 bytes, sha256 `3a703b62…`, lumi-22.03 to 25.12) declares
+  2,812 bytes of text and carries 2,811; NXP's programmer checks only that
+  the text is not longer than the whole file and sends the declared length.
+  `jnbl.ParseExtension` accepts exactly that, a partial final text word
+  (padded with zero), and refuses anything shorter.
+- **SHA256SUMS** beside the backup, for `sha256sum -c` on any machine;
+  `check BACKUP` checks the files against the manifest offline.
+- **Code read protection**: a level 1 part (seen on a JN5169 plug module:
+  its index sector and MAC read, its settings word says level 1) refuses
+  flash reads, so `backup` fails with exit status 3; only
+  `--allow-no-backup` records the chip without data and exits 0. Only an
+  explicit refusal of an index-sector read (a status answer) counts as
+  protection; a read without a valid answer is a link failure and ends the
+  session.
 - **The port**: refused while another process has it open (`/proc/*/fd`),
-  unless `--force`; the serial library also opens it exclusively.
+  before the port is opened and again after (before the GPIOs are
+  touched), unless `--force`. The check fails closed: no `/proc`, or a
+  process whose open files cannot be read (not root), refuses.
+- **The end**: returning the chip to its application is part of every
+  command; a failure there (a GPIO not written) fails it.
+- **Read-only build** (tag `jn516x_readonly`): `info`, `backup`, `verify`
+  and `check` only; no restore and no erase or flash or EEPROM write is
+  linked in (RAM writes load NXP's extension). The first kit for gateway
+  testers is this build.
 
 ## Unverified
 
 Tested against `jnbl`'s simulator (EEPROM natively and through the
-extension, code read protection, a link that fails at the high speed, an
-interrupt) and the GPIO sequence against a fake sysfs. Not run on either
+extension, OpenLumi's real extension file when `JN516X_EXTENSION` names a
+copy, code read protection, an unanswered index read, a link that fails at
+the high speed, SIGINT and SIGTERM during a backup, a failed release) and
+the GPIO sequence against a fake sysfs. Not run on either
 gateway: whether their JN5169s are read protected (to be checked per device
 with `info`), the bootloader's EEPROM bit, and NXP's extension from
 OpenLumi's package against a real chip.

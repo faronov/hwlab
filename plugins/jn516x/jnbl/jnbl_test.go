@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"os"
 	"testing"
 	"time"
 )
@@ -183,6 +184,77 @@ func TestParseExtension(t *testing.T) {
 	}
 	if _, err := ParseExtension(SimImage(0x40)[4:], 32<<10); err == nil {
 		t.Fatal("an unprefixed file is not an extension")
+	}
+}
+
+// NXP's JN5169 extension as OpenLumi ships it (2,871 bytes, sha256
+// 3a703b62..., the same in lumi-22.03 to lumi-25.12) declares 2,812 bytes of
+// text but carries 2,811: the last word is partial. It is proprietary and
+// not in the repository; JN516X_EXTENSION names a copy (else the test skips).
+func TestParseExtensionOfOpenLumisFile(t *testing.T) {
+	path := os.Getenv("JN516X_EXTENSION")
+	if path == "" {
+		t.Skip("JN516X_EXTENSION not set")
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Skip(err)
+	}
+	ext, err := ParseExtension(b, 32<<10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ext.TextStart != 0x04000400 || ext.TextLen != 2812 || len(ext.Text) != 2812 || ext.Padded != 1 || ext.Reset != 0x04000BE9 {
+		t.Fatalf("%+v", ext.Header)
+	}
+}
+
+func TestParseExtensionTakesOnlyAPartialLastWord(t *testing.T) {
+	full := SimExtension()
+	for cut, ok := range map[int]bool{0: true, 1: true, 3: true, 4: false, 9: false} {
+		ext, err := ParseExtension(full[:len(full)-cut], 32<<10)
+		if (err == nil) != ok {
+			t.Fatalf("cut %d: %v", cut, err)
+		}
+		if ok && (len(ext.Text) != 0x200 || ext.Padded != cut || !bytes.Equal(ext.Text[:0x200-cut], full[4+0x38:len(full)-cut])) {
+			t.Fatalf("cut %d: %+v", cut, ext.Header)
+		}
+	}
+}
+
+// A read-protected JN5169 as seen on hardware: the index sector reads,
+// its customer settings say CRP level 1, flash reads are refused.
+func TestIdentifyReadProtectedBySettings(t *testing.T) {
+	s := NewSim()
+	for i := 0; i < 3; i++ {
+		binary.BigEndian.PutUint32(s.Index[0x510+4*i:], 0xFFFFFF9E)
+	}
+	ch, err := Identify(New(s), time.Second)
+	if err != nil || ch.Settings.CRP != CRPReadProtected || ch.Writable || !ch.MACReadable {
+		t.Fatalf("%+v %v", ch, err)
+	}
+}
+
+// An unanswered read is a link failure, never taken for read protection.
+func TestIdentifyLinkFailureIsNotReadProtection(t *testing.T) {
+	s := NewSim()
+	s.IndexSilent = true
+	c := New(s)
+	c.Retries = 0
+	DrainQuiet = 5 * time.Millisecond
+	ch, err := Identify(c, 50*time.Millisecond)
+	if err == nil {
+		t.Fatalf("identified %+v", ch)
+	}
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("got %v", err)
+	}
+	// An explicit refusal still means protection.
+	s = NewSim()
+	s.IndexProtected = true
+	ch, err = Identify(New(s), time.Second)
+	if err != nil || ch.Settings.CRP != CRPReadProtected {
+		t.Fatalf("%+v %v", ch, err)
 	}
 }
 

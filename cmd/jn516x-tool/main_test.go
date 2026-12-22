@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -44,11 +46,13 @@ func TestCommandsOnTheSimulator(t *testing.T) {
 	if err := run("verify", append(sim, dir), &out, &errb); err != nil {
 		t.Fatalf("verify: %v", err)
 	}
-	if err := run("restore", append(sim, dir), &out, &errb); code(err) != 1 || !strings.Contains(err.Error(), "--confirm-restore") {
-		t.Fatalf("restore without confirmation: %v", err)
-	}
-	if err := run("restore", append(sim, "--confirm-restore", "00:15:8D:00:01:02:03:04", dir), &out, &errb); err != nil {
-		t.Fatalf("restore: %v", err)
+	if !readOnly {
+		if err := run("restore", append(sim, dir), &out, &errb); code(err) != 1 || !strings.Contains(err.Error(), "--confirm-restore") {
+			t.Fatalf("restore without confirmation: %v", err)
+		}
+		if err := run("restore", append(sim, "--confirm-restore", "00:15:8D:00:01:02:03:04", dir), &out, &errb); err != nil {
+			t.Fatalf("restore: %v", err)
+		}
 	}
 	crp := append(sim, "--sim-crp")
 	if err := run("backup", append(crp, filepath.Join(dir, "crp")), &out, &errb); code(err) != 3 || !strings.Contains(err.Error(), "--allow-no-backup") {
@@ -63,5 +67,127 @@ func TestCommandsOnTheSimulator(t *testing.T) {
 	}
 	if err := run("erase", nil, &out, &errb); code(err) != 2 {
 		t.Fatalf("unknown command: %v", err)
+	}
+}
+
+// withSim runs f with every --port sim session's simulator and entry
+// passed to hook first.
+func withSim(t *testing.T, hook func(*jnbl.Sim, *jntool.SimEntry)) {
+	t.Helper()
+	simHook = hook
+	t.Cleanup(func() { simHook = nil })
+}
+
+func TestAFailedReleaseIsAnError(t *testing.T) {
+	var entry *jntool.SimEntry
+	withSim(t, func(_ *jnbl.Sim, e *jntool.SimEntry) {
+		entry = e
+		e.Fail = errors.New("gpio41: write failed")
+	})
+	var out, errb bytes.Buffer
+	err := run("info", []string{"--port", "sim"}, &out, &errb)
+	if code(err) != 1 || !strings.Contains(err.Error(), "gpio41") {
+		t.Fatalf("got %v", err)
+	}
+	if entry.Apps != 1 {
+		t.Fatalf("apps %d", entry.Apps)
+	}
+}
+
+func TestASignalDuringTheBackupReturnsTheChipAndStoresNothing(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		var entry *jntool.SimEntry
+		var sim *jnbl.Sim
+		reads := 0
+		withSim(t, func(s *jnbl.Sim, e *jntool.SimEntry) {
+			sim, entry = s, e
+			s.OnCommand = func(typ byte) {
+				if typ == jnbl.MsgFlashRead {
+					if reads++; reads == 500 {
+						_ = syscall.Kill(os.Getpid(), sig)
+					}
+				}
+			}
+		})
+		dir := filepath.Join(t.TempDir(), "bk")
+		var out, errb bytes.Buffer
+		err := run("backup", []string{"--port", "sim", dir}, &out, &errb)
+		if code(err) == 0 {
+			t.Fatalf("%v: backup went on", sig)
+		}
+		if entry.Apps != 1 || sim.LastBoot() != "app" {
+			t.Fatalf("%v: not back in the application (apps %d)", sig, entry.Apps)
+		}
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("%v: something was stored", sig)
+		}
+	}
+}
+
+func TestThePortHolderCheckFailsClosed(t *testing.T) {
+	var opened, closed int
+	openSerial = func(string) (jntool.Conn, error) {
+		opened++
+		return jntool.Conn{Close: func() error { closed++; return nil }}, nil
+	}
+	t.Cleanup(func() { openSerial = openSerialPort; procRoot = "/proc" })
+	var out, errb bytes.Buffer
+	// No /proc: refused before the port is opened.
+	procRoot = filepath.Join(t.TempDir(), "missing")
+	if err := run("info", []string{"--port", "/dev/ttymxc1"}, &out, &errb); err == nil || opened != 0 {
+		t.Fatalf("got %v, opened %d", err, opened)
+	}
+	// A holder that appears while the port is being opened: refused after
+	// the open, the port closed, the GPIOs never touched.
+	proc := t.TempDir()
+	procRoot = proc
+	openSerial = func(string) (jntool.Conn, error) {
+		opened++
+		d := filepath.Join(proc, "4242", "fd")
+		_ = os.MkdirAll(d, 0o755)
+		_ = os.Symlink("/dev/ttymxc1", filepath.Join(d, "3"))
+		return jntool.Conn{Close: func() error { closed++; return nil }}, nil
+	}
+	err := run("info", []string{"--port", "/dev/ttymxc1", "--entry", "openlumi"}, &out, &errb)
+	if err == nil || !strings.Contains(err.Error(), "4242") || opened != 1 || closed != 1 {
+		t.Fatalf("got %v, opened %d closed %d", err, opened, closed)
+	}
+	if strings.Contains(errb.String(), "bootloader entry") {
+		t.Fatal("GPIOs touched")
+	}
+}
+
+func TestTheEEPROMIsRequiredAndACopyIsCheckedOffline(t *testing.T) {
+	var out, errb bytes.Buffer
+	dir := filepath.Join(t.TempDir(), "bk")
+	noExt := []string{"--port", "sim", "--extension", filepath.Join(dir, "none"), "--sim-no-extension"}
+	err := run("backup", append(noExt, dir), &out, &errb)
+	if code(err) != 1 || !strings.Contains(err.Error(), "--eeprom off") {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("stored without the EEPROM")
+	}
+	if err := run("backup", append(noExt, "--eeprom", "off", dir), &out, &errb); err != nil {
+		t.Fatalf("flash only on request: %v", err)
+	}
+	dir2 := filepath.Join(t.TempDir(), "bk")
+	if err := run("backup", []string{"--port", "sim", dir2}, &out, &errb); err != nil {
+		t.Fatal(err)
+	}
+	sums, err := os.ReadFile(filepath.Join(dir2, "SHA256SUMS"))
+	if err != nil || strings.Count(string(sums), "\n") != 3 {
+		t.Fatalf("SHA256SUMS: %q %v", sums, err)
+	}
+	out.Reset()
+	if err := run("check", []string{dir2}, &out, &errb); err != nil || !strings.Contains(out.String(), "EEPROM") {
+		t.Fatalf("check: %v %s", err, out.String())
+	}
+	m, _ := filepath.Glob(filepath.Join(dir2, "jn516x-eeprom-*.bin"))
+	b, _ := os.ReadFile(m[0])
+	b[7] ^= 1
+	_ = os.WriteFile(m[0], b, 0o600)
+	if err := run("check", []string{dir2}, &out, &errb); err == nil {
+		t.Fatal("a changed EEPROM copy passed the check")
 	}
 }

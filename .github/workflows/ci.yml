@@ -20,6 +20,8 @@ jobs:
         run: test -z "$(gofmt -l .)"
       - run: go vet ./...
       - run: go test -race ./...
+      - name: jn516x-tool read-only build
+        run: go test -tags jn516x_readonly ./cmd/jn516x-tool
       - run: make build
 
   cross-compile:

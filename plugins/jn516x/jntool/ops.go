@@ -255,7 +255,7 @@ func (s *Session) Backup(dir string, o BackupOptions) (*Manifest, string, error)
 	}
 	access, reachable := s.EEPROMAccess()
 	if o.EEPROM == "on" && !reachable {
-		return nil, "", fmt.Errorf("--eeprom on: the EEPROM is %s", access)
+		return nil, "", fmt.Errorf("the EEPROM (the network) is %s; nothing was read. A flash-only backup needs --eeprom off", access)
 	}
 	if err := s.Fast(); err != nil {
 		return nil, "", err
@@ -303,7 +303,27 @@ func (s *Session) Backup(dir string, o BackupOptions) (*Manifest, string, error)
 	if _, err := writeManifest(dir, m.File+".json", &m); err != nil {
 		return nil, "", err
 	}
+	if err := writeSums(dir, m.File, m.File+".json", m.EEPROMFile); err != nil {
+		return nil, "", err
+	}
 	return &m, filepath.Join(dir, m.File), nil
+}
+
+// writeSums stores SHA256SUMS of the backup's files (sha256sum -c on any
+// machine checks a copy).
+func writeSums(dir string, names ...string) error {
+	var b strings.Builder
+	for _, n := range names {
+		if n == "" {
+			continue
+		}
+		d, err := os.ReadFile(filepath.Join(dir, n))
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(&b, "%s  %s\n", shaHex(d), n)
+	}
+	return os.WriteFile(filepath.Join(dir, "SHA256SUMS"), []byte(b.String()), 0o600)
 }
 
 // writeNew stores b at path (0600) unless an identical file is there.

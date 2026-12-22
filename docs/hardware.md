@@ -1293,17 +1293,19 @@ Build: `CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath
 
 ```sh
 jn516x-tool info                      # chip, MACs, read protection, EEPROM access
-jn516x-tool backup /tmp/jn-backup     # flash x2 + EEPROM x2, manifest; exit 3: read protected
-jn516x-tool verify /tmp/jn-backup
-jn516x-tool restore --confirm-restore 00:15:8D:... /tmp/jn-backup
+jn516x-tool backup /tmp/jn-backup     # flash x2 + EEPROM x2, manifest, SHA256SUMS; exit 3: read protected
+jn516x-tool verify /tmp/jn-backup     # the chip against the backup
+jn516x-tool check /tmp/jn-backup      # offline: the files against the manifest
+jn516x-tool restore --confirm-restore 00:15:8D:... /tmp/jn-backup   # not in the read-only build
 ```
 
 Defaults: `--port /dev/ttymxc1`, `--entry openlumi` (GPIO 40 MISO, GPIO 41
 RESET, as OpenLumi's `jnflash`; `manual` elsewhere), `--baud 1000000`
 (switched once after the chip answers at 38400 Bd), `--extension
 /usr/share/iot/FlashProgrammerExtension_JN5169.bin` (installed by OpenLumi's
-`jntools`; without it the backup is flash only). It refuses a port another
-process holds. The backups are the plugin's format, restorable with
+`jntools`; without it the backup fails unless `--eeprom off`). It refuses a
+port another process holds, and fails closed when it cannot tell. The
+read-only build (`-tags jn516x_readonly`) has no restore or other write. The backups are the plugin's format, restorable with
 `FlashProgramming.restore` too; they hold the network key and frame
 counters. **Status: simulator only; not run on a gateway.**
 

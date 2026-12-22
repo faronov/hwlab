@@ -26,14 +26,18 @@ import (
 const usage = `jn516x-tool: back up, verify and restore a JN516x (flash and EEPROM)
 
   jn516x-tool info    [options]
-  jn516x-tool backup  [options] [--eeprom auto|on|off] [--allow-no-backup] DIR
+  jn516x-tool backup  [options] [--eeprom on|auto|off] [--allow-no-backup] DIR
   jn516x-tool verify  [options] BACKUP
+  jn516x-tool check   BACKUP          (offline: the files against the manifest)
   jn516x-tool restore [options] [--no-eeprom] --confirm-restore FACTORY_MAC BACKUP
+                      (not in the read-only build)
 
 BACKUP is a backup's .bin, its .json, or a directory with one backup.
-backup reads the flash twice and the EEPROM twice; the reads must agree.
-Nothing but restore writes to the chip. Every command ends with the chip
-reset into its application (also after an error or Ctrl-C).
+backup reads the flash twice and the EEPROM twice; the reads must agree;
+without the EEPROM it fails unless --eeprom auto or off. It also writes
+SHA256SUMS, for sha256sum -c on another machine. Nothing but restore
+writes to the chip. Every command ends with the chip reset into its
+application (also after an error or Ctrl-C); a failure there fails it.
 
 Options:
   --port P          serial port (default /dev/ttymxc1)
@@ -50,7 +54,8 @@ Options:
 Exit status: 0 ok, 1 error, 2 usage, 3 read protected (no backup
 possible), 4 verify found a difference.
 Test only: --port sim runs against a simulated JN5169 (--sim-crp: read
-protected, --sim-native-eeprom: the bootloader serves the EEPROM).
+protected, --sim-native-eeprom: the bootloader serves the EEPROM,
+--sim-no-extension: no NXP extension).
 `
 
 type common struct {
@@ -58,6 +63,7 @@ type common struct {
 	baud                   int
 	force                  bool
 	simCRP, simNativeEEP   bool
+	simNoExt               bool
 }
 
 func (c *common) register(fs *flag.FlagSet) {
@@ -68,6 +74,7 @@ func (c *common) register(fs *flag.FlagSet) {
 	fs.BoolVar(&c.force, "force", false, "")
 	fs.BoolVar(&c.simCRP, "sim-crp", false, "")
 	fs.BoolVar(&c.simNativeEEP, "sim-native-eeprom", false, "")
+	fs.BoolVar(&c.simNoExt, "sim-no-extension", false, "")
 }
 
 type exitErr struct {
@@ -128,12 +135,28 @@ func run(cmd string, args []string, stdout, stderr io.Writer) error {
 	fs.SetOutput(io.Discard)
 	var c common
 	c.register(fs)
-	eeprom := fs.String("eeprom", "auto", "")
+	eeprom := fs.String("eeprom", "on", "")
 	allowNo := fs.Bool("allow-no-backup", false, "")
 	noEEP := fs.Bool("no-eeprom", false, "")
 	confirm := fs.String("confirm-restore", "", "")
 	switch cmd {
-	case "info", "backup", "verify", "restore":
+	case "info", "backup", "verify":
+	case "restore":
+		if readOnly {
+			return &exitErr{2, errors.New("this is the read-only build: it has no restore (nor any other write)")}
+		}
+	case "check":
+		// Offline: the backup's files against its manifest, no port.
+		if len(args) != 1 {
+			return &exitErr{2, errors.New("check takes the backup directory")}
+		}
+		bk, err := jntool.LoadBackup(args[0])
+		if err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(stdout, "%s: flash %s%s match the manifest (chip %s, factory MAC %s)\n", bk.Path, bk.M.SHA256,
+			map[bool]string{true: " and EEPROM " + bk.M.EEPROMSHA, false: " (no EEPROM copy)"}[bk.EEPROM != nil], bk.M.Chip, bk.M.FactoryMAC)
+		return nil
 	case "-h", "--help", "help":
 		_, _ = fmt.Fprint(stdout, usage)
 		return nil
@@ -167,20 +190,28 @@ func run(cmd string, args []string, stdout, stderr io.Writer) error {
 	}
 	o.Log = stderr
 	s, err := jntool.Open(ctx, conn, entry, o)
-	defer func() {
-		if cerr := s.Close(); cerr != nil {
-			_, _ = fmt.Fprintln(stderr, "jn516x-tool:", cerr)
-		}
-	}()
-	if err != nil {
-		return err
+	if err == nil {
+		err = c.command(cmd, s, fs, bk, *eeprom, *allowNo, *noEEP, *confirm, stdout)
 	}
+	// The chip back in its application (MISO high, a RESET pulse) is part
+	// of every command: a failure there fails the command.
+	if cerr := s.Close(); cerr != nil {
+		cerr = fmt.Errorf("the chip may still be in its bootloader: %w", cerr)
+		if err == nil {
+			return &exitErr{1, cerr}
+		}
+		return errors.Join(err, cerr)
+	}
+	return err
+}
+
+func (c *common) command(cmd string, s *jntool.Session, fs *flag.FlagSet, bk *jntool.Backup, eeprom string, allowNo, noEEP bool, confirm string, stdout io.Writer) error {
 	switch cmd {
 	case "info":
 		printInfo(stdout, s.Info())
 		return nil
 	case "backup":
-		m, path, err := s.Backup(fs.Arg(0), jntool.BackupOptions{EEPROM: *eeprom, AllowNoBackup: *allowNo, Port: c.port})
+		m, path, err := s.Backup(fs.Arg(0), jntool.BackupOptions{EEPROM: eeprom, AllowNoBackup: allowNo, Port: c.port})
 		if errors.Is(err, jntool.ErrReadProtected) {
 			return &exitErr{3, fmt.Errorf("%w. Flashing it erases what is there for good; to go on without a way back, run backup with --allow-no-backup (records the chip, no data)", err)}
 		}
@@ -217,12 +248,7 @@ func run(cmd string, args []string, stdout, stderr io.Writer) error {
 		}
 		return nil
 	case "restore":
-		if err := s.Restore(bk, jntool.RestoreOptions{Confirm: *confirm, NoEEPROM: *noEEP}); err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintf(stdout, "restored %s onto the %s (factory MAC %s): flash%s read back equal\n", bk.Path, s.Chip.Name, bk.M.FactoryMAC,
-			map[bool]string{true: " and EEPROM", false: ""}[bk.EEPROM != nil && !*noEEP])
-		return nil
+		return restore(s, bk, confirm, noEEP, stdout)
 	}
 	return nil
 }
@@ -240,7 +266,25 @@ func printInfo(w io.Writer, in jntool.Info) {
 	_, _ = fmt.Fprintf(w, "EEPROM access %s\n", in.EEPROM)
 }
 
+// Test hooks.
+var (
+	procRoot   = "/proc"
+	openSerial = openSerialPort
+	simHook    func(*jnbl.Sim, *jntool.SimEntry)
+)
+
 type serialLink struct{ serial.Port }
+
+func openSerialPort(port string) (jntool.Conn, error) {
+	p, err := serial.Open(port, &serial.Mode{BaudRate: jntool.ROMBaud, DataBits: 8, Parity: serial.NoParity, StopBits: serial.OneStopBit})
+	if err != nil {
+		return jntool.Conn{}, fmt.Errorf("open %s: %w", port, err)
+	}
+	setBaud := func(b int) error {
+		return p.SetMode(&serial.Mode{BaudRate: b, DataBits: 8, Parity: serial.NoParity, StopBits: serial.OneStopBit})
+	}
+	return jntool.Conn{Link: serialLink{p}, SetBaud: setBaud, Close: p.Close}, nil
+}
 
 func (l serialLink) ResetInput() error { return l.ResetInputBuffer() }
 
@@ -253,20 +297,18 @@ func (c *common) open(stderr io.Writer) (jntool.Conn, jntool.Entry, jntool.Optio
 			sim.BLVersion |= jnbl.CapEEPROM
 		}
 		sim.ManualReset(false)
-		if _, err := os.Stat(c.extension); err != nil {
+		if _, err := os.Stat(c.extension); err != nil && !c.simNoExt {
 			o.ExtensionBytes = jnbl.SimExtension()
 		}
 		conn := jntool.Conn{Link: sim, SetBaud: sim.SetBaud}
-		return conn, &jntool.SimEntry{Sim: sim}, o, nil
-	}
-	if !c.force {
-		if holders, err := jntool.PortHolders("/proc", c.port); err == nil && len(holders) > 0 {
-			var names []string
-			for _, p := range holders {
-				names = append(names, fmt.Sprintf("%d (%s)", p, jntool.ProcessName("/proc", p)))
-			}
-			return jntool.Conn{}, nil, o, fmt.Errorf("%s is held by %s: stop it first (zigbee2mqtt, zesp, the hub...), or --force", c.port, strings.Join(names, ", "))
+		entry := &jntool.SimEntry{Sim: sim}
+		if simHook != nil {
+			simHook(sim, entry)
 		}
+		return conn, entry, o, nil
+	}
+	if err := c.holders(); err != nil {
+		return jntool.Conn{}, nil, o, err
 	}
 	var entry jntool.Entry
 	switch c.entry {
@@ -280,12 +322,37 @@ func (c *common) open(stderr io.Writer) (jntool.Conn, jntool.Entry, jntool.Optio
 	default:
 		return jntool.Conn{}, nil, o, &exitErr{2, fmt.Errorf("--entry %q: want openlumi or manual", c.entry)}
 	}
-	p, err := serial.Open(c.port, &serial.Mode{BaudRate: jntool.ROMBaud, DataBits: 8, Parity: serial.NoParity, StopBits: serial.OneStopBit})
+	conn, err := openSerial(c.port)
 	if err != nil {
-		return jntool.Conn{}, nil, o, fmt.Errorf("open %s: %w", c.port, err)
+		return jntool.Conn{}, nil, o, err
 	}
-	setBaud := func(b int) error {
-		return p.SetMode(&serial.Mode{BaudRate: b, DataBits: 8, Parity: serial.NoParity, StopBits: serial.OneStopBit})
+	// Again with the port open (exclusively): a holder that came meanwhile
+	// stops it before the GPIOs are touched.
+	if err := c.holders(); err != nil {
+		if conn.Close != nil {
+			_ = conn.Close()
+		}
+		return jntool.Conn{}, nil, o, err
 	}
-	return jntool.Conn{Link: serialLink{p}, SetBaud: setBaud, Close: p.Close}, entry, o, nil
+	return conn, entry, o, nil
+}
+
+// holders refuses the port while another process has it open; it fails
+// closed: without /proc nothing is known, so nothing is done.
+func (c *common) holders() error {
+	if c.force {
+		return nil
+	}
+	holders, err := jntool.PortHolders(procRoot, c.port)
+	if err != nil {
+		return fmt.Errorf("cannot check which processes hold %s (%w): refusing; --force skips the check", c.port, err)
+	}
+	if len(holders) == 0 {
+		return nil
+	}
+	var names []string
+	for _, p := range holders {
+		names = append(names, fmt.Sprintf("%d (%s)", p, jntool.ProcessName(procRoot, p)))
+	}
+	return fmt.Errorf("%s is held by %s: stop it first (zigbee2mqtt, zesp, the hub...), or --force", c.port, strings.Join(names, ", "))
 }
