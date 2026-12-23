@@ -535,13 +535,15 @@ baud) and a TLSR8258 target with a pure-Go stack and exposes `DebugProbe`,
 - `HWLAB_TELINK_SIM=1` adds `telink/sim-telink`, a SYNTHETIC programmer and
   target used by CI and the fixture.
 - Device config: `baud`, `swdiv`, `timeout_ms`, `layout` (`tb04-512k`, `tb04-512k-nofactory`,
-  or the read-only `ts011f-tuya-1m`).
+  the read-only `ts011f-tuya-1m`, or `scratch-512k`/`scratch-1m` for a
+  sacrificial board: nothing is protected there, only the backup gate remains).
 - `info`, `connect`, `status`, `read_registers`, memory read, flash read and
   verify are safe. `connect` never touches the target. `attach` pulses RST;
   halt, resume, step, reset, breakpoints, memory write, flash erase and program
   need `--yes`.
 - Flash safety: the factory EUI-64 (0x76000) and config/calibration (0x77000)
-  sectors can never be erased or overwritten; the journals (0x70000-0x76000)
+  sectors can never be erased or overwritten (except with a `scratch-*` layout);
+  the journals (0x70000-0x76000)
   need `allow_journals`; chip erase does not exist. Programming verifies by
   read-back.
 - Not implemented: WAIT_RESP, SWS_PRINTF, FIFO, analog registers, OTP, baud

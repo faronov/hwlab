@@ -790,6 +790,7 @@ Code, fixtures and passing tests are not hardware validation.
   - erase/program refused without a board-matched backup, with the CPU running, on factory, journal and undescribed sectors
   - standalone erase and program of one application sector with CRC + readback verify; the firmware boots afterwards
   - restore of application sectors from a backup (journals kept with skip_journals)
+  - layout scratch-1m on a sacrificial 1 MiB module (JEDEC 0xc86014): erase and program in application, config and record sectors, full read equals the planned image
   - layout tb04-512k-nofactory on a board whose factory block is blank
   - hard reset and soft attach on the board
   - transport recovery: bounded read retries, stray-byte resync, capture retry
@@ -809,6 +810,8 @@ Code, fixtures and passing tests are not hardware validation.
   - only the TLSR825x family driver exists (TLSR826x/8208 chip ids are recognised but have no target driver)
   - board layouts: tb04-512k (factory block programmed) and tb04-512k-nofactory (factory block blank); 0x78000-0x80000 stays undescribed and refused
   - layout ts011f-tuya-1m (stock TS011F plug, 1 MiB) is read-only and has never been matched against a real board
+  - layout scratch-512k, and restore with either scratch layout, were only tested with the simulator
+  - DebugProbe.halt (stall) after a reset does not hold on firmware that starts a watchdog: the chip restarts; DebugProbe.attach alone keeps the core at the reset vector
   - optional TlsrPgm/probe-rs fallbacks are not wired
 
 ### tibsl — TI CC13xx/CC26xx/CC2538 ROM serial bootloader (UART)

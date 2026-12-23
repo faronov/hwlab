@@ -3,7 +3,9 @@ package telinkplugin
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -262,5 +264,60 @@ func TestStockPlugIsBackedUpButNeverModified(t *testing.T) {
 	}
 	if len(sim.FlashOps) != 0 {
 		t.Fatalf("flash was modified: %+v", sim.FlashOps)
+	}
+}
+
+// A sacrificial board: everything may be overwritten, but only with a verified
+// backup of this board, and restore brings all of it back.
+func TestScratchLayoutNeedsTheBackupAndRestoresEverything(t *testing.T) {
+	p, sim := armed(t)
+	scratch := func(args map[string]any) map[string]any {
+		out := map[string]any{"layout": "scratch-512k"}
+		for k, v := range args {
+			out[k] = v
+		}
+		return out
+	}
+	orig := bytes.Clone(sim.Flash())
+	factory := map[string]any{"address": "0x77000", "data": "0102"}
+	must(t, p, D, "halt", nil)
+	if _, err := inv(t, p, F, "program", scratch(factory)); status.Code(err) != codes.PermissionDenied || !strings.Contains(err.Error(), "backup") {
+		t.Fatalf("no backup: %v", err)
+	}
+	bk := must(t, p, F, "backup", map[string]any{"dir": t.TempDir()})["path"].(string)
+
+	other := filepath.Join(t.TempDir(), "other.bin")
+	manifest, err := os.ReadFile(bk + ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest = bytes.Replace(manifest, []byte(`"flash_uid": "53594e5448455449"`), []byte(`"flash_uid": "0102030405060708"`), 1)
+	if err := errors.Join(os.WriteFile(other, orig, 0o600), os.WriteFile(other+".json", manifest, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{"program", "erase", "restore"} {
+		args := map[string]any{"address": "0x77000", "backup": other}
+		if method == "program" {
+			args["data"] = "0102"
+		} else if method == "erase" {
+			args["length"] = float64(4096)
+		}
+		if _, err := inv(t, p, F, method, scratch(args)); status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "another board") {
+			t.Errorf("%s with the backup of another board: %v", method, err)
+		}
+	}
+	if !bytes.Equal(orig, sim.Flash()) {
+		t.Fatal("flash was modified by a refused call")
+	}
+
+	factory["backup"] = bk
+	must(t, p, F, "program", scratch(factory))
+	must(t, p, F, "erase", scratch(map[string]any{"address": "0x70000", "length": float64(0x6000), "backup": bk}))
+	must(t, p, F, "program", scratch(map[string]any{"address": "0x7F000", "data": "55", "backup": bk}))
+	if sim.Flash()[0x77000] != 1 || sim.Flash()[0x7F000] != 0x55 {
+		t.Fatal("scratch sectors were not written")
+	}
+	if r := must(t, p, F, "restore", scratch(map[string]any{"backup": bk})); r["matches_backup"] != true || !bytes.Equal(orig, sim.Flash()) {
+		t.Fatalf("%v", r)
 	}
 }

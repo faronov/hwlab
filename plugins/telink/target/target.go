@@ -44,6 +44,10 @@ type layoutDef struct {
 	// programmed: it is confirmed only when every factory region reads fully
 	// blank, and modification additionally requires a backup of the board.
 	BlankFactory bool
+	// Scratch marks a board whose whole flash its owner has given up. Nothing
+	// but the size is checked and nothing is protected: the verified backup of
+	// this very board, which every modification needs, is the only way back.
+	Scratch bool
 }
 
 // Identity is what is known about the connected target.
@@ -137,6 +141,9 @@ func (f *Family) Protection(name string, flashBytes uint32, read ReadFlash) Prot
 	}
 	if flashBytes != def.Size {
 		return unverified(fmt.Sprintf("flash is %d KiB but layout %s describes %d KiB", flashBytes>>10, def.Name, def.Size>>10))
+	}
+	if def.Scratch {
+		return Protection{Layout: def.Layout, Verified: true, Reason: "layout " + def.Name + ": NOTHING is protected, factory data and journals included; only the board-matched backup restores this board"}
 	}
 	if read == nil {
 		return unverified("layout evidence cannot be read")

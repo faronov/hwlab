@@ -28,6 +28,16 @@ var tuyaPlugRegions = []sws.Region{
 	{Name: "factory-eui64", Start: 0xFF000, End: 0x100000, Class: sws.ClassFactory},
 }
 
+// scratchLayout opens the whole flash of a sacrificial board, for example to
+// rehearse another vendor's bootloader, which needs its own flash map.
+func scratchLayout(name string, size uint32) layoutDef {
+	return layoutDef{
+		Layout:  sws.Layout{Name: name, Size: size, Regions: []sws.Region{{Name: "scratch", Start: 0, End: size, Class: sws.ClassApp}}},
+		Source:  "a board given up by its owner",
+		Scratch: true,
+	}
+}
+
 var tlsr825x = &Family{
 	Name:        "TLSR825x",
 	ChipIDs:     []uint16{0x5562},
@@ -51,5 +61,8 @@ var tlsr825x = &Family{
 		},
 		Source:   "static analysis of the stock TS011F firmware",
 		Evidence: []string{"pin-config", "factory-eui64"},
-	}},
+	},
+		scratchLayout("scratch-512k", 0x80000),
+		scratchLayout("scratch-1m", 0x100000),
+	},
 }

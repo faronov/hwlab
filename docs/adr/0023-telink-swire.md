@@ -79,6 +79,15 @@ Once a dump confirms the map, removing `ReadOnly` activates these rules:
 
 A dump of such a board contains credentials and must stay private.
 
+`scratch-512k` and `scratch-1m` are for a **sacrificial board** whose owner has
+given up everything on it, for example to rehearse another vendor's bootloader
+with its own flash map. Nothing is protected: factory data, calibration and
+journals are writable without `allow_journals`. They are never chosen by
+`auto`, the flash size must match, and the backup gate below still applies, so
+no write happens without a verified full backup of exactly this board.
+`restore` with the same layout brings everything back. Never use them on a
+board that somebody still needs: the backup file is then the only copy.
+
 Ranges are expanded to 4 KiB sectors before checking. The layout is refused if
 the JEDEC capacity does not match. Programming reads back and verifies. Unlocking
 a protected flash (status register = 0) is a persistent side effect and is

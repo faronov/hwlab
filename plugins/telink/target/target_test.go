@@ -133,3 +133,29 @@ func TestTuyaPlugLayoutProtectsStockData(t *testing.T) {
 		}
 	}
 }
+
+// A scratch layout is never a fallback: it has to be named and the size has
+// to match. Then every sector is writable without a further opt-in.
+func TestScratchLayouts(t *testing.T) {
+	f := Lookup(0x5562)
+	for name, size := range map[string]uint32{"scratch-512k": 0x80000, "scratch-1m": 0x100000} {
+		p := f.Protection(name, size, flashWith(false))
+		if !p.Verified || p.Layout.Name != name || !strings.Contains(p.Reason, "NOTHING is protected") {
+			t.Fatalf("%+v", p)
+		}
+		if err := p.Layout.CheckModify(0, size, sws.Policy{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Layout.CheckModify(size, 1, sws.Policy{Journals: true}); err == nil {
+			t.Fatal("writable behind the end of the flash")
+		}
+		for _, other := range []uint32{0, size / 2, size * 2} {
+			if p := f.Protection(name, other, flashWith(false)); p.Verified {
+				t.Errorf("%s accepted for a flash of %#x bytes", name, other)
+			}
+		}
+	}
+	if p := f.Protection(AutoLayout, 0x80000, flashWith(true)); p.Verified {
+		t.Fatal("auto must never open a board")
+	}
+}
