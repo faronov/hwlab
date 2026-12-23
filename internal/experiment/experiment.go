@@ -136,6 +136,13 @@ type rawExperiment struct {
 
 // Parse decodes and validates an experiment document.
 func Parse(data []byte) (*Experiment, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("parse experiment: %w", err)
+	}
+	if err := checkNumbers(&doc); err != nil {
+		return nil, fmt.Errorf("parse experiment: %w", err)
+	}
 	var raw rawExperiment
 	dec := yaml.NewDecoder(strings.NewReader(string(data)))
 	dec.KnownFields(true)

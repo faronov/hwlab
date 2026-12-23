@@ -10,6 +10,7 @@ import (
 	"github.com/faronov/hwlab/internal/app"
 	"github.com/faronov/hwlab/internal/experiment"
 	"github.com/faronov/hwlab/internal/policy"
+	"github.com/faronov/hwlab/internal/progarg"
 )
 
 func pluginsCmd(g *globals) *cobra.Command {
@@ -241,8 +242,13 @@ func invokeCmd(g *globals) *cobra.Command {
 // method's schema decides which one the plugin gets (app.CLIText).
 func cliArg(s string) any { return app.CLIText{Text: s, Value: parseScalar(s)} }
 
-// parseScalar decodes a command-line value as a YAML scalar (number, bool, string).
+// parseScalar decodes a command-line value as a YAML scalar (number, bool,
+// string). "0100", octal to YAML and decimal to a person, stays text: a
+// number is not guessed from it.
 func parseScalar(s string) any {
+	if progarg.AmbiguousZero(s) {
+		return s
+	}
 	var v any
 	if err := yaml.Unmarshal([]byte(s), &v); err != nil || v == nil {
 		return s

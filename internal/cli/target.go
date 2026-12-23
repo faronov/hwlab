@@ -129,9 +129,9 @@ additionally need the plugin's own confirmation token (--token).`,
 	fl := &cobra.Command{Use: "flash", Short: "Target flash"}
 	flArgs := func(c *cobra.Command) {
 		c.Flags().StringVar(&f.path, "path", "", "image or output file")
-		c.Flags().StringVar(&f.address, "address", "", "start address (read)")
-		c.Flags().StringVar(&f.length, "length", "", "length in bytes (read)")
-		c.Flags().StringVar(&f.base, "base", "", "load address of a raw .bin image")
+		c.Flags().StringVar(&f.address, "address", "", "start address (read, erase), or the load address of a raw .bin image; decimal or 0x-hex")
+		c.Flags().StringVar(&f.length, "length", "", "length in bytes (read, erase)")
+		c.Flags().StringVar(&f.base, "base", "", "program, verify: another name of --address")
 		c.Flags().StringVar(&f.mode, "mode", "", "program: preserve-device-config|preserve-mac|full-chip-image; verify: readback|crc|both")
 		c.Flags().StringVar(&f.verify, "verify", "", "program verification: readback|crc|both|none")
 	}

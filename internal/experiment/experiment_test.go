@@ -1,6 +1,7 @@
 package experiment
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -83,6 +84,12 @@ func TestParseErrors(t *testing.T) {
 	for name, src := range cases {
 		if _, err := Parse([]byte(src)); err == nil {
 			t.Errorf("%s: expected error", name)
+		}
+	}
+	step := "name: n\nduration: 1s\ndevices: {a: {plugin: x}}\nsteps:\n  - {name: s, at: 0s, device: a, call: MemoryAccess.read, args: {address: %s}}"
+	for addr, ok := range map[string]bool{"0100000": false, "00": false, "\"0100000\"": true, "0x8000": true, "32768": true, "0": true, "0.5": true} {
+		if _, err := Parse([]byte(fmt.Sprintf(step, addr))); (err == nil) != ok {
+			t.Errorf("address: %s: %v", addr, err)
 		}
 	}
 	_, err := Parse([]byte("name: n\nduration: 1s\nbogus: 1\ndevices: {a: {plugin: x}}"))

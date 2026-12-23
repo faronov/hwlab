@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/faronov/hwlab/internal/cortexm"
 	"github.com/faronov/hwlab/internal/policy"
 	"github.com/faronov/hwlab/internal/usb"
+	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 	scpiplugin "github.com/faronov/hwlab/plugins/scpi"
 )
 
@@ -207,9 +209,10 @@ func TestResolveCLITextFollowsTheSchema(t *testing.T) {
 		"length":  CLIText{Text: "4", Value: float64(4)},
 		"verify":  CLIText{Text: "false", Value: false},
 		"extra":   CLIText{Text: "0012", Value: float64(12)},
+		"base":    CLIText{Text: "0100000", Value: float64(32768)}, // octal to YAML
 	}
 	ResolveCLIText(schema, args)
-	want := map[string]any{"address": float64(0x20000000), "data": "12345678", "length": float64(4), "verify": false, "extra": float64(12)}
+	want := map[string]any{"address": float64(0x20000000), "data": "12345678", "length": float64(4), "verify": false, "extra": float64(12), "base": "0100000"}
 	if fmt.Sprint(args) != fmt.Sprint(want) {
 		t.Fatalf("got %v, want %v", args, want)
 	}
@@ -223,6 +226,40 @@ func TestResolveCLITextFollowsTheSchema(t *testing.T) {
 	}
 }
 
+// What leaves the core is one spelling per number, and nothing a plugin would
+// ignore: "0100000" used to be checked as 100000 and programmed at 32768, and
+// --base to a plugin that reads address programmed the start of flash.
+func TestPreparedArgsAreCanonical(t *testing.T) {
+	a := &App{}
+	spec := func(method, schema string) *pluginv1.MethodSpec {
+		return &pluginv1.MethodSpec{Capability: pluginv1.CapFlashProgramming, Name: method, ArgsSchemaJson: schema}
+	}
+	args := map[string]any{"address": " 100000 ", "length": 64.0, "note": "0100", "list": []any{map[string]any{"offset": "0X0010"}}}
+	if err := a.prepareArgs(spec("read", `{"type":"object"}`), &args, false); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"address": "0x186a0", "length": 64.0, "note": "0100", "list": []any{map[string]any{"offset": "0x10"}}}
+	if !reflect.DeepEqual(args, want) {
+		t.Fatalf("got %v, want %v", args, want)
+	}
+	code := func(err error) string { c, _ := apperr.CodeOf(err); return c }
+	const erase = `{"type":"object","properties":{"address":{},"length":{"type":"number"},"confirm":{"type":"string"}}}`
+	for what, bad := range map[string]map[string]any{
+		"leading zero":       {"address": "0100000"},
+		"leading zero (CLI)": {"address": CLIText{Text: "0100000", Value: 32768.0}},
+		"undeclared base":    {"base": "0x8000"},
+		"undeclared file":    {"address": "0x0", "path": "x.bin"},
+	} {
+		if err := a.prepareArgs(spec("erase", erase), &bad, false); code(err) != apperr.InvalidArgument {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	ok := map[string]any{"address": "0x0", "length": 4096.0, "confirm": "erase", "timeout_ms": 5.0}
+	if err := a.prepareArgs(spec("erase", erase), &ok, false); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestParseUint64(t *testing.T) {
 	for in, want := range map[string]uint64{"0": 0, "16": 16, "0x10": 16, "0XFF": 255, "0xffffffffffffffff": math.MaxUint64} {
 		got, err := ParseUint64(in)
@@ -230,7 +267,7 @@ func TestParseUint64(t *testing.T) {
 			t.Errorf("%q -> %d, %v", in, got, err)
 		}
 	}
-	for _, in := range []string{"", "-1", "0x", "0x10000000000000000", "abc", "1.5"} {
+	for _, in := range []string{"", "-1", "0x", "0x10000000000000000", "abc", "1.5", "0100000", "1_000", "0b1"} {
 		if _, err := ParseUint64(in); err == nil {
 			t.Errorf("%q accepted", in)
 		}
