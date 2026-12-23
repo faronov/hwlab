@@ -134,12 +134,12 @@ finish() {
 	case $rc in
 	0) say "RESULT: backup complete and checked: $OUT" ;;
 	3) say "RESULT: the chip is read protected: no backup is possible on this gateway" ;;
-	5) say "RESULT: the chip may still be in its bootloader: run '$TOOL info' once more, or power the gateway off and on" ;;
+	5) say "RESULT: the chip may still be in its bootloader: run this script again (with a new directory), or power the gateway off and on" ;;
 	*) say "RESULT: no backup (exit status $rc); see above" ;;
 	esac
 	[ -n "$SIGNALED" ] && say "(interrupted)"
 	echo
-	echo "Send back: $REPORT (it holds no keys)."
+	echo "Report to send back: $REPORT (it holds no keys)."
 	[ "$rc" = 0 ] && echo "Copy $OUT off the gateway now (/tmp is gone at the next reboot); never share it."
 }
 
