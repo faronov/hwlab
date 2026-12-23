@@ -254,4 +254,22 @@ complete example. See [ARCHITECTURE.md](ARCHITECTURE.md) and
 
 ## License
 
-No license file has been chosen yet; add one before publishing.
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.
+
+Exceptions:
+
+- `plugins/ppk2/` is **not** covered by this grant yet. Its protocol codec was
+  written after reading a GPL-2.0 implementation, and that provenance has not
+  been cleared ([docs/licenses.md](docs/licenses.md)).
+- `third_party/` and the code named in the `NOTICE` files keep their own
+  licenses.
+
+Unless you explicitly state otherwise, any contribution intentionally
+submitted for inclusion in the work by you, as defined in the Apache-2.0
+license, shall be dual licensed as above, without any additional terms or
+conditions.

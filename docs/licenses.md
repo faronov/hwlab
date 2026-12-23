@@ -1,16 +1,17 @@
 # Licenses and provenance audit
 
-Audit date: hardware-validation + release-hardening milestone. **No LICENSE file
-has been added**; that needs explicit owner approval.
+Audit date: hardware-validation + release-hardening milestone. License chosen by
+the owner on 2026-12-23.
 
 ## Conclusion
 
-**Apache-2.0 was recommended for hwlab-owned code in the recorded audit, but
-no project license is finalized.** The documented linked dependencies are
-permissively licensed, the declared derived-work input (BSD-3-Clause) is
+hwlab-owned code is licensed **MIT OR Apache-2.0** ([LICENSE-MIT](../LICENSE-MIT),
+[LICENSE-APACHE](../LICENSE-APACHE)), **except `plugins/ppk2/`**: see
+[PPK2](#ppk2-historical-gpl-source-reference). The documented linked dependencies
+are permissively licensed, the declared derived-work input (BSD-3-Clause) is
 attributed, and cc-tool (GPL) is optionally executed as a separate process.
-This is a preliminary provenance sanity check, not an independent proof of
-source originality or a public-release license clearance.
+This is a provenance sanity check, not an independent proof of source
+originality.
 
 ## Linked Go dependencies (`go list -deps -test ./...`)
 
@@ -136,8 +137,9 @@ and its documentation were consulted for facts only (image chip id, SPI1 base,
 watchdog keys, ROM-loader commands). Every constant used on the board was
 checked against the real ESP32-S3 where it could be read.
 
-or GPL compliance. Project licensing and the provenance review remain
-unfinalized; public repository visibility is not license clearance.
+or GPL compliance. Until the codec is reviewed or rewritten from
+measurements, `plugins/ppk2/` is excluded from the MIT OR Apache-2.0 grant.
+`jn516x-tool` does not contain it.
 
 ## External vendor software (not relicensed, not redistributed)
 
