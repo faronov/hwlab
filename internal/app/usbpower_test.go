@@ -262,4 +262,9 @@ func TestCoreArgumentsAreReserved(t *testing.T) {
 	if err := ValidateArgs(map[string]any{pluginv1.ArgCoreChecked: "usb-power-cycle"}); err == nil {
 		t.Fatal("a caller set a core-only argument")
 	}
+	// The schema-aware path used by prepareArgs must refuse it too.
+	schema := `{"type":"object","properties":{"` + pluginv1.ArgCoreChecked + `":{"type":"string"}}}`
+	if err := ValidateArgsWithSchema(schema, map[string]any{pluginv1.ArgCoreChecked: "usb-power-cycle"}); err == nil {
+		t.Fatal("ValidateArgsWithSchema accepted a core-only argument")
+	}
 }
