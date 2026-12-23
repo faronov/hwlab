@@ -450,6 +450,24 @@ func (s *Scope) TriggerState() (state, raw string, err error) {
 	return "unknown", raw, nil
 }
 
+// AcquisitionDone reports whether the acquisition is complete for the given
+// normalised trigger state. A profile completion query (Tektronix
+// ACQuire:STATE?) is authoritative when present.
+func (s *Scope) AcquisitionDone(state string) (bool, error) {
+	if err := s.ready(); err != nil {
+		return false, err
+	}
+	done := state == "triggered" || state == "stopped"
+	if s.P.AcquireDone != "" {
+		raw, err := s.I.Query(s.P.AcquireDone)
+		if err != nil {
+			return false, err
+		}
+		done = s.P.AcquireDoneOK(raw)
+	}
+	return done, nil
+}
+
 // PollDone performs one acquisition-status check: it returns the normalised
 // trigger state and whether the acquisition is complete. A profile completion
 // query (Tektronix ACQuire:STATE?) is authoritative when present.
@@ -458,13 +476,9 @@ func (s *Scope) PollDone() (state string, done bool, err error) {
 	if err != nil {
 		return "", false, err
 	}
-	done = st == "triggered" || st == "stopped"
-	if s.P.AcquireDone != "" {
-		raw, err := s.I.Query(s.P.AcquireDone)
-		if err != nil {
-			return st, false, err
-		}
-		done = s.P.AcquireDoneOK(raw)
+	done, err = s.AcquisitionDone(st)
+	if err != nil {
+		return st, false, err
 	}
 	return st, done, nil
 }

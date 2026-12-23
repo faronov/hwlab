@@ -685,6 +685,37 @@ func TestInvokeLockRespectsContext(t *testing.T) {
 	}
 }
 
+func TestCaptureAnchorsEventsAtTriggerTime(t *testing.T) {
+	p, f, id := fakePlugin(t, "tektronix")
+	f.CompletionDelay(20) // ~1 s between TRIGGER and the completion (SAVE)
+	if err := p.OpenDevice(context.Background(), id, nil); err != nil {
+		t.Fatal(err)
+	}
+	sink := pluginsdk.NewTestSink(16)
+	start := time.Now()
+	c, _, err := p.StartCapture(context.Background(), pluginsdk.CaptureRequest{
+		DeviceID: id, CaptureID: "c1",
+		Config:      map[string]any{"channels": []any{1.0}, "trigger": "single", "trigger_timeout_s": 10.0},
+		ArtifactDir: t.TempDir(), Clock: pluginsdk.NewClock(0),
+	}, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	elapsed := time.Since(start)
+	evs := sink.Drain()
+	if len(evs) == 0 {
+		t.Fatal("no analog events")
+	}
+	ts := time.Duration(evs[0].TimestampNs)
+	// The event anchor must be the first TRIGGER poll, not completion ~1 s later.
+	if elapsed-ts < 500*time.Millisecond {
+		t.Fatalf("event timestamp %v is near completion %v: not anchored at the trigger", ts, elapsed)
+	}
+}
+
 func TestCaptureValidation(t *testing.T) {
 	p, f, id := fakePlugin(t, "rigol")
 	dir := t.TempDir()

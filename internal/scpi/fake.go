@@ -21,18 +21,19 @@ import (
 // is 0.5 V times the channel number. It proves the code paths, not any real
 // instrument's behaviour.
 type Fake struct {
-	p     *Profile
-	idn   string
-	mu    sync.Mutex
-	vals  map[string]string // upper-case node -> value
-	log   []string
-	errs  []string
-	src   string
-	state string
-	polls int
-	never bool // a single trigger never fires
-	conns []net.Conn
-	lis   net.Listener
+	p         *Profile
+	idn       string
+	mu        sync.Mutex
+	vals      map[string]string // upper-case node -> value
+	log       []string
+	errs      []string
+	src       string
+	state     string
+	polls     int
+	never     bool // a single trigger never fires
+	saveAfter int  // polls before TRIGGER becomes SAVE (default 4)
+	conns     []net.Conn
+	lis       net.Listener
 }
 
 // FakeFreq is the frequency of the fake's test signal.
@@ -98,6 +99,15 @@ func NewFake(p *Profile) *Fake {
 		f.set(":FILESYSTEM:DIR", `"tek00000.png"`)
 	}
 	return f
+}
+
+// CompletionDelay makes a Tektronix single sequence stay in TRIGGER for n
+// extra status polls before SAVE; tests use it to separate trigger time from
+// completion time.
+func (f *Fake) CompletionDelay(n int) {
+	f.mu.Lock()
+	f.saveAfter = 4 + n
+	f.mu.Unlock()
 }
 
 // NeverTrigger makes every later single acquisition wait forever.
@@ -408,7 +418,11 @@ func (f *Fake) tekStatus() string {
 		return "READY"
 	case "TRIGGER":
 		f.polls++
-		if f.polls >= 4 {
+		threshold := f.saveAfter
+		if threshold < 4 {
+			threshold = 4
+		}
+		if f.polls >= threshold {
 			f.state = "SAVE"
 			f.set(":ACQUIRE:STATE", "0")
 		}

@@ -636,8 +636,15 @@ average + single, 16-bit: 125,000 points, 230 distinct values, mode
   restored to SAM
 ```
 
-The completion wait runs before the timestamp anchor is used for the trace,
-so it does not shift the recorded time axis.
+The capture anchors events at the session time the trigger state was first
+observed as `triggered`, not at the later time the completion wait returned.
+At 100 ms/div a centred trigger this removes the ~500 ms post-trigger shift
+(and the whole post-trigger wait in average mode). If the trigger state was
+never observed (a fast acquisition already stopped at the first poll), it
+falls back to the completion time. Verified on hardware with a 200 us/div
+single: the stream spans 61.47-63.47 ms, i.e. T0 -1.136 ms around a trigger
+seen at about 62.6 ms; unit test with the fake delaying SAVE by 1 s confirms
+the event timestamp stays near the first trigger poll.
 
 ### Full-record limit and timebase dependence
 

@@ -274,12 +274,18 @@ func (c *capture) run(ctx context.Context) {
 			c.fail(fmt.Errorf("arm: %w", err))
 			return
 		}
-		if _, err := c.waitDone(ctx, c.cs.trigWait, pollEvery); err != nil {
+		if _, triggerAt, sawTrigger, err := c.waitDone(ctx, c.cs.trigWait, pollEvery); err != nil {
 			c.fail(err)
 			return
+		} else if sawTrigger {
+			ref = triggerAt
+		} else {
+			// The trigger state was never observed as triggered (for example
+			// a fast acquisition that was already stopped at the first poll):
+			// completion time is the best available anchor.
+			ref = c.req.Clock.Now()
 		}
 		c.waited = time.Since(t0)
-		ref = c.req.Clock.Now()
 		c.refMode = "trigger"
 	}
 	if c.cs.waveform {
@@ -312,8 +318,10 @@ func (c *capture) withOp(ctx context.Context, f func() error) error {
 // waitDone polls the acquisition status, holding the operation lock only for
 // each poll and releasing it between polls, so an invoke (acquire stop/force,
 // or a step that produces the trigger) can run while the capture waits.
-// Waiting for the lock respects ctx.
-func (c *capture) waitDone(ctx context.Context, timeout, poll time.Duration) (string, error) {
+// Waiting for the lock respects ctx. It returns the last state, the session
+// time when "triggered" was first seen and whether it was seen at all; that
+// time is the event anchor, not the later completion time.
+func (c *capture) waitDone(ctx context.Context, timeout, poll time.Duration) (state string, triggeredAt int64, sawTrigger bool, err error) {
 	deadline := time.Now().Add(timeout)
 	last := "unknown"
 	for {
@@ -321,24 +329,32 @@ func (c *capture) waitDone(ctx context.Context, timeout, poll time.Duration) (st
 			st   string
 			done bool
 		)
-		err := c.withOp(ctx, func() error {
+		lerr := c.withOp(ctx, func() error {
 			var err error
-			st, done, err = c.dev.scope.PollDone()
+			st, _, err = c.dev.scope.TriggerState()
+			if err != nil {
+				return err
+			}
+			if st == "triggered" && !sawTrigger {
+				triggeredAt = c.req.Clock.Now()
+				sawTrigger = true
+			}
+			done, err = c.dev.scope.AcquisitionDone(st)
 			return err
 		})
-		if err != nil {
-			return last, err
+		if lerr != nil {
+			return last, triggeredAt, sawTrigger, lerr
 		}
 		last = st
 		if done {
-			return st, nil
+			return st, triggeredAt, sawTrigger, nil
 		}
 		if time.Now().After(deadline) {
-			return st, fmt.Errorf("acquisition did not complete within %s (state %s): check the trigger source, level, sweep and acquisition mode", timeout, st)
+			return st, triggeredAt, sawTrigger, fmt.Errorf("acquisition did not complete within %s (state %s): check the trigger source, level, sweep and acquisition mode", timeout, st)
 		}
 		select {
 		case <-ctx.Done():
-			return st, ctx.Err()
+			return st, triggeredAt, sawTrigger, ctx.Err()
 		case <-time.After(poll):
 		}
 	}
