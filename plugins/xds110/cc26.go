@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/faronov/hwlab/internal/cortexm"
+	"github.com/faronov/hwlab/internal/progarg"
 	"github.com/faronov/hwlab/internal/ti/cc26xx"
 	"github.com/faronov/hwlab/internal/ti/icepick"
 )
@@ -291,35 +292,11 @@ func (c *cc26) flashRead(a map[string]any) (map[string]any, error) {
 }
 
 func readImage(a map[string]any, max int) ([]byte, string, error) {
-	path, _ := a["path"].(string)
-	_, hasData := a["data"]
-	switch {
-	case path != "" && hasData:
-		return nil, "", errors.New("give either path or data, not both")
-	case path != "":
-		st, err := os.Stat(path)
-		if err != nil {
-			return nil, "", err
-		}
-		if !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > int64(max) {
-			return nil, "", fmt.Errorf("%s is %d bytes; want a regular file of 1..%d bytes (the flash size)", path, st.Size(), max)
-		}
-		b, err := os.ReadFile(path)
-		return b, path, err
-	case hasData:
-		s, _ := a["data"].(string)
-		s = strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(s), " ", ""), "0x")
-		b, err := hex.DecodeString(s)
-		if err != nil || len(b) == 0 || len(b) > min(max, inlineBytes) {
-			return nil, "", fmt.Errorf("data: want a hex string of 1..%d bytes", min(max, inlineBytes))
-		}
-		return b, "", nil
-	}
-	return nil, "", errors.New("path or data is required")
+	return progarg.RawArgs(a, max, inlineBytes, false)
 }
 
 func (c *cc26) flashVerify(a map[string]any) (map[string]any, error) {
-	addr, _, err := optAddr(a, "address")
+	addr, _, err := progarg.LoadAddress32(a)
 	if err != nil {
 		return nil, argErr(err)
 	}
@@ -718,7 +695,7 @@ func (c *cc26) flashProgram(a map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, argErr(err)
 	}
-	addr, _, err := optAddr(a, "address")
+	addr, _, err := progarg.LoadAddress32(a)
 	if err != nil {
 		return nil, argErr(err)
 	}
@@ -884,6 +861,11 @@ func (c *cc26) flashErase(a map[string]any) (map[string]any, error) {
 	}
 	if mode != "region" && mode != "bank" {
 		return nil, argErr(fmt.Errorf("mode %q: want region or bank", mode))
+	}
+	if mode == "bank" {
+		if err := progarg.Unused(a, "mode=bank", progarg.WholeFlash...); err != nil {
+			return nil, argErr(err)
+		}
 	}
 	if err := c.needWritable(); err != nil {
 		return nil, err

@@ -151,6 +151,16 @@ func MACString(m [8]byte) string {
 // Sectors is the number of 32 KiB flash sectors.
 func (c *Chip) Sectors() int { return c.FlashBytes / SectorBytes }
 
+// AmbiguousVariant says why the part's sizes are only assumed: the JN5161,
+// JN5164 and JN5168 share one part id and differ in the ATE settings, which
+// code read protection hides. Empty when the variant is known.
+func (c *Chip) AmbiguousVariant() string {
+	if c.ATEReadable || c.Part != PartJN5168 {
+		return ""
+	}
+	return "the part id is shared by the JN5161 (64 KiB), JN5164 (160 KiB) and JN5168 (256 KiB) and read protection hides the settings that tell them apart"
+}
+
 // NativeEEPROM reports a bootloader that handles EEPROM requests itself.
 func (c *Chip) NativeEEPROM() bool { return c.Bootloader&CapEEPROM != 0 }
 
@@ -288,6 +298,8 @@ type Image struct {
 	FirmwareID uint32
 	Prefixed   bool
 	Raw        bool
+	// Boot: raw bytes that start with the boot image record.
+	Boot bool
 }
 
 // Header fields of a flash image (offsets in the image without the prefix).
@@ -335,6 +347,20 @@ func CheckApplication(d []byte) error {
 	return nil
 }
 
+// CheckImage checks an image that starts with the boot image record before
+// anything is erased for it: an NXP .bin must be exactly the application its
+// header describes, a flash dump must at least contain all of it.
+func (im *Image) CheckImage() error {
+	d := im.Data
+	if im.Prefixed || len(d) < 0x38 {
+		return CheckApplication(d)
+	}
+	if l := binary.BigEndian.Uint32(d[0x20:]); uint64(l) <= uint64(len(d)) {
+		d = d[:l]
+	}
+	return CheckApplication(d)
+}
+
 // ParseImage recognises an NXP .bin (4-byte firmware id, then the boot image
 // record) or a raw flash image starting with the boot image record. raw=true
 // accepts any bytes as a raw flash image.
@@ -343,7 +369,7 @@ func ParseImage(b []byte, raw bool) (*Image, error) {
 	case len(b) >= 16 && bytes.Equal(b[4:16], BootMagic):
 		return &Image{Data: b[4:], FirmwareID: binary.BigEndian.Uint32(b), Prefixed: true}, nil
 	case len(b) >= 12 && bytes.Equal(b[:12], BootMagic):
-		return &Image{Data: b, Raw: true}, nil
+		return &Image{Data: b, Raw: true, Boot: !raw}, nil
 	case raw && len(b) > 0:
 		return &Image{Data: b, Raw: true}, nil
 	}

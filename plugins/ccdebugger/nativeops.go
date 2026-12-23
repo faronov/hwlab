@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/faronov/hwlab/internal/progarg"
 	"github.com/faronov/hwlab/plugins/ccdebugger/native"
 )
 
@@ -135,18 +136,11 @@ func intArg(args map[string]any, key string, required bool) (int, error) {
 		}
 		return 0, nil
 	}
-	switch x := v.(type) {
-	case float64:
-		if x != math.Trunc(x) || x < 0 || x > 1<<30 {
-			break
-		}
-		return int(x), nil
-	case string:
-		if n, err := strconv.ParseInt(strings.TrimSpace(x), 0, 32); err == nil && n >= 0 {
-			return int(n), nil
-		}
+	n, err := progarg.Uint(v, 1<<30)
+	if err != nil {
+		return 0, status.Errorf(codes.InvalidArgument, "%s must be a non-negative integer (decimal or 0x hex): %v", key, err)
 	}
-	return 0, status.Errorf(codes.InvalidArgument, "%s must be a non-negative integer (decimal or 0x hex)", key)
+	return int(n), nil
 }
 
 // nativeSession returns the open native debugger of a device, opening it

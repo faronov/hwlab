@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/faronov/hwlab/internal/progarg"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 	"github.com/faronov/hwlab/plugins/jn516x/jnbl"
 )
@@ -68,13 +69,13 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 			spec(F, safe, "read", "read flash (space=flash, default: from address, default 0, length default the whole flash) or the data EEPROM (space=eeprom: needs the flash programmer extension) and check it with a second read; max 4096 bytes inline, else to a new file with path",
 				obj(`,"space":{"type":"string","enum":["flash","eeprom"]},"address":{},"length":{"type":"number"},"path":{"type":"string"}`)),
 			spec(F, safe, "verify", "compare flash with an image (path or hex data; an NXP .bin is checked against the chip and its 4-byte firmware id stripped) by reading it back; never writes",
-				obj(`,"address":{}`+image)),
+				obj(`,`+progarg.LoadProps+image)),
 			spec(F, safe, "backup", "read the whole flash twice and require identical SHA-256; with eeprom=auto (default) also the EEPROM (PDM) twice when the flash programmer extension is present (eeprom=true requires it, false skips it); store 0600 files with a manifest bound to the chip id, factory MAC and flash size; default dir $HWLAB_HOME/artifacts/jn516x-flash. Never writes flash or EEPROM",
 				obj(`,"dir":{"type":"string"},"eeprom":{"enum":["auto","true","false",true,false],"description":"auto (default): include the EEPROM when the extension is present"}`)),
 			spec(F, confirm, "erase", "mode=sectors (default): erase the 32 KiB sectors covering [address, address+length), confirm=\""+tokEraseSectors+"\"; mode=chip: erase the whole flash, confirm=\""+tokEraseChip+"\"; mode=eeprom: erase the whole data EEPROM (all PDM records: network keys, frame counters) through the extension, confirm=\""+tokEraseEEPROM+"\" and a backup that includes the EEPROM. The index sector is never erased. Requires backup=",
 				req(`"confirm","backup"`, `,"mode":{"type":"string","enum":["sectors","chip","eeprom"]},"address":{},"length":{"type":"number"},"confirm":{"type":"string","enum":["`+tokEraseSectors+`","`+tokEraseChip+`","`+tokEraseEEPROM+`"]}`+backup)),
 			spec(F, confirm, "program", "program an image at address (default 0): with erase=sectors (default) only the 32 KiB sectors whose content changes are erased and rewritten, highest first, every other byte (data sectors past the image, the EEPROM, the index sector) is kept, and each sector is read back; erase=chip erases the whole flash first like NXP's programmer (everything outside the image is lost; needs confirm_config=\""+tokEraseChip+"\"). dry_run=true plans without writing. reset_after=true starts the application. write_only=true with erase=chip and confirm_config=\""+tokBlind+"\" programs a read-protected part (level 1) without backup and read back. Requires confirm=\""+tokProgram+"\" and otherwise backup=",
-				obj(`,"address":{}`+image+`,"erase":{"type":"string","enum":["sectors","chip"]},"confirm":{"type":"string","enum":["`+tokProgram+`"]},"confirm_config":{"type":"string","enum":["`+tokEraseChip+`","`+tokBlind+`"]},"write_only":{"type":"boolean"},"dry_run":{"type":"boolean"},"reset_after":{"type":"boolean"}`+backup)),
+				obj(`,`+progarg.LoadProps+image+`,"erase":{"type":"string","enum":["sectors","chip"]},"confirm":{"type":"string","enum":["`+tokProgram+`"]},"confirm_config":{"type":"string","enum":["`+tokEraseChip+`","`+tokBlind+`"]},"write_only":{"type":"boolean"},"dry_run":{"type":"boolean"},"reset_after":{"type":"boolean"}`+backup)),
 			spec(F, confirm, "restore", "rewrite every flash sector that differs from a backup of this chip (path or backup) and read it back; include_eeprom=true also writes the backup's EEPROM (confirm_config=\""+tokRestoreEEPROM+"\"). Restoring an old Zigbee PDM rolls back frame counters: never restore onto a device that joined a network since. Requires confirm=\""+tokRestore+"\"",
 				obj(`,"path":{"type":"string"},"erase":{"type":"string","enum":["sectors","chip"]},"include_eeprom":{"type":"boolean"},"confirm":{"type":"string","enum":["`+tokRestore+`"]},"confirm_config":{"type":"string","enum":["`+tokRestoreEEPROM+`","`+tokEraseChip+`"]},"dry_run":{"type":"boolean"},"reset_after":{"type":"boolean"}`+backup)),
 			spec(F, confirm, "reset", "leave the bootloader: release the program pin and send RESET (with wired lines a RESET_N pulse follows if the request is not answered); the chip boots its flash image (manual: release MISO first)", obj("")),
@@ -104,9 +105,9 @@ func optNumber(a map[string]any, key string) (float64, bool, error) {
 	case float64:
 		f = x
 	case string:
-		n, err := strconv.ParseUint(strings.TrimSpace(x), 0, 32)
+		n, err := progarg.Uint(x, math.MaxUint32)
 		if err != nil {
-			return 0, false, fmt.Errorf("%s %q: want a number", key, x)
+			return 0, false, fmt.Errorf("%s: %w", key, err)
 		}
 		f = float64(n)
 	default:
@@ -153,40 +154,8 @@ func tokenIs(a map[string]any, key, want, what string) error {
 	return nil
 }
 
-func hexData(a map[string]any, key string, max int) ([]byte, error) {
-	s, _ := a[key].(string)
-	s = strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(s), " ", ""), "0x")
-	data, err := hex.DecodeString(s)
-	if err != nil || len(data) == 0 {
-		return nil, fmt.Errorf("%s: want a non-empty hex string", key)
-	}
-	if len(data) > max {
-		return nil, fmt.Errorf("%s is %d bytes; at most %d", key, len(data), max)
-	}
-	return data, nil
-}
-
 func readFile(a map[string]any, max int) ([]byte, string, error) {
-	path, _ := a["path"].(string)
-	_, hasData := a["data"]
-	switch {
-	case path != "" && hasData:
-		return nil, "", errors.New("give either path or data, not both")
-	case path != "":
-		st, err := os.Stat(path)
-		if err != nil {
-			return nil, "", err
-		}
-		if !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > int64(max) {
-			return nil, "", fmt.Errorf("%s is %d bytes; want a regular file of 1..%d bytes", path, st.Size(), max)
-		}
-		b, err := os.ReadFile(path)
-		return b, path, err
-	case hasData:
-		b, err := hexData(a, "data", min(max, maxInline))
-		return b, "", err
-	}
-	return nil, "", errors.New("path or data is required")
+	return progarg.RawArgs(a, max, maxInline, false)
 }
 
 func writeNew(path string, b []byte) error {
@@ -542,7 +511,7 @@ func (d *device) flashRead(a map[string]any) (map[string]any, error) {
 
 // loadImage reads path/data and returns the bytes to place at addr.
 func (d *device) loadImage(a map[string]any) (*jnbl.Image, uint32, string, error) {
-	addr, hasAddr, err := u32Arg(a, "address")
+	addr, hasAddr, err := progarg.LoadAddress32(a)
 	if err != nil {
 		return nil, 0, "", argErr(err)
 	}

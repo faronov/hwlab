@@ -1,0 +1,80 @@
+package jn516xplugin
+
+import (
+	"encoding/binary"
+	"testing"
+
+	"google.golang.org/grpc/codes"
+
+	"github.com/faronov/hwlab/internal/progarg/argtest"
+	"github.com/faronov/hwlab/plugins/jn516x/jnbl"
+)
+
+func TestImageAndAddressContract(t *testing.T) {
+	s, e := wiredSim()
+	p := newPlugin(t, e)
+	bk := must(t, p, "dut", "FlashProgramming.backup", map[string]any{"dir": t.TempDir()})["path"]
+	argtest.Run(t, argtest.Programmer{
+		Program: func(a map[string]any) (map[string]any, error) {
+			return call(t, p, "dut", "FlashProgramming.program", a)
+		},
+		Args: map[string]any{"confirm": tokProgram, "backup": bk, "format": "raw"},
+		EraseAll: func(a map[string]any) error {
+			a["mode"], a["confirm"], a["backup"] = "chip", tokEraseChip, bk
+			_, err := call(t, p, "dut", "FlashProgramming.erase", a)
+			return err
+		},
+		Image:   []byte{1, 2, 3, 4},
+		Address: 0x48000,
+		Writes:  func() int { return len(s.SectorErases) + s.ChipErases },
+		Default: true,
+	})
+}
+
+// Read protection hides which of the three JN5168-family parts is there: the
+// JN5164 used to be erased and written as a 256 KiB JN5168.
+func TestBlindProgramRefusesAnAmbiguousVariant(t *testing.T) {
+	s, e := wiredSim()
+	s.ChipIDVal, s.IndexProtected = 0x10408686, true
+	p := newPlugin(t, e)
+	img := jnbl.SimImage(0x9000)
+	binary.BigEndian.PutUint32(img, 0x07030008) // the assumed JN5168
+	_, err := call(t, p, "dut", "FlashProgramming.program", map[string]any{"path": writeFile(t, img), "write_only": true, "erase": "chip",
+		"confirm": tokProgram, "confirm_config": tokBlind})
+	wantCode(t, err, codes.FailedPrecondition, "JN5164")
+	if s.ChipErases != 0 {
+		t.Fatal("erased")
+	}
+}
+
+// An application is checked against its own header before the first erase, on
+// the blind path (nothing could be restored) and on the normal one.
+func TestProgramRefusesAnIncompleteApplication(t *testing.T) {
+	s, e := wiredSim()
+	p := newPlugin(t, e)
+	bk := must(t, p, "dut", "FlashProgramming.backup", map[string]any{"dir": t.TempDir()})["path"]
+	img := jnbl.SimImage(0x9000)
+	img[100] ^= 1
+	args := func(b []byte) map[string]any {
+		return map[string]any{"path": writeFile(t, b), "confirm": tokProgram, "backup": bk}
+	}
+	_, err := call(t, p, "dut", "FlashProgramming.program", args(img[:0x5000]))
+	wantCode(t, err, codes.InvalidArgument, "incomplete")
+	_, err = call(t, p, "dut", "FlashProgramming.program", args(img[4:0x5000]))
+	wantCode(t, err, codes.InvalidArgument, "format=raw")
+	if len(s.SectorErases) != 0 {
+		t.Fatal("erased")
+	}
+	// A dump may go on after the application.
+	must(t, p, "dut", "FlashProgramming.program", args(append(append([]byte(nil), img[4:]...), 1, 2, 3)))
+
+	s, e = wiredSim()
+	s.IndexProtected = true
+	p = newPlugin(t, e)
+	_, err = call(t, p, "dut", "FlashProgramming.program", map[string]any{"path": writeFile(t, img[:0x5000]), "write_only": true, "erase": "chip",
+		"confirm": tokProgram, "confirm_config": tokBlind})
+	wantCode(t, err, codes.InvalidArgument, "incomplete")
+	if s.ChipErases != 0 {
+		t.Fatal("erased")
+	}
+}

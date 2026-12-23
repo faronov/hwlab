@@ -18,13 +18,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/faronov/hwlab/internal/progarg"
 	"github.com/faronov/hwlab/internal/ti/cc23xx"
 	"github.com/faronov/hwlab/internal/ti/cc23xx/ccfg"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
@@ -112,13 +111,13 @@ func Specs(devProps string) []*pluginv1.MethodSpec {
 		sp(F, safe, "read", "read MAIN flash through the AHB-AP: max 4096 bytes inline, or up to 16 MiB to a new file with path (SHA-256 returned)",
 			req(`"address","length"`, devProps+`,"address":{},"length":{"type":"number"},"path":{"type":"string"},"overwrite":{"type":"boolean"}`)),
 		sp(F, safe, "verify", "compare an image file with flash at address through the AHB-AP; any difference is an error",
-			req(`"path","address"`, devProps+`,"path":{"type":"string"},"address":{}`)),
+			`{"type":"object","required":["path"],`+progarg.LoadRequired+`,"properties":{`+devProps+`,"path":{"type":"string"},`+progarg.LoadProps+`}}`),
 		sp(F, confirm, "backup", "read the whole MAIN flash twice, require identical SHA-256, capture the CCFG, and store both (mode 0600) with a manifest in dir (default $HWLAB_HOME/artifacts/cc23xx-flash); never modifies the device. The artifact holds the complete firmware and the CCFG user record: keep it local",
 			obj(devProps+`,"dir":{"type":"string"}`)),
 		sp(F, confirm, "erase", "SACI chip erase (there is no sector erase): needs allow_flash+allow_erase+allow_chip_erase, confirm=\"erase-entire-chip\" and backup=<verified full backup>. Erases MAIN and the CCFG; the device then refuses to boot until a CCFG is programmed (restore does that). retain (default 0) is the SACI retain mask of sectors kept by the first erase",
 			req(`"confirm","backup"`, devProps+`,"confirm":{"type":"string"},`+backupProp+`,"retain":{"type":"number","description":"sector retain mask, default 0 (nothing kept)"}`)),
 		sp(F, confirm, "program", "program an image at address: the whole chip is erased and re-created from the backup with the image merged over it, programmed sector by sector, verified with SACI CRC32 and the same CCFG is programmed and verified; needs allow_flash+allow_erase+allow_chip_erase, confirm=\"program-flash\", backup=<verified full backup that equals the flash now, or a blank device>. The CCFG is never changed",
-			req(`"path","address","confirm","backup"`, devProps+`,"path":{"type":"string"},"address":{},"confirm":{"type":"string"},`+backupProp+`,`+resetProp)),
+			`{"type":"object","required":["path","confirm","backup"],`+progarg.LoadRequired+`,"properties":{`+devProps+`,"path":{"type":"string"},`+progarg.LoadProps+`,"confirm":{"type":"string"},`+backupProp+`,`+resetProp+`}}`),
 		sp(F, confirm, "restore", "restore a verified full backup (MAIN + CCFG): chip erase, program, SACI verify of every sector and of the CCFG, reset; needs allow_flash+allow_erase+allow_chip_erase and confirm=\"restore-flash\". Works from an erased device waiting in SACI. A device that already matches the backup is left untouched",
 			req(`"path","confirm"`, devProps+`,"path":{"type":"string"},"confirm":{"type":"string"},`+resetProp)),
 		sp(F, confirm, "ccfg_program", "replace the CCFG with an image (2048 bytes with valid CRC32s): DANGEROUS. Needs allow_ccfg_write+allow_flash+allow_erase+allow_chip_erase, confirm=\"program-ccfg\", backup, and security_ack=\"accept-ccfg-security-change\" when the diff changes permissions, debug authorization, boot vectors or undocumented fields. Refuses an image that forbids chip erase. dry_run=true only returns the diff",
@@ -189,24 +188,24 @@ func boolArg(a map[string]any, k string) (bool, error) {
 }
 
 func u32Arg(a map[string]any, k string) (uint32, error) {
-	v, ok := a[k]
-	if !ok || v == nil {
+	v := a[k]
+	if v == nil {
 		return 0, argErr("%s is required", k)
 	}
-	switch x := v.(type) {
-	case float64:
-		if x < 0 || x > 0xFFFFFFFF || x != float64(uint32(x)) {
-			return 0, argErr("%s %v: want an integer 0..4294967295", k, x)
-		}
-		return uint32(x), nil
-	case string:
-		n, err := strconv.ParseUint(strings.TrimSpace(x), 0, 32)
-		if err != nil {
-			return 0, argErr("%s %q: want a 32-bit number such as 0x00001000", k, x)
-		}
-		return uint32(n), nil
+	n, err := progarg.Addr32(v)
+	if err != nil {
+		return 0, argErr("%s: %v", k, err)
 	}
-	return 0, argErr("%s: want a number or a 0x.. string", k)
+	return n, nil
+}
+
+// loadAddr is the load address of an image.
+func loadAddr(a map[string]any) (uint32, error) {
+	n, err := progarg.NeedLoadAddress32(a)
+	if err != nil {
+		return 0, argErr("%v", err)
+	}
+	return n, nil
 }
 
 func tokenIs(a map[string]any, key, want, why string) error {
@@ -479,21 +478,7 @@ func (e *Env) flashRead(ctx context.Context, a map[string]any) (map[string]any, 
 }
 
 func readImage(a map[string]any) ([]byte, string, error) {
-	path, err := strArg(a, "path")
-	if err != nil {
-		return nil, "", err
-	}
-	if path == "" {
-		return nil, "", argErr("path: the image file is required")
-	}
-	st, err := os.Stat(path)
-	if err != nil {
-		return nil, "", argErr("%v", err)
-	}
-	if !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > maxFile {
-		return nil, "", argErr("path %s: want a non-empty regular file up to %d bytes", path, maxFile)
-	}
-	b, err := os.ReadFile(path)
+	b, path, err := progarg.RawArgs(a, maxFile, 0, false)
 	if err != nil {
 		return nil, "", argErr("%v", err)
 	}
@@ -505,7 +490,7 @@ func (e *Env) flashVerify(ctx context.Context, a map[string]any) (map[string]any
 	if err != nil {
 		return nil, err
 	}
-	addr, err := u32Arg(a, "address")
+	addr, err := loadAddr(a)
 	if err != nil {
 		return nil, err
 	}
@@ -810,6 +795,12 @@ func (e *Env) flashErase(ctx context.Context, a map[string]any) (map[string]any,
 	if err := tokenIs(a, "confirm", TokEraseChip, "erasing the chip"); err != nil {
 		return nil, err
 	}
+	if m, _ := strArg(a, "mode"); m != "" && m != "bank" {
+		return nil, argErr("mode %q: SACI has no sector erase, every erase of a CC23xx covers the whole chip", m)
+	}
+	if err := progarg.Unused(a, "a SACI erase (always the whole chip)", progarg.WholeFlash...); err != nil {
+		return nil, argErr("%v", err)
+	}
 	retain := 0.0
 	if v, ok := a["retain"]; ok && v != nil {
 		f, isNum := v.(float64)
@@ -865,7 +856,7 @@ func (e *Env) flashProgram(ctx context.Context, a map[string]any) (map[string]an
 	if err != nil {
 		return nil, err
 	}
-	addr, err := u32Arg(a, "address")
+	addr, err := loadAddr(a)
 	if err != nil {
 		return nil, err
 	}

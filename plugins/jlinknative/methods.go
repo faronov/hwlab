@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strconv"
-	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -14,6 +12,7 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/faronov/hwlab/internal/cortexm"
+	"github.com/faronov/hwlab/internal/progarg"
 	"github.com/faronov/hwlab/internal/rtt/rttplugin"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 	"github.com/faronov/hwlab/pkg/pluginsdk"
@@ -123,20 +122,11 @@ func u32(a map[string]any, key string) (uint32, error) {
 	if !ok || v == nil {
 		return 0, fmt.Errorf("%s is required", key)
 	}
-	switch x := v.(type) {
-	case float64:
-		if x < 0 || x > math.MaxUint32 || x != math.Trunc(x) {
-			return 0, fmt.Errorf("%s %v: want an integer 0..4294967295", key, x)
-		}
-		return uint32(x), nil
-	case string:
-		n, err := strconv.ParseUint(strings.TrimSpace(x), 0, 32)
-		if err != nil {
-			return 0, fmt.Errorf("%s %q: want a 32-bit number such as 0x20000000", key, x)
-		}
-		return uint32(n), nil
+	n, err := progarg.Addr32(v)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", key, err)
 	}
-	return 0, fmt.Errorf("%s: want a number or a 0x.. string, got %v", key, v)
+	return n, nil
 }
 
 func optBool(a map[string]any, key string) (val, set bool, err error) {

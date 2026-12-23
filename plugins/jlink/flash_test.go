@@ -559,23 +559,6 @@ func TestFlashEraseAndRestore(t *testing.T) {
 	}
 }
 
-func TestParseIntelHex(t *testing.T) {
-	w, err := parseIntelHex([]byte(":020000040800F2\n:0400000001020304F2\n:0400040005060708DE\n:0400100009090909C8\n:00000001FF\n"))
-	if err != nil || len(w) != 2 || w[0].addr != 0x08000000 || hex.EncodeToString(w[0].data) != "0102030405060708" || w[1].addr != 0x08000010 {
-		t.Fatalf("%+v %v", w, err)
-	}
-	for name, in := range map[string]string{
-		"checksum": ":0400000001020304F3\n:00000001FF\n",
-		"no EOF":   ":0400000001020304F2\n",
-		"overlap":  ":0400000001020304F2\n:0400020001020304F0\n:00000001FF\n",
-		"no colon": "0400000001020304F2\n:00000001FF\n",
-	} {
-		if _, err := parseIntelHex([]byte(in)); status.Code(err) != codes.InvalidArgument {
-			t.Errorf("%s: %v", name, err)
-		}
-	}
-}
-
 func TestReadFailureIsReported(t *testing.T) {
 	f := &fakeCmd{reply: func(script []string) string {
 		out, halted := efrBanner, false

@@ -3,6 +3,7 @@ package xds110plugin
 import (
 	"encoding/json"
 
+	"github.com/faronov/hwlab/internal/progarg"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 )
 
@@ -43,9 +44,15 @@ func mergeCC26Specs(in []*pluginv1.MethodSpec) []*pluginv1.MethodSpec {
 			continue
 		}
 		m.Description = "SWD/CC23xx: " + m.Description + ". cJTAG/CC13x2-CC26x2 (interface=cjtag): " + cs.desc
-		props := `"path":{"type":"string"},"address":{},"confirm":{"type":"string"},"dir":{"type":"string"},` + backupProp26
+		props := `"path":{"type":"string"},"confirm":{"type":"string"},"dir":{"type":"string"},` + backupProp26
 		if cs.props != "" {
 			props += "," + cs.props
+		}
+		switch m.Name {
+		case "read", "erase":
+			props += `,"address":{}`
+		case "verify", "program":
+			props += "," + progarg.LoadProps
 		}
 		m.ArgsSchemaJson = mergeSchema(m.ArgsSchemaJson, props, cc26Required[m.Name])
 	}
@@ -74,6 +81,8 @@ func mergeSchema(schema, props string, required []string) string {
 		}
 	}
 	s["properties"] = p
+	// The cJTAG side has a default load address.
+	delete(s, "anyOf")
 	if req, ok := s["required"].([]any); ok {
 		keep := []any{}
 		for _, r := range req {

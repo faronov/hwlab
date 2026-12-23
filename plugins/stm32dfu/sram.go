@@ -6,12 +6,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/faronov/hwlab/internal/progarg"
 	"github.com/faronov/hwlab/internal/usb"
 	"github.com/faronov/hwlab/plugins/stm32dfu/dfu"
 )
@@ -81,14 +81,7 @@ func parseWrite(args map[string]any) (writeReq, error) {
 		}
 		rq = writeReq{addr, b, "hex"}
 	case path != "":
-		st, err := os.Stat(path)
-		if err != nil {
-			return writeReq{}, argErr(err)
-		}
-		if !st.Mode().IsRegular() || st.Size() > maxWriteFile {
-			return writeReq{}, argErr(fmt.Errorf("path %s: want a regular file of at most %d bytes (the SRAM1 window)", path, maxWriteFile))
-		}
-		b, err := os.ReadFile(path)
+		b, err := progarg.ReadRawFile(path, maxWriteFile, false)
 		if err != nil {
 			return writeReq{}, argErr(err)
 		}

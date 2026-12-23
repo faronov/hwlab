@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/faronov/hwlab/internal/cortexm"
+	"github.com/faronov/hwlab/internal/progarg"
 	"github.com/faronov/hwlab/internal/usb"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 	"github.com/faronov/hwlab/pkg/pluginsdk"
@@ -51,9 +52,9 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 	wpArgs := `{"type":"object","required":["address"],"properties":{` + devProps + `,"address":{},"kind":{"type":"string","enum":["read","write","access"]},"mask_bits":{"type":"number","description":"ignored low address bits (0..15), default 2 = 4 bytes"}}}`
 	resetArgs := obj(devProps + `,"kind":{"type":"string","enum":["system","core","pin"]},"halt":{"type":"boolean"},"confirm":{"type":"string","description":"pin reset needs \"reset-pin\""}`)
 	flashReadArgs := `{"type":"object","required":["address","length"],"properties":{` + devProps + `,"address":{},"length":{"type":"number"},"path":{"type":"string"},"overwrite":{"type":"boolean"}}}`
-	flashImgArgs := `{"type":"object","required":["path","address"],"properties":{` + devProps + `,"path":{"type":"string"},"address":{}}}`
+	flashImgArgs := `{"type":"object","required":["path"],` + progarg.LoadRequired + `,"properties":{` + devProps + `,"path":{"type":"string"},` + progarg.LoadProps + `}}`
 	eraseArgs := `{"type":"object","required":["mode","confirm","backup"],"properties":{` + devProps + `,"mode":{"type":"string","enum":["region","chip"]},"address":{},"length":{"type":"number"},"confirm":{"type":"string"},"backup":{"type":"string"}}}`
-	progArgs := `{"type":"object","required":["path","address","confirm","backup"],"properties":{` + devProps + `,"path":{"type":"string"},"address":{},"confirm":{"type":"string"},"backup":{"type":"string"},"reset":{"type":"string","enum":["run","halt","none"]}}}`
+	progArgs := `{"type":"object","required":["path","confirm","backup"],` + progarg.LoadRequired + `,"properties":{` + devProps + `,"path":{"type":"string"},` + progarg.LoadProps + `,"confirm":{"type":"string"},"backup":{"type":"string"},"reset":{"type":"string","enum":["run","halt","none"]}}}`
 	fusImgProps := devProps + `,"path":{"type":"string","description":"ST coprocessor image (.bin) from STM32CubeWB Projects/STM32WB_Copro_Wireless_Binaries"},` +
 		`"image_sha256":{"type":"string","description":"SHA-256 of the image; the call is refused if the file differs"},` +
 		`"address":{"description":"page-aligned staging address; the image must end below the current secure start. See docs/hardware.md for the release-notes placement"},` +

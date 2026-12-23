@@ -41,6 +41,9 @@ func (f *Flash) Backup(ctx context.Context, dir, usbSerial string, info Info, pr
 	if f.size != info.SizeBytes || info.SizeBytes <= 0 {
 		return m, "", fmt.Errorf("flash size not established")
 	}
+	if err := f.Reachable(); err != nil {
+		return m, "", err
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return m, "", err
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,6 +17,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/faronov/hwlab/internal/ownedtemp"
+	"github.com/faronov/hwlab/internal/progarg"
 )
 
 // FlashLoaderPHY62xx programs PHYPlus PHY6222/PHY6252 internal SPI flash over
@@ -208,8 +210,11 @@ func (p *Plugin) programPHY62xx(ctx context.Context, id string, t Target, path s
 		return nil, status.Errorf(codes.InvalidArgument,
 			"flash_loader %s needs target \"Cortex-M0\" (a PHY62xx J-Link device would load SEGGER's flash loader), got %q", FlashLoaderPHY62xx, t.Device)
 	}
-	a, err := toAddr(args["address"])
+	a, given, err := progarg.LoadAddress(args, math.MaxUint32)
 	if err != nil {
+		return nil, argErr("%v", err)
+	}
+	if !given {
 		return nil, status.Error(codes.InvalidArgument, "address (flash offset such as \"0x0\" or 0x11xxxxxx) is required")
 	}
 	if a >= phyFlashBase {
@@ -219,9 +224,9 @@ func (p *Plugin) programPHY62xx(ctx context.Context, id string, t Target, path s
 		return nil, status.Errorf(codes.InvalidArgument, "address 0x%X: want a 4 KiB aligned flash offset", a)
 	}
 	off := uint32(a)
-	image, err := os.ReadFile(path)
-	if err != nil || len(image) == 0 {
-		return nil, status.Errorf(codes.InvalidArgument, "read %q: empty or unreadable", path)
+	image, err := progarg.ReadRawFile(path, maxFlashFile, false)
+	if err != nil {
+		return nil, argErr("%v", err)
 	}
 	padded := append(append([]byte{}, image...), bytes.Repeat([]byte{0xFF}, (phySector-len(image)%phySector)%phySector)...)
 

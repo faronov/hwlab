@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/faronov/hwlab/internal/progarg"
 	"github.com/faronov/hwlab/plugins/stm32dfu/dfu"
 )
 
@@ -96,21 +97,7 @@ func firstDiff(a, b []byte) int {
 }
 
 func imageArgs(args map[string]any) ([]byte, string, error) {
-	path, err := strArg(args, "path")
-	if err != nil {
-		return nil, "", err
-	}
-	if path == "" {
-		return nil, "", argErr(errors.New("path: the image file is required"))
-	}
-	st, serr := os.Stat(path)
-	if serr != nil {
-		return nil, "", argErr(serr)
-	}
-	if !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > maxFlashFile {
-		return nil, "", argErr(fmt.Errorf("path %s: want a non-empty regular file up to %d bytes", path, maxFlashFile))
-	}
-	data, err := os.ReadFile(path)
+	data, path, err := progarg.RawArgs(args, maxFlashFile, 0, false)
 	if err != nil {
 		return nil, "", argErr(err)
 	}
@@ -240,7 +227,7 @@ func (s *session) flashVerify(ctx context.Context, args map[string]any) (map[str
 	if err != nil {
 		return nil, err
 	}
-	addr, err := toAddr(args["address"])
+	addr, err := progarg.NeedLoadAddress32(args)
 	if err != nil {
 		return nil, argErr(err)
 	}
@@ -555,7 +542,7 @@ func (s *session) flashProgram(ctx context.Context, args map[string]any) (map[st
 	if err != nil {
 		return nil, err
 	}
-	addr, err := toAddr(args["address"])
+	addr, err := progarg.NeedLoadAddress32(args)
 	if err != nil {
 		return nil, argErr(err)
 	}

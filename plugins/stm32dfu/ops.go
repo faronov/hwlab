@@ -8,14 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strconv"
-	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/faronov/hwlab/internal/ownedtemp"
+	"github.com/faronov/hwlab/internal/progarg"
 	"github.com/faronov/hwlab/internal/usb"
 	"github.com/faronov/hwlab/plugins/stlink/stm32"
 	"github.com/faronov/hwlab/plugins/stm32dfu/dfu"
@@ -73,27 +72,7 @@ func intArg(args map[string]any, key string, def, lo, hi int) (int, error) {
 	return int(v), nil
 }
 
-func toAddr(v any) (uint32, error) {
-	var u uint64
-	switch x := v.(type) {
-	case float64:
-		if x < 0 || x != math.Trunc(x) {
-			return 0, fmt.Errorf("invalid address %v", x)
-		}
-		u = uint64(x)
-	case string:
-		var err error
-		if u, err = strconv.ParseUint(strings.TrimSpace(x), 0, 64); err != nil {
-			return 0, err
-		}
-	default:
-		return 0, errors.New(`address must be a number or a string like "0x20030030"`)
-	}
-	if u > math.MaxUint32 {
-		return 0, fmt.Errorf("address 0x%x does not fit the 32-bit address space", u)
-	}
-	return uint32(u), nil
-}
+func toAddr(v any) (uint32, error) { return progarg.Addr32(v) }
 
 func hexw(v uint32) string { return fmt.Sprintf("0x%08x", v) }
 

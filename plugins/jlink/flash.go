@@ -1,7 +1,6 @@
 package jlink
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -13,7 +12,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 
@@ -22,6 +20,7 @@ import (
 
 	"github.com/faronov/hwlab/internal/cortexm"
 	"github.com/faronov/hwlab/internal/ownedtemp"
+	"github.com/faronov/hwlab/internal/progarg"
 )
 
 // FlashProgramming over J-Link Commander. Reads use savebin on a halted core
@@ -594,24 +593,6 @@ func (p *Plugin) flashRead(ctx context.Context, id string, args map[string]any) 
 	return g.mark(res), nil
 }
 
-func readImageFile(path string) ([]byte, error) {
-	if path == "" {
-		return nil, argErr("path: the image file is required")
-	}
-	st, err := os.Stat(path)
-	if err != nil {
-		return nil, argErr("path: %v", err)
-	}
-	if !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > maxFlashFile {
-		return nil, argErr("path %s: want a non-empty regular file up to %d bytes", path, maxFlashFile)
-	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, argErr("path: %v", err)
-	}
-	return b, nil
-}
-
 func (p *Plugin) flashVerify(ctx context.Context, id string, args map[string]any) (map[string]any, error) {
 	g, err := p.flashGeom(ctx, id, args, false)
 	if err != nil {
@@ -621,7 +602,7 @@ func (p *Plugin) flashVerify(ctx context.Context, id string, args map[string]any
 	if err != nil {
 		return nil, err
 	}
-	img, err := readImage(path, args, g.base)
+	img, err := readImage(path, args, &g.base)
 	if err != nil {
 		return nil, err
 	}
@@ -655,106 +636,26 @@ func (p *Plugin) flashVerify(ctx context.Context, id string, args map[string]any
 
 // ---- images ----
 
-// readImage loads a .bin (at address, default def) or an Intel HEX file as
-// address-sorted, non-overlapping runs.
-func readImage(path string, args map[string]any, def uint64) ([]write, error) {
-	b, err := readImageFile(path)
-	if err != nil {
-		return nil, err
-	}
+// readImage loads a raw .bin (at address/base, default def) or an Intel HEX
+// file as address-sorted, non-overlapping runs. The content decides which.
+func readImage(path string, args map[string]any, def *uint64) ([]write, error) {
 	switch strings.ToLower(filepath.Ext(path)) {
-	case ".bin":
-		addr := def
-		if v, ok := args["address"]; ok && v != nil {
-			if addr, err = toAddr(v); err != nil {
-				return nil, argErr("address: %v", err)
-			}
+	case ".bin", ".hex", ".ihex":
+	case "":
+		if path == "" {
+			return nil, argErr("path: the image file is required")
 		}
-		return []write{{addr, b}}, nil
-	case ".hex", ".ihex":
-		return parseIntelHex(b)
+		fallthrough
+	default:
+		return nil, argErr("path %s: want a .bin (with address) or an Intel .hex file; convert other formats with objcopy", path)
 	}
-	return nil, argErr("path %s: want a .bin (with address) or an Intel .hex file; convert other formats with objcopy", path)
-}
-
-// parseIntelHex reads data, EOF and extended segment/linear address records.
-func parseIntelHex(b []byte) ([]write, error) {
-	var recs []write
-	var base uint64
-	eof := false
-	sc := bufio.NewScanner(bytes.NewReader(b))
-	for line := 1; sc.Scan(); line++ {
-		t := strings.TrimSpace(sc.Text())
-		if t == "" {
-			continue
-		}
-		if eof {
-			return nil, argErr("hex line %d: data after the end-of-file record", line)
-		}
-		if t[0] != ':' {
-			return nil, argErr("hex line %d: missing ':'", line)
-		}
-		r, err := hex.DecodeString(t[1:])
-		if err != nil || len(r) < 5 || int(r[0]) != len(r)-5 {
-			return nil, argErr("hex line %d: malformed record", line)
-		}
-		var sum byte
-		for _, v := range r {
-			sum += v
-		}
-		if sum != 0 {
-			return nil, argErr("hex line %d: bad checksum", line)
-		}
-		data := r[4 : 4+int(r[0])]
-		switch r[3] {
-		case 0x00:
-			recs = append(recs, write{base + uint64(r[1])<<8 + uint64(r[2]), append([]byte(nil), data...)})
-		case 0x01:
-			eof = true
-		case 0x02, 0x04:
-			if len(data) != 2 {
-				return nil, argErr("hex line %d: bad address record", line)
-			}
-			v := uint64(data[0])<<8 | uint64(data[1])
-			if r[3] == 0x02 {
-				base = v << 4
-			} else {
-				base = v << 16
-			}
-		case 0x03, 0x05:
-		default:
-			return nil, argErr("hex line %d: unsupported record type 0x%02X", line, r[3])
-		}
+	segs, _, err := progarg.LoadSegments(path, args, def, maxFlashFile)
+	if err != nil {
+		return nil, argErr("%v", err)
 	}
-	if !eof {
-		return nil, argErr("hex file has no end-of-file record")
-	}
-	sort.SliceStable(recs, func(i, j int) bool { return recs[i].addr < recs[j].addr })
-	var out []write
-	total := 0
-	for _, r := range recs {
-		if len(r.data) == 0 {
-			continue
-		}
-		total += len(r.data)
-		if total > maxFlashFile {
-			return nil, argErr("hex image is larger than %d bytes", maxFlashFile)
-		}
-		if n := len(out); n > 0 {
-			last := &out[n-1]
-			end := last.addr + uint64(len(last.data))
-			if r.addr < end {
-				return nil, argErr("hex records overlap at %s", hexAddr(r.addr))
-			}
-			if r.addr == end {
-				last.data = append(last.data, r.data...)
-				continue
-			}
-		}
-		out = append(out, r)
-	}
-	if len(out) == 0 {
-		return nil, argErr("hex image contains no data")
+	out := make([]write, len(segs))
+	for i, s := range segs {
+		out[i] = write{s.Addr, s.Data}
 	}
 	return out, nil
 }
@@ -928,8 +829,8 @@ func (p *Plugin) program(ctx context.Context, id string, args map[string]any) (m
 		if !strings.EqualFold(filepath.Ext(path), ".bin") {
 			return nil, argErr("flash_loader %s takes a .bin file", fl)
 		}
-		if _, err := readImageFile(path); err != nil {
-			return nil, err
+		if _, err := progarg.ReadRawFile(path, maxFlashFile, false); err != nil {
+			return nil, argErr("%v", err)
 		}
 		t, err := p.needTarget(ctx, args)
 		if err != nil {
@@ -947,10 +848,7 @@ func (p *Plugin) program(ctx context.Context, id string, args map[string]any) (m
 	if err != nil {
 		return nil, err
 	}
-	if strings.EqualFold(filepath.Ext(path), ".bin") && args["address"] == nil {
-		return nil, argErr(".bin files need an address (e.g. \"0x0\")")
-	}
-	img, err := readImage(path, args, 0)
+	img, err := readImage(path, args, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1031,6 +929,11 @@ func (p *Plugin) flashErase(ctx context.Context, id string, args map[string]any)
 	}
 	if mode != "region" && mode != "chip" {
 		return nil, argErr("mode %q: want region or chip (there is no implicit mode)", mode)
+	}
+	if mode == "chip" {
+		if err := progarg.Unused(args, "mode=chip", progarg.WholeFlash...); err != nil {
+			return nil, argErr("%v", err)
+		}
 	}
 	if err := p.needFlash(id, args, true); err != nil {
 		return nil, err

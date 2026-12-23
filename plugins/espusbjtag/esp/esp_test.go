@@ -512,3 +512,46 @@ func TestImageParse(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// An image whose header declares an appended SHA-256 is complete only with
+// all 32 bytes of it, and only when they match.
+func TestImageAppendedHash(t *testing.T) {
+	img := esp.BuildImage(esp.ChipIDESP32C6, 0x40850000, map[uint32][]byte{0x40850000: bytes.Repeat([]byte{7}, 100)}, []uint32{0x40850000})
+	img[23] = 1
+	h := sha256.Sum256(img)
+	whole := append(append([]byte(nil), img...), h[:]...)
+	im, err := esp.ParseImage(whole)
+	if err != nil || !im.HashAppended || im.SizeBytes != len(whole) {
+		t.Fatalf("%+v %v", im, err)
+	}
+	// A signature block or the next image of a merged file may follow.
+	if _, err := esp.ParseImage(append(append([]byte(nil), whole...), 1, 2, 3)); err != nil {
+		t.Fatal(err)
+	}
+	for name, b := range map[string][]byte{"missing": img, "cut": whole[:len(whole)-1], "wrong": append(append([]byte(nil), img...), make([]byte, 32)...)} {
+		if _, err := esp.ParseImage(b); !errors.Is(err, esp.ErrImage) {
+			t.Errorf("%s hash: %v", name, err)
+		}
+	}
+	// Header bytes the XOR checksum does not cover.
+	changed := append([]byte(nil), whole...)
+	changed[2] ^= 1
+	if _, err := esp.ParseImage(changed); !errors.Is(err, esp.ErrImage) {
+		t.Errorf("changed header: %v", err)
+	}
+}
+
+func FuzzParseImage(f *testing.F) {
+	img := esp.BuildImage(esp.ChipIDESP32C6, 0x40850000, map[uint32][]byte{0x40850000: {1, 2, 3, 4}}, []uint32{0x40850000})
+	f.Add(img)
+	hashed := append([]byte(nil), img...)
+	hashed[23] = 1
+	h := sha256.Sum256(hashed)
+	f.Add(append(hashed, h[:]...))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		im, err := esp.ParseImage(b)
+		if err == nil && (im.SizeBytes > len(b) || len(im.Segments) == 0) {
+			t.Fatalf("%+v for %d bytes", im, len(b))
+		}
+	})
+}

@@ -10,13 +10,13 @@ import (
 	"math"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/faronov/hwlab/internal/progarg"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 	"github.com/faronov/hwlab/plugins/tibsl/bsl"
 )
@@ -66,13 +66,13 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 			spec(F, safe, "read", "read flash with MEMORY_READ (chunked) and check the ROM's CRC32 of the range against the bytes read; max 4096 bytes inline, or up to the whole flash to a new file with path. address defaults to the flash start, length to the whole flash",
 				obj(`,"address":{},"length":{"type":"number"},"path":{"type":"string"}`)),
 			spec(F, safe, "verify", "compare flash with a file (path) or hex data at address by the ROM's CRC32; never writes",
-				obj(`,"address":{},"path":{"type":"string"},"data":{"type":"string"}`)),
+				obj(`,`+progarg.LoadProps+`,"path":{"type":"string"},"data":{"type":"string"}`)),
 			spec(F, safe, "backup", "read the whole flash twice, require identical SHA-256 and the ROM's CRC32 to match, store it 0600 with a manifest bound to the factory IEEE, ICEPICK id, USER_ID and flash size; default dir $HWLAB_HOME/artifacts/tibsl-flash. Never writes flash",
 				obj(`,"dir":{"type":"string"}`)),
 			spec(F, confirm, "erase", "mode=region (default): erase the sectors covering [address, address+length), address sector-aligned, confirm=\""+tokErase+"\"; mode=bank: erase the whole flash including the CCFG (BANK_ERASE; CC2538: ERASE of the whole range), confirm=\""+tokBankErase+"\". Touching the CCFG/CCA sector also needs confirm_config. Requires backup=",
 				req(`"confirm","backup"`, `,"mode":{"type":"string","enum":["region","bank"]},"address":{},"length":{"type":"number"},"confirm":{"type":"string","enum":["`+tokErase+`","`+tokBankErase+`"]}`+backup+ccfg)),
 			spec(F, confirm, "program", "program an image (path .bin or hex data) at address (default flash start): only sectors whose content changes are erased and rewritten, bytes outside the image are preserved, each sector and the whole range are checked by the ROM's CRC32. The CCFG/CCA sector is written last and only with confirm_config; the resulting CCFG is checked for lockout. dry_run=true plans without writing. reset_after=true starts the application. Requires confirm=\""+tokProgram+"\" and backup=",
-				obj(`,"address":{},"path":{"type":"string"},"data":{"type":"string"},"confirm":{"type":"string","enum":["`+tokProgram+`"]},"dry_run":{"type":"boolean"},"reset_after":{"type":"boolean"}`+backup+ccfg)),
+				obj(`,`+progarg.LoadProps+`,"path":{"type":"string"},"data":{"type":"string"},"confirm":{"type":"string","enum":["`+tokProgram+`"]},"dry_run":{"type":"boolean"},"reset_after":{"type":"boolean"}`+backup+ccfg)),
 			spec(F, confirm, "restore", "rewrite every sector that differs from a backup of this chip (path or backup), CCFG sector last, then require the ROM's CRC32 of the whole flash to equal the backup's. Restoring an old Zigbee NV area rolls back frame counters: never restore onto a device that joined a network since. Requires confirm=\""+tokRestore+"\"",
 				obj(`,"path":{"type":"string"},"confirm":{"type":"string","enum":["`+tokRestore+`"]},"dry_run":{"type":"boolean"},"reset_after":{"type":"boolean"}`+backup+ccfg)),
 			spec(F, confirm, "reset", "leave the bootloader: release DTR/RTS (RESET and backdoor pin) and send COMMAND_RESET; the chip boots its flash image (a manual board: release the BSL button first)", obj("")),
@@ -100,9 +100,9 @@ func optNumber(a map[string]any, key string) (float64, bool, error) {
 	case float64:
 		f = x
 	case string:
-		n, err := strconv.ParseUint(strings.TrimSpace(x), 0, 32)
+		n, err := progarg.Uint(x, math.MaxUint32)
 		if err != nil {
-			return 0, false, fmt.Errorf("%s %q: want a number", key, x)
+			return 0, false, fmt.Errorf("%s: %w", key, err)
 		}
 		f = float64(n)
 	default:
@@ -149,40 +149,8 @@ func tokenIs(a map[string]any, key, want, what string) error {
 	return nil
 }
 
-func hexData(a map[string]any, key string, max int) ([]byte, error) {
-	s, _ := a[key].(string)
-	s = strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(s), " ", ""), "0x")
-	data, err := hex.DecodeString(s)
-	if err != nil || len(data) == 0 {
-		return nil, fmt.Errorf("%s: want a non-empty hex string", key)
-	}
-	if len(data) > max {
-		return nil, fmt.Errorf("%s is %d bytes; at most %d", key, len(data), max)
-	}
-	return data, nil
-}
-
 func readImage(a map[string]any, max int) ([]byte, string, error) {
-	path, _ := a["path"].(string)
-	_, hasData := a["data"]
-	switch {
-	case path != "" && hasData:
-		return nil, "", errors.New("give either path or data, not both")
-	case path != "":
-		st, err := os.Stat(path)
-		if err != nil {
-			return nil, "", err
-		}
-		if !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > int64(max) {
-			return nil, "", fmt.Errorf("%s is %d bytes; want a regular file of 1..%d bytes (the flash size)", path, st.Size(), max)
-		}
-		b, err := os.ReadFile(path)
-		return b, path, err
-	case hasData:
-		b, err := hexData(a, "data", min(max, maxInline))
-		return b, "", err
-	}
-	return nil, "", errors.New("path or data is required")
+	return progarg.RawArgs(a, max, maxInline, false)
 }
 
 func writeNew(path string, b []byte) error {
@@ -530,7 +498,7 @@ func (d *device) flashRead(a map[string]any) (map[string]any, error) {
 
 func (d *device) flashVerify(a map[string]any) (map[string]any, error) {
 	c := d.chip
-	addr, ok, err := u32Arg(a, "address")
+	addr, ok, err := progarg.LoadAddress32(a)
 	if err != nil {
 		return nil, argErr(err)
 	}

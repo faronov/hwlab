@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/faronov/hwlab/internal/progarg"
 	"github.com/faronov/hwlab/internal/usb"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 	"github.com/faronov/hwlab/plugins/stm32dfu/dfu"
@@ -38,9 +39,9 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 		`"allow_peripheral":{"type":"boolean","description":"permit reads of peripherals (0x40000000-0x5FFFFFFF) and the system region (0xE0000000-); default false"},` +
 		`"path":{"type":"string","description":"write the bytes to this new file (up to 16 MiB) instead of returning hex"},"overwrite":{"type":"boolean"}}}`
 	flashReadArgs := `{"type":"object","required":["address","length"],"properties":{` + devProps + `,"address":{},"length":{"type":"number"},"path":{"type":"string"},"overwrite":{"type":"boolean"}}}`
-	flashImgArgs := `{"type":"object","required":["path","address"],"properties":{` + devProps + `,"path":{"type":"string"},"address":{}}}`
+	flashImgArgs := `{"type":"object","required":["path"],` + progarg.LoadRequired + `,"properties":{` + devProps + `,"path":{"type":"string"},` + progarg.LoadProps + `}}`
 	eraseArgs := `{"type":"object","required":["mode","address","length","confirm","backup"],"properties":{` + devProps + `,"mode":{"type":"string","enum":["region"]},"address":{},"length":{"type":"number"},"confirm":{"type":"string"},"backup":{"type":"string"}}}`
-	progArgs := `{"type":"object","required":["path","address","confirm","backup"],"properties":{` + devProps + `,"path":{"type":"string"},"address":{},"confirm":{"type":"string"},"backup":{"type":"string"}}}`
+	progArgs := `{"type":"object","required":["path","confirm","backup"],` + progarg.LoadRequired + `,"properties":{` + devProps + `,"path":{"type":"string"},` + progarg.LoadProps + `,"confirm":{"type":"string"},"backup":{"type":"string"}}}`
 	restoreArgs := `{"type":"object","required":["path","confirm"],"properties":{` + devProps + `,"path":{"type":"string"},"confirm":{"type":"string"}}}`
 	leaveArgs := `{"type":"object","required":["confirm"],"properties":{` + devProps + `,"confirm":{"type":"string","enum":["leave-dfu"]},` +
 		`"address":{"description":"vector table base, default 0x08000000: the user flash below SFSA*4K or SRAM1 0x20004000..0x2002FFFF, aligned to 0x200"},` +

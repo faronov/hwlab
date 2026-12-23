@@ -394,3 +394,17 @@ func toJSON(m map[string]any) string {
 	walk(m)
 	return b.String()
 }
+
+// xds110 declares mode/address/length for its cJTAG side; over SWD the same
+// call used to ignore them and erase the whole chip.
+func TestEraseRefusesARange(t *testing.T) {
+	r := newRig(t, all)
+	bk := r.backup(t)
+	for _, a := range []map[string]any{{"address": "0x2000", "length": 2048}, {"mode": "region"}} {
+		a["confirm"], a["backup"] = service.TokEraseChip, bk
+		_, err := r.call(t, "FlashProgramming", "erase", a)
+		wantCode(t, err, codes.InvalidArgument, "whole chip")
+	}
+	r.run(t)
+	r.must(t, "FlashProgramming", "read", map[string]any{"address": 0, "length": 16})
+}

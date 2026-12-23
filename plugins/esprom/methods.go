@@ -7,14 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 	"strconv"
-	"strings"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/faronov/hwlab/internal/progarg"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 	"github.com/faronov/hwlab/plugins/esprom/rom"
 )
@@ -69,13 +68,13 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 			spec(F, safe, "read", "READ_FLASH through the stub (each 256 KiB checked by the stub's MD5): address (default 0), length (default to the end); max 4096 bytes inline, or any length to a new file with path",
 				obj(`,"address":{},"length":{"type":"number"},"path":{"type":"string"}`)),
 			spec(F, safe, "verify", "compare flash with a file (path) or hex data at address by SPI_FLASH_MD5 (the chip hashes, nothing is written); a mismatch reports the first differing 4 KiB sector",
-				obj(`,"address":{},"path":{"type":"string"},"data":{"type":"string"}`)),
+				obj(`,`+progarg.LoadProps+`,"path":{"type":"string"},"data":{"type":"string"},"raw":{"type":"boolean"}`)),
 			spec(F, safe, "backup", "read the WHOLE flash twice (READ_FLASH, stub MD5 per 256 KiB), require identical SHA-256 and the chip's SPI_FLASH_MD5 of the whole flash to equal the host MD5, store it 0600 with a manifest bound to the MAC, JEDEC id and size, the decoded partition table and app descriptors; default dir $HWLAB_HOME/artifacts/esprom-flash. Never writes flash",
 				obj(`,"dir":{"type":"string"}`)),
 			spec(F, confirm, "erase", "erase flash: mode=region (address,length, 4 KiB aligned; confirm=\""+tokEraseReg+"\"), app (an app partition by label; \""+tokEraseApp+"\") or chip (\""+tokEraseChip+"\", needs allow_chip_erase). All need allow_flash+allow_erase and backup=; protected ranges need confirm_protected. The result is checked blank by SPI_FLASH_MD5",
 				req(`"mode","confirm","backup"`, `,"mode":{"type":"string","enum":["region","app","chip"]},"address":{},"length":{"type":"number"},"partition":{"type":"string"},"confirm":{"type":"string","enum":["`+tokEraseReg+`","`+tokEraseApp+`","`+tokEraseChip+`"]}`+backup+prot)),
 			spec(F, confirm, "program", "program an image (path, or hex data up to 4096 bytes) at address: ESP images (0xE9) are parsed first (truncated/corrupt refused; chip id must match; must lie inside one region: the bootloader slot or one partition); anything else needs raw=true. Only 4 KiB sectors whose SPI_FLASH_MD5 differs are erased and rewritten, edge bytes are preserved, each run and the image are verified by MD5. Needs allow_flash, confirm=\""+tokProgram+"\", backup= (confirm_protected for protected ranges); dry_run=true plans without writing or any gate",
-				obj(`,"address":{},"path":{"type":"string"},"data":{"type":"string"},"raw":{"type":"boolean"},"confirm":{"type":"string","enum":["`+tokProgram+`"]}`+dry+backup+prot+reset)),
+				obj(`,`+progarg.LoadProps+`,"path":{"type":"string"},"data":{"type":"string"},"raw":{"type":"boolean"},"confirm":{"type":"string","enum":["`+tokProgram+`"]}`+dry+backup+prot+reset)),
 			spec(F, confirm, "restore", "rewrite every 4 KiB sector that differs from a verified backup of this chip (path or backup) and require the chip's MD5 of the restored range to equal the backup's: the whole flash, one partition of the backup's table (partition=label) or address+length (4 KiB aligned) - a region restore needs no fresh backup after a program. Needs allow_flash, confirm=\""+tokRestore+"\" and confirm_protected when a differing sector is protected in the backup's or the chip's layout. Restoring an old nvs rolls back keys, counters and network state: never restore onto a device that was used since",
 				obj(`,"path":{"type":"string"},"partition":{"type":"string"},"address":{},"length":{"type":"number"},"confirm":{"type":"string","enum":["`+tokRestore+`"]}`+dry+backup+prot+reset)),
 			spec(F, confirm, "reset", "drive the reset lines only (no ROM needed, works on a hung application): mode=run (default) resets the chip into its application (classic: RTS pulse with DTR released; usj: the USB-Serial/JTAG chip reset, TRM table 33.4-4), mode=bootloader resets it into ROM download mode and checks it answers SYNC. console_ms captures the application's console at 115200 after a run reset. Needs allow_reset",
@@ -104,9 +103,9 @@ func optNumber(a map[string]any, key string) (float64, bool, error) {
 	case float64:
 		f = x
 	case string:
-		n, err := strconv.ParseUint(strings.TrimSpace(x), 0, 32)
+		n, err := progarg.Uint(x, math.MaxUint32)
 		if err != nil {
-			return 0, false, fmt.Errorf("%s %q: want a number", key, x)
+			return 0, false, fmt.Errorf("%s: %w", key, err)
 		}
 		f = float64(n)
 	default:
@@ -169,31 +168,11 @@ func tokenIs(a map[string]any, key, want, what string) error {
 }
 
 func readImage(a map[string]any) ([]byte, string, error) {
-	path, _ := a["path"].(string)
-	_, hasData := a["data"]
-	switch {
-	case path != "" && hasData:
-		return nil, "", errors.New("give either path or data, not both")
-	case path != "":
-		st, err := os.Stat(path)
-		if err != nil {
-			return nil, "", err
-		}
-		if !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > maxImageFile {
-			return nil, "", fmt.Errorf("%s is %d bytes; want a regular file of 1..%d bytes", path, st.Size(), maxImageFile)
-		}
-		b, err := os.ReadFile(path)
-		return b, path, err
-	case hasData:
-		s, _ := a["data"].(string)
-		s = strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(s), " ", ""), "0x")
-		b, err := hex.DecodeString(s)
-		if err != nil || len(b) == 0 || len(b) > maxInline {
-			return nil, "", fmt.Errorf("data: want 1..%d bytes of hex", maxInline)
-		}
-		return b, "", nil
+	raw, err := optBool(a, "raw")
+	if err != nil {
+		return nil, "", err
 	}
-	return nil, "", errors.New("path or data is required")
+	return progarg.RawArgs(a, maxImageFile, maxInline, raw)
 }
 
 func shaHex(b []byte) string {

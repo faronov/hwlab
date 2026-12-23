@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -30,6 +31,7 @@ import (
 	"github.com/faronov/hwlab/internal/adiv5"
 	"github.com/faronov/hwlab/internal/cortexm"
 	"github.com/faronov/hwlab/internal/ownedtemp"
+	"github.com/faronov/hwlab/internal/progarg"
 	"github.com/faronov/hwlab/internal/usb"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 	"github.com/faronov/hwlab/pkg/pluginsdk"
@@ -132,10 +134,10 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 			confirm(pluginv1.CapMemoryAccess, "write", "write target memory; args: address, data (hex string, max 4096 bytes)", `{"type":"object","required":["address","data"],"properties":{`+targetProps+`,"address":{},"data":{"type":"string"}}}`),
 			safe(pluginv1.CapFlashProgramming, "info", "flash banks, sector size and the canonical SEGGER device name of the configured target (resolved from SEGGER's device list; no probe access)", `{"type":"object","properties":{`+targetProps+flashGeomProps+`}}`),
 			safe(pluginv1.CapFlashProgramming, "read", "read flash with savebin on a halted core (resumed afterwards when it was running; halt=false reads it running); args: address, length; at most 4096 bytes inline as hex, more needs path (a new file; overwrite=true replaces)", `{"type":"object","required":["address","length"],"properties":{`+targetProps+flashGeomProps+`,"address":{},"length":{"type":"number"},"path":{"type":"string"},"overwrite":{"type":"boolean"},"halt":{"type":"boolean"}}}`),
-			safe(pluginv1.CapFlashProgramming, "verify", "compare flash with a .bin (at address, default the flash base) or Intel .hex file; VERIFY_FAILED names the first differing address", `{"type":"object","required":["path"],"properties":{`+targetProps+flashGeomProps+`,"path":{"type":"string"},"address":{}}}`),
+			safe(pluginv1.CapFlashProgramming, "verify", "compare flash with a .bin (at address, default the flash base) or Intel .hex file; VERIFY_FAILED names the first differing address", `{"type":"object","required":["path"],"properties":{`+targetProps+flashGeomProps+`,"path":{"type":"string"},`+progarg.LoadProps+`}}`),
 			confirm(pluginv1.CapFlashProgramming, "backup", "read the WHOLE main flash bank twice in one halted session, require identical SHA-256 and store it (mode 0600) with a .json manifest in dir (default $HWLAB_HOME/artifacts/jlink-flash); never modifies flash; the core runs again afterwards if it was running", `{"type":"object","properties":{`+targetProps+flashGeomProps+`,"dir":{"type":"string"}}}`),
 			confirm(pluginv1.CapFlashProgramming, "erase", "erase flash: mode=region (sector-aligned address+length, confirm=\"erase-flash-region\") or mode=chip (the whole main bank, confirm=\"erase-entire-chip\", needs allow_chip_erase); needs allow_flash+allow_erase in the device config and backup=<verified backup .bin> still matching the affected sectors; read back as 0xFF. reset=none (default: the core keeps its state)|run|halt", `{"type":"object","required":["mode","confirm","backup"],"properties":{`+targetProps+flashGeomProps+`,"mode":{"type":"string","enum":["region","chip"]},"address":{},"length":{"type":"number"},"confirm":{"type":"string"},"backup":{"type":"string"},"reset":{"type":"string","enum":["run","halt","none"]}}}`),
-			confirm(pluginv1.CapFlashProgramming, "program", "program a .bin (address required) or Intel .hex file with SEGGER's flash loader: needs allow_flash in the device config (allow_erase too when a bit must go from 0 to 1), confirm=\"program-flash\" and backup=<verified backup .bin> still matching the affected sectors; bytes outside the image in the touched sectors are preserved, only changed sectors are written and every covering sector is read back. reset=run (default)|halt|none; run=false means halt. flash_loader=\"phy62xx-rom\" (target \"Cortex-M0\", .bin only) programs PHY6222/PHY6252 flash through the boot ROM routines instead; its backup path gets a fresh double read when it does not exist yet", `{"type":"object","required":["path","confirm","backup"],"properties":{`+targetProps+flashGeomProps+`,"path":{"type":"string"},"address":{},"confirm":{"type":"string"},"backup":{"type":"string"},"reset":{"type":"string","enum":["run","halt","none"]},"run":{"type":"boolean"},"flash_loader":{"type":"string","enum":["phy62xx-rom"]}}}`),
+			confirm(pluginv1.CapFlashProgramming, "program", "program a .bin (address required) or Intel .hex file with SEGGER's flash loader: needs allow_flash in the device config (allow_erase too when a bit must go from 0 to 1), confirm=\"program-flash\" and backup=<verified backup .bin> still matching the affected sectors; bytes outside the image in the touched sectors are preserved, only changed sectors are written and every covering sector is read back. reset=run (default)|halt|none; run=false means halt. flash_loader=\"phy62xx-rom\" (target \"Cortex-M0\", .bin only) programs PHY6222/PHY6252 flash through the boot ROM routines instead; its backup path gets a fresh double read when it does not exist yet", `{"type":"object","required":["path","confirm","backup"],"properties":{`+targetProps+flashGeomProps+`,"path":{"type":"string"},`+progarg.LoadProps+`,"confirm":{"type":"string"},"backup":{"type":"string"},"reset":{"type":"string","enum":["run","halt","none"]},"run":{"type":"boolean"},"flash_loader":{"type":"string","enum":["phy62xx-rom"]}}}`),
 			confirm(pluginv1.CapFlashProgramming, "restore", "write a backup made by FlashProgramming.backup back (path=<backup .bin>; its manifest must name this device, flash base and size); needs allow_flash+allow_erase in the device config and confirm=\"restore-flash\"; only differing sectors are written and the whole-bank SHA-256 must match afterwards. reset=run (default)|halt|none", `{"type":"object","required":["path","confirm"],"properties":{`+targetProps+flashGeomProps+`,"path":{"type":"string"},"confirm":{"type":"string"},"reset":{"type":"string","enum":["run","halt","none"]}}}`),
 		},
 	}
@@ -227,30 +229,16 @@ func target(cfg map[string]any) (Target, error) {
 
 func toInt(v any) (int, error) {
 	switch x := v.(type) {
-	case float64:
-		return int(x), nil
-	case int:
-		return x, nil
-	case int64:
-		return int(x), nil
-	case string:
-		return strconv.Atoi(x)
+	case float64, string, int, int64:
+		n, err := progarg.Uint(x, math.MaxInt32)
+		return int(n), err
 	}
 	return 0, fmt.Errorf("not a number: %v", v)
 }
 
 // toAddr accepts a number or a hex/decimal string ("0x20000000").
 func toAddr(v any) (uint64, error) {
-	switch x := v.(type) {
-	case float64:
-		if x < 0 || x != float64(uint64(x)) {
-			return 0, fmt.Errorf("invalid address %v", x)
-		}
-		return uint64(x), nil
-	case string:
-		return strconv.ParseUint(strings.TrimSpace(x), 0, 64)
-	}
-	return 0, fmt.Errorf("address must be a number or a string like \"0x20000000\"")
+	return progarg.Uint(v, math.MaxUint64)
 }
 
 // OpenDevice implements pluginsdk.Plugin.

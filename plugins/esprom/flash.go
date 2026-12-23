@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/faronov/hwlab/internal/ownedtemp"
+	"github.com/faronov/hwlab/internal/progarg"
 	"github.com/faronov/hwlab/plugins/esprom/rom"
 	"github.com/faronov/hwlab/plugins/espusbjtag/esp"
 )
@@ -413,7 +414,7 @@ func (d *device) flashRead(ctx context.Context, a map[string]any) (map[string]an
 func md5Of(b []byte) [16]byte { return md5.Sum(b) } //nolint:gosec
 
 func (d *device) flashVerify(ctx context.Context, a map[string]any) (map[string]any, error) {
-	addr, _, err := u32Arg(a, "address")
+	addr, _, err := progarg.LoadAddress32(a)
 	if err != nil {
 		return nil, argErr(err)
 	}
@@ -902,12 +903,9 @@ func (d *device) resetArg(a map[string]any) (bool, error) {
 }
 
 func (d *device) flashProgram(ctx context.Context, a map[string]any) (map[string]any, error) {
-	addr, ok, err := u32Arg(a, "address")
+	addr, err := progarg.NeedLoadAddress32(a)
 	if err != nil {
 		return nil, argErr(err)
-	}
-	if !ok {
-		return nil, argErr(errors.New("address is required (where in flash the image goes)"))
 	}
 	img, path, err := readImage(a)
 	if err != nil {
@@ -1044,6 +1042,9 @@ func (d *device) flashErase(ctx context.Context, a map[string]any) (map[string]a
 	if tok == "" {
 		return nil, argErr(errors.New(`mode: must be "region", "app" or "chip" (there is no implicit erase)`))
 	}
+	if err := unusedByErase(a, mode); err != nil {
+		return nil, argErr(err)
+	}
 	if err := d.needFlash(true); err != nil {
 		return nil, err
 	}
@@ -1145,6 +1146,17 @@ func (d *device) flashErase(ctx context.Context, a map[string]any) (map[string]a
 		}
 		return res, nil
 	})
+}
+
+// unusedByErase refuses the range arguments an erase mode would ignore.
+func unusedByErase(a map[string]any, mode string) error {
+	switch mode {
+	case "chip":
+		return progarg.Unused(a, "mode=chip", progarg.WholeFlash...)
+	case "app":
+		return progarg.Unused(a, "mode=app", "address", "base", "length")
+	}
+	return progarg.Unused(a, "mode="+mode, "partition")
 }
 
 // ---- restore ----

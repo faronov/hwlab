@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/faronov/hwlab/internal/progarg"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 	"github.com/faronov/hwlab/plugins/ccdebugger/native"
 	"github.com/faronov/hwlab/plugins/ccdebugger/native/flashplan"
@@ -236,40 +237,19 @@ func (p *Plugin) nativeFlashRead(id string, args map[string]any, infoPage bool) 
 	return map[string]any{"path": path, "address": hexU(uint64(addr)), "bytes": float64(n), "sha256": hex.EncodeToString(h.Sum(nil)), "chip": g.Chip}, nil
 }
 
-// loadImage reads a .hex or raw .bin firmware file without exceeding the
-// image bound.
-func loadImage(args map[string]any) (_ flashplan.Image, _ string, retErr error) {
+// loadImage reads an Intel HEX or raw binary firmware file, told apart by
+// content. A raw file goes to address/base, default 0.
+func loadImage(args map[string]any) (flashplan.Image, string, error) {
 	path, err := pathArg(args)
 	if err != nil {
 		return flashplan.Image{}, "", err
 	}
-	fi, err := os.Stat(path)
-	if err != nil || fi.IsDir() {
-		return flashplan.Image{}, "", status.Errorf(codes.InvalidArgument, "firmware file %s not found", path)
-	}
-	if fi.Size() > 4*flashplan.MaxImageBytes {
-		return flashplan.Image{}, "", status.Errorf(codes.InvalidArgument, "%s is larger than any supported flash image", path)
-	}
-	f, err := os.Open(path)
+	var zero uint64
+	segs, _, err := progarg.LoadSegments(path, args, &zero, flashplan.MaxImageBytes)
 	if err != nil {
 		return flashplan.Image{}, "", status.Errorf(codes.InvalidArgument, "%v", err)
 	}
-	defer func() { retErr = errors.Join(retErr, f.Close()) }()
-	var img flashplan.Image
-	if strings.EqualFold(filepath.Ext(path), ".hex") {
-		img, err = flashplan.ParseIntelHex(f)
-	} else {
-		base := 0
-		if _, ok := args["base"]; ok {
-			if base, err = intArg(args, "base", true); err != nil {
-				return img, "", err
-			}
-		}
-		var b []byte
-		if b, err = io.ReadAll(io.LimitReader(f, flashplan.MaxImageBytes+1)); err == nil {
-			img, err = flashplan.FromBinary(b, base)
-		}
-	}
+	img, err := flashplan.FromSegments(segs)
 	if err != nil {
 		return img, "", status.Errorf(codes.InvalidArgument, "%s: %v", path, err)
 	}

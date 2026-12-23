@@ -45,6 +45,9 @@ const (
 	PageSize   = 256
 	SectorSize = 4096
 	BlockSize  = 65536
+
+	// addr24Top is the first address a 24-bit SPI address cannot carry.
+	addr24Top = 1 << 24
 )
 
 // Flash errors.
@@ -56,6 +59,9 @@ var (
 	ErrFlashBusy  = errors.New("flash: chip stayed busy (write-in-progress)")
 	ErrController = errors.New("flash: SPI controller did not finish a transaction")
 	ErrNoFlash    = errors.New("flash: JEDEC id says no flash chip answers")
+	// ErrAddr4 refuses what 24-bit SPI addresses cannot reach: 0x1000000
+	// would silently become 0, the bootloader.
+	ErrAddr4 = errors.New("flash: this driver sends 24-bit addresses, which reach only the first 16 MiB; a larger flash needs 4-byte addressing, which is not implemented")
 )
 
 // Flash drives the SPI flash through SPI1.
@@ -66,6 +72,7 @@ type Flash struct {
 	pins    []uint32 // IO_MUX registers switched to the SPI function
 	pinsWas []uint32 // their values before, put back on Close
 	size    int
+	large   bool // more than 16 MiB by the SFDP or the JEDEC size
 	opened  bool
 	// pace is the number of extra CMD reads queued between starting a
 	// transaction and the CMD read that confirms it finished. It starts at 0
@@ -225,6 +232,14 @@ type txn struct {
 	pe    bool
 }
 
+// reach refuses an address the transaction cannot carry.
+func (t txn) reach() error {
+	if t.hasA && uint64(t.addr)+uint64(max(t.miso, len(t.mosi), 1)) > addr24Top {
+		return fmt.Errorf("%w (address %#x)", ErrAddr4, t.addr)
+	}
+	return nil
+}
+
 // ops returns the register writes that configure and start the transaction.
 // A read of the CMD register follows so the caller can tell it has finished.
 func (t txn) ops(base uint32) []riscv.BusOp {
@@ -288,6 +303,9 @@ func unpackWords(w []uint32, n int) []byte {
 // still running at the check is waited for and its result read afterwards;
 // it is not repeated.
 func (f *Flash) run(ctx context.Context, t txn) ([]byte, error) {
+	if err := t.reach(); err != nil {
+		return nil, err
+	}
 	ops := append(t.ops(f.base), f.checkOps()...)
 	doneAt := len(ops) - 1
 	if t.miso > 0 {
@@ -372,6 +390,9 @@ func (f *Flash) WaitReady(ctx context.Context, timeout time.Duration) error {
 }
 
 func (f *Flash) writeEnable(ctx context.Context) error {
+	if err := f.Reachable(); err != nil {
+		return err
+	}
 	if _, err := f.run(ctx, txn{cmd: 0x06}); err != nil {
 		return err
 	}
@@ -391,6 +412,9 @@ func (f *Flash) writeEnable(ctx context.Context) error {
 // repeated automatically: a retried erase or program is only safe when the
 // caller knows it is.
 func (f *Flash) issueUser(ctx context.Context, t txn, timeout time.Duration) error {
+	if err := t.reach(); err != nil {
+		return err
+	}
 	t.pe = true
 	if _, err := f.dm.BusBatch(ctx, t.ops(f.base)); err != nil {
 		return err

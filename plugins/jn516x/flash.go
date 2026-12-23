@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/faronov/hwlab/internal/progarg"
 	"github.com/faronov/hwlab/plugins/jn516x/jnbl"
 )
 
@@ -423,6 +424,8 @@ func (d *device) programBlind(ctx context.Context, a map[string]any, im *jnbl.Im
 	switch {
 	case !d.chip.WriteOnly:
 		return nil, status.Errorf(codes.FailedPrecondition, "write_only is for parts with code read protection level 1; this %s is %s: use a normal program with a backup", d.chip.Name, d.chip.Settings.CRP)
+	case d.chip.AmbiguousVariant() != "":
+		return nil, status.Errorf(codes.FailedPrecondition, "write_only refused: %s, so neither the flash size nor the firmware id of an image can be checked, and what is erased cannot be restored", d.chip.AmbiguousVariant())
 	case mode != "chip":
 		return nil, argErr(errors.New("write_only needs erase=chip: sectors cannot be compared or kept without reading them"))
 	case !im.Prefixed:
@@ -485,6 +488,15 @@ func (d *device) flashProgram(ctx context.Context, a map[string]any) (map[string
 	im, addr, path, err := d.loadImage(a)
 	if err != nil {
 		return nil, err
+	}
+	if im.Prefixed || im.Boot {
+		if err := im.CheckImage(); err != nil {
+			hint := ""
+			if !im.Prefixed {
+				hint = "; format=raw writes a dump unchecked"
+			}
+			return nil, argErr(fmt.Errorf("%w (nothing was erased%s)", err, hint))
+		}
 	}
 	if blind {
 		return d.programBlind(ctx, a, im, path, mode, dry)
@@ -662,6 +674,11 @@ func (d *device) flashErase(a map[string]any) (map[string]any, error) {
 	mode, _ := a["mode"].(string)
 	if mode == "" {
 		mode = "sectors"
+	}
+	if mode != "sectors" {
+		if err := progarg.Unused(a, "mode="+mode, progarg.WholeFlash...); err != nil {
+			return nil, argErr(err)
+		}
 	}
 	if err := d.needWritable(); err != nil {
 		return nil, err

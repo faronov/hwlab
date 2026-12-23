@@ -73,6 +73,7 @@ func (f *Flash) ReadInfo(ctx context.Context) (Info, error) {
 		return in, fmt.Errorf("flash: cannot determine the size (JEDEC %x, no SFDP)", id)
 	}
 	f.size = in.SizeBytes
+	f.large = max(in.SFDPSize, in.JEDECSize) > addr24Top
 	return in, nil
 }
 
@@ -107,7 +108,17 @@ func (f *Flash) sfdpSize(ctx context.Context) (int, string, bool) {
 func (f *Flash) Size() int { return f.size }
 
 // SetSize overrides the size (tests, or a caller that already knows it).
-func (f *Flash) SetSize(n int) { f.size = n }
+func (f *Flash) SetSize(n int) { f.size, f.large = n, n > addr24Top }
+
+// Reachable refuses a flash of which this driver can address only a part: a
+// backup of it would repeat the lower 16 MiB and look verified, and a write
+// above them would land in the bootloader.
+func (f *Flash) Reachable() error {
+	if f.large {
+		return fmt.Errorf("%w; this flash has %d bytes", ErrAddr4, f.size)
+	}
+	return nil
+}
 
 // CheckRange validates [addr, addr+n) against the flash size.
 func (f *Flash) CheckRange(addr uint32, n int) error { return f.checkRange(addr, n) }
@@ -121,6 +132,9 @@ func (f *Flash) checkRange(addr uint32, n int) error {
 	}
 	if uint64(addr)+uint64(n) > uint64(f.size) {
 		return fmt.Errorf("%w: [%#x, %#x) exceeds the %d-byte flash", ErrRange, addr, uint64(addr)+uint64(n), f.size)
+	}
+	if uint64(addr)+uint64(n) > addr24Top {
+		return fmt.Errorf("%w: [%#x, %#x)", ErrAddr4, addr, uint64(addr)+uint64(n))
 	}
 	return nil
 }

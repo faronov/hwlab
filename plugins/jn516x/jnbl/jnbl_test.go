@@ -337,3 +337,21 @@ func TestCheckApplicationOnARealImage(t *testing.T) {
 		t.Fatal("the first 4 KiB pass")
 	}
 }
+
+func FuzzImage(f *testing.F) {
+	f.Add(SimImage(0x100))
+	f.Add(SimImage(0x100)[4:])
+	f.Add(SimExtension())
+	f.Fuzz(func(t *testing.T, b []byte) {
+		im, err := ParseImage(b, false)
+		if err != nil {
+			return
+		}
+		if im.CheckImage() == nil && binary.BigEndian.Uint32(im.Data[0x20:]) > uint32(len(im.Data)) {
+			t.Fatal("a truncated application passes")
+		}
+		if x, err := ParseExtension(b, 32<<10); err == nil && len(x.Text) != int(x.TextLen) {
+			t.Fatalf("%+v", x)
+		}
+	})
+}

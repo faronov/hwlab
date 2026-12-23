@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/faronov/hwlab/internal/ownedtemp"
+	"github.com/faronov/hwlab/internal/progarg"
 	"os"
 	"path/filepath"
 	"strings"
@@ -140,6 +141,9 @@ func (s *session) flashPrepare(ctx context.Context, fc *flashCtx, modify bool, f
 	if modify {
 		if err := fc.sec.CheckFlashWritable(); err != nil {
 			return status.Error(codes.FailedPrecondition, err.Error())
+		}
+		if err := fc.f.Reachable(); err != nil {
+			return err
 		}
 	}
 	if fc.info.SizeBytes >= esp.PartitionTableOffset+0xC00 {
@@ -355,22 +359,8 @@ func knownImageChips() string {
 
 // ---- helpers for images and ranges ----
 
-func imageArgs(args map[string]any) (data []byte, path string, err error) {
-	path, err = strArg(args, "path")
-	if err != nil {
-		return nil, "", err
-	}
-	if path == "" {
-		return nil, "", argErr(errors.New("path: the image file is required"))
-	}
-	st, serr := os.Stat(path)
-	if serr != nil {
-		return nil, "", argErr(serr)
-	}
-	if !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > maxFlashFile {
-		return nil, "", argErr(fmt.Errorf("path %s: want a non-empty regular file up to %d bytes", path, maxFlashFile))
-	}
-	data, err = os.ReadFile(path)
+func imageArgs(args map[string]any) ([]byte, string, error) {
+	data, path, err := progarg.RawArgs(args, maxFlashFile, 0, args["raw"] == true)
 	if err != nil {
 		return nil, "", argErr(err)
 	}
@@ -391,6 +381,8 @@ func flashErr(err error) error {
 	switch {
 	case errors.Is(err, esp.ErrRange):
 		return status.Error(codes.OutOfRange, err.Error())
+	case errors.Is(err, esp.ErrAddr4):
+		return status.Error(codes.Unimplemented, err.Error())
 	case errors.Is(err, esp.ErrAlign), errors.Is(err, esp.ErrImage):
 		return status.Error(codes.InvalidArgument, err.Error())
 	case errors.Is(err, esp.ErrVerify), errors.Is(err, esp.ErrNotErased), errors.Is(err, esp.ErrBackupMismatch):
@@ -589,7 +581,7 @@ func (s *session) flashVerify(ctx context.Context, args map[string]any) (map[str
 	if err != nil {
 		return nil, err
 	}
-	addr, err := toAddr(args["address"])
+	addr, err := progarg.NeedLoadAddress32(args)
 	if err != nil {
 		return nil, argErr(fmt.Errorf("%w (the load address of the image in flash)", err))
 	}
@@ -641,6 +633,9 @@ func (s *session) flashErase(ctx context.Context, args map[string]any) (map[stri
 		tok = tokEraseChip
 	default:
 		return nil, argErr(errors.New(`mode: must be "region", "app" or "chip" - there is no implicit erase`))
+	}
+	if err := unusedByErase(args, mode); err != nil {
+		return nil, argErr(err)
 	}
 	if err := s.needFlash(true); err != nil {
 		return nil, err
@@ -732,6 +727,17 @@ func (s *session) flashErase(ctx context.Context, args map[string]any) (map[stri
 	return s.mark(res, true), nil
 }
 
+// unusedByErase refuses the range arguments an erase mode would ignore.
+func unusedByErase(args map[string]any, mode string) error {
+	switch mode {
+	case "chip":
+		return progarg.Unused(args, "mode=chip", progarg.WholeFlash...)
+	case "app":
+		return progarg.Unused(args, "mode=app", "address", "base", "length")
+	}
+	return progarg.Unused(args, "mode="+mode, "partition")
+}
+
 // ---- program ----
 
 func (s *session) flashProgram(ctx context.Context, args map[string]any) (map[string]any, error) {
@@ -739,7 +745,7 @@ func (s *session) flashProgram(ctx context.Context, args map[string]any) (map[st
 	if err != nil {
 		return nil, err
 	}
-	addr, err := toAddr(args["address"])
+	addr, err := progarg.NeedLoadAddress32(args)
 	if err != nil {
 		return nil, argErr(fmt.Errorf("%w (where in flash the image goes)", err))
 	}

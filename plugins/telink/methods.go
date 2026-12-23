@@ -10,14 +10,13 @@ import (
 	"math"
 	"os"
 	"slices"
-	"strconv"
-	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/faronov/hwlab/internal/progarg"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 	"github.com/faronov/hwlab/plugins/telink/sws"
 	"github.com/faronov/hwlab/plugins/telink/target"
@@ -82,11 +81,11 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 				`{"type":"object","required":["address","length"],"properties":{`+optProps+`,"address":{},"length":{"type":"number"},"duration_ms":{"type":"number"},"interval_ms":{"type":"number"},"halt_on_wake":{"type":"boolean"},"prime":{"type":"array","items":{"type":"object","required":["address","data"],"properties":{"address":{},"data":{"type":"string"}}}}}}`),
 			spec(F, safe, "read", "read flash; args: address, length (max 64 KiB inline; with path, writes up to the whole flash to a new file). Also lists the layout regions touched",
 				`{"type":"object","required":["address","length"],"properties":{`+optProps+`,"address":{},"length":{"type":"number"},"path":{"type":"string"}}}`),
-			spec(F, safe, "verify", "compare flash with a file or hex data without changing it; args: address, path or data", `{"type":"object","required":["address"],"properties":{`+optProps+`,"address":{},"path":{"type":"string"},"data":{"type":"string"}}}`),
+			spec(F, safe, "verify", "compare flash with a file or hex data without changing it; args: address, path or data", `{"type":"object",`+progarg.LoadRequired+`,"properties":{`+optProps+`,`+progarg.LoadProps+`,"path":{"type":"string"},"data":{"type":"string"}}}`),
 			spec(F, confirm, "erase", "erase the 4 KiB sectors covering a range. Refuses factory data (EUI-64, config, ADC calibration) always and the NV journals unless allow_journals. Requires the CPU halted and backup= a verified full backup of this board. Clears flash block protection first",
 				`{"type":"object","required":["address","length","backup"],"properties":{`+optProps+`,"address":{},"length":{"type":"number"},"allow_journals":{"type":"boolean"},"backup":{"type":"string","description":"path of a FlashProgramming.backup .bin of this board (required)"}}}`),
 			spec(F, confirm, "program", "erase the covering sectors, write an image, and read it back. address must be 4 KiB aligned; image from path (.bin) or hex data. Same region, halt and backup rules as erase; clears flash block protection (persistent)",
-				`{"type":"object","required":["address","backup"],"properties":{`+optProps+`,"address":{},"path":{"type":"string"},"data":{"type":"string"},"allow_journals":{"type":"boolean"},"backup":{"type":"string","description":"path of a FlashProgramming.backup .bin of this board (required)"}}}`),
+				`{"type":"object","required":["backup"],`+progarg.LoadRequired+`,"properties":{`+optProps+`,`+progarg.LoadProps+`,"path":{"type":"string"},"data":{"type":"string"},"allow_journals":{"type":"boolean"},"backup":{"type":"string","description":"path of a FlashProgramming.backup .bin of this board (required)"}}}`),
 			spec(F, safe, "info", "flash JEDEC id, size, unique id, selected layout, its verification and regions", obj(optProps)),
 			spec(F, confirm, "backup", "CPU halted: read the whole flash twice, require identical SHA-256, store it 0600 with a manifest bound to the flash unique id, JEDEC and chip id; default dir $HWLAB_HOME/artifacts/telink-flash. Never writes flash",
 				obj(optProps+`,"dir":{"type":"string"}`)),
@@ -127,26 +126,24 @@ func optBool(a map[string]any, key string) (bool, error) {
 
 // addr24 reads a SWire/flash address given as a number or a "0x.." string.
 func addr24(a map[string]any, key string) (uint32, error) {
-	v, ok := a[key]
-	if !ok || v == nil {
+	v := a[key]
+	if v == nil {
 		return 0, fmt.Errorf("%s is required", key)
 	}
-	var n uint64
-	switch x := v.(type) {
-	case float64:
-		if x < 0 || x != math.Trunc(x) || x >= swireTop {
-			return 0, fmt.Errorf("%s %v: want an integer 0..0xffffff", key, x)
-		}
-		n = uint64(x)
-	case string:
-		var err error
-		if n, err = strconv.ParseUint(strings.TrimSpace(x), 0, 32); err != nil || n >= swireTop {
-			return 0, fmt.Errorf("%s %q: want a number 0..0xffffff such as 0x840000", key, x)
-		}
-	default:
-		return 0, fmt.Errorf("%s: want a number or a 0x.. string, got %v", key, v)
+	n, err := progarg.Uint(v, swireTop-1)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", key, err)
 	}
 	return uint32(n), nil
+}
+
+// loadAddr is the flash address of an image.
+func loadAddr(a map[string]any) (uint32, error) {
+	n, given, err := progarg.LoadAddress(a, swireTop-1)
+	if err == nil && !given {
+		err = errors.New("address is required")
+	}
+	return uint32(n), err
 }
 
 func lengthArg(a map[string]any, max int) (int, error) {
@@ -178,37 +175,12 @@ func hex24(v uint32) string { return fmt.Sprintf("0x%06x", v) }
 func hex32(v uint32) string { return fmt.Sprintf("0x%08x", v) }
 
 func hexData(a map[string]any, key string, max int) ([]byte, error) {
-	s, _ := a[key].(string)
-	s = strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(s), " ", ""), "0x")
-	data, err := hex.DecodeString(s)
-	if err != nil || len(data) == 0 {
-		return nil, fmt.Errorf("%s: want a non-empty hex string", key)
-	}
-	if len(data) > max {
-		return nil, fmt.Errorf("%s is %d bytes; at most %d", key, len(data), max)
-	}
-	return data, nil
+	return progarg.HexBytes(key, a[key], max)
 }
 
 func (d *device) image(a map[string]any) ([]byte, error) {
-	path, _ := a["path"].(string)
-	_, hasData := a["data"]
-	switch {
-	case path != "" && hasData:
-		return nil, errors.New("give either path or data, not both")
-	case path != "":
-		st, err := os.Stat(path)
-		if err != nil {
-			return nil, err
-		}
-		if st.Size() == 0 || st.Size() > maxImageBytes {
-			return nil, fmt.Errorf("%s is %d bytes; want 1..%d", path, st.Size(), maxImageBytes)
-		}
-		return os.ReadFile(path)
-	case hasData:
-		return hexData(a, "data", maxWriteBytes)
-	}
-	return nil, errors.New("path or data is required")
+	b, _, err := progarg.RawArgs(a, maxImageBytes, maxWriteBytes, false)
+	return b, err
 }
 
 // Invoke implements pluginsdk.Plugin.
@@ -1028,7 +1000,7 @@ func (d *device) flashRead(a map[string]any) (map[string]any, error) {
 }
 
 func (d *device) flashVerify(a map[string]any) (map[string]any, error) {
-	addr, err := addr24(a, "address")
+	addr, err := loadAddr(a)
 	if err != nil {
 		return nil, argErr(err)
 	}
@@ -1115,7 +1087,7 @@ func (d *device) flashErase(a map[string]any) (map[string]any, error) {
 }
 
 func (d *device) flashProgram(a map[string]any) (map[string]any, error) {
-	addr, err := addr24(a, "address")
+	addr, err := loadAddr(a)
 	if err != nil {
 		return nil, argErr(err)
 	}

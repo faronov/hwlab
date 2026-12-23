@@ -247,7 +247,7 @@ func TestReadFlashRefusesOverwriteAndHashes(t *testing.T) {
 func TestProgramArgv(t *testing.T) {
 	dir := t.TempDir()
 	fw := filepath.Join(dir, "fw.hex")
-	_ = os.WriteFile(fw, []byte(":00000001FF\n"), 0o644)
+	_ = os.WriteFile(fw, []byte(":0400000001020304F2\n:00000001FF\n"), 0o644)
 	ft := &fakeTool{out: "Programming...\nCompleted\n"}
 	p := NewWith(sysfsWith(t, ccDebugger), ft)
 	if _, err := invoke(t, p, pluginv1.CapFlashProgramming, "program", "90000003", map[string]any{"path": fw}); err != nil {

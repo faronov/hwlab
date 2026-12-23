@@ -13,13 +13,14 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
 	"strings"
+
+	"github.com/faronov/hwlab/internal/progarg"
 )
 
 // PCA10059 (nRF52840 dongle) flash layout with the Open DFU bootloader.
@@ -44,74 +45,19 @@ type Image struct {
 // lowest and highest address, gaps filled with 0xFF (as nrfutil does), and
 // its base address.
 func ParseHex(data []byte) (base uint32, img []byte, err error) {
-	mem := map[uint32]byte{}
-	var upper uint32
-	lo, hi := uint32(0xFFFFFFFF), uint32(0)
-	eof := false
-	for n, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		if eof {
-			return 0, nil, fmt.Errorf("hex line %d: data after end-of-file record", n+1)
-		}
-		if line[0] != ':' {
-			return 0, nil, fmt.Errorf("hex line %d: missing ':'", n+1)
-		}
-		rec, err := hex.DecodeString(line[1:])
-		if err != nil || len(rec) < 5 || len(rec) != 5+int(rec[0]) {
-			return 0, nil, fmt.Errorf("hex line %d: malformed record", n+1)
-		}
-		var sum byte
-		for _, b := range rec {
-			sum += b
-		}
-		if sum != 0 {
-			return 0, nil, fmt.Errorf("hex line %d: checksum mismatch", n+1)
-		}
-		count, addr, typ, payload := int(rec[0]), uint32(binary.BigEndian.Uint16(rec[1:3])), rec[3], rec[4:4+int(rec[0])]
-		switch typ {
-		case 0x00:
-			for i := range count {
-				a := upper + addr + uint32(i)
-				if _, dup := mem[a]; dup {
-					return 0, nil, fmt.Errorf("hex line %d: address 0x%08X written twice", n+1, a)
-				}
-				mem[a] = payload[i]
-				lo, hi = min(lo, a), max(hi, a)
-			}
-		case 0x01:
-			eof = true
-		case 0x02:
-			if count != 2 {
-				return 0, nil, fmt.Errorf("hex line %d: bad segment address record", n+1)
-			}
-			upper = uint32(binary.BigEndian.Uint16(payload)) << 4
-		case 0x04:
-			if count != 2 {
-				return 0, nil, fmt.Errorf("hex line %d: bad linear address record", n+1)
-			}
-			upper = uint32(binary.BigEndian.Uint16(payload)) << 16
-		case 0x03, 0x05: // start address: irrelevant to the bootloader
-		default:
-			return 0, nil, fmt.Errorf("hex line %d: unknown record type %02X", n+1, typ)
-		}
+	segs, err := progarg.ParseHex(data, BootloaderStart)
+	if err != nil {
+		return 0, nil, err
 	}
-	if !eof {
-		return 0, nil, errors.New("hex: no end-of-file record (truncated file?)")
+	lo, hi := segs[0].Addr, segs[len(segs)-1].End()
+	if hi-lo > BootloaderStart {
+		return 0, nil, fmt.Errorf("hex: spans 0x%08X..0x%08X, larger than any application", lo, hi-1)
 	}
-	if len(mem) == 0 {
-		return 0, nil, errors.New("hex: no data")
+	img = bytes.Repeat([]byte{0xFF}, int(hi-lo))
+	for _, s := range segs {
+		copy(img[s.Addr-lo:], s.Data)
 	}
-	if hi-lo+1 > BootloaderStart {
-		return 0, nil, fmt.Errorf("hex: spans 0x%08X..0x%08X, larger than any application", lo, hi)
-	}
-	img = bytes.Repeat([]byte{0xFF}, int(hi-lo+1))
-	for a, b := range mem {
-		img[a-lo] = b
-	}
-	return lo, img, nil
+	return uint32(lo), img, nil
 }
 
 // CheckApp verifies that bin, loaded at base, is a plausible Cortex-M

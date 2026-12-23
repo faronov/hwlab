@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/faronov/hwlab/internal/progarg"
 	"github.com/faronov/hwlab/plugins/tibsl/bsl"
 )
 
@@ -352,7 +353,7 @@ func (d *device) flashProgram(a map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, argErr(err)
 	}
-	addr, ok, err := u32Arg(a, "address")
+	addr, ok, err := progarg.LoadAddress32(a)
 	if err != nil {
 		return nil, argErr(err)
 	}
@@ -502,6 +503,11 @@ func (d *device) flashErase(a map[string]any) (map[string]any, error) {
 	}
 	if mode != "region" && mode != "bank" {
 		return nil, argErr(fmt.Errorf("mode %q: want region or bank", mode))
+	}
+	if mode == "bank" {
+		if err := progarg.Unused(a, "mode=bank", progarg.WholeFlash...); err != nil {
+			return nil, argErr(err)
+		}
 	}
 	if err := d.flashRange(c.FlashBase, c.FlashBytes); err != nil {
 		return nil, err

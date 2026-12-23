@@ -1,6 +1,8 @@
 package esp
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -40,12 +42,13 @@ type Image struct {
 	Entry        uint32    `json:"entry"`
 	ChipID       uint16    `json:"chip_id"`
 	FlashMode    uint8     `json:"flash_mode"`
-	SizeBytes    int       `json:"size_bytes"` // header..checksum, padded to 16
+	SizeBytes    int       `json:"size_bytes"` // header..checksum, padded to 16, plus the appended SHA-256
 	HashAppended bool      `json:"hash_appended"`
 }
 
 // ParseImage validates an image: magic, segment bounds against the data, the
-// XOR checksum, and that nothing is truncated.
+// XOR checksum, the appended SHA-256 when the header declares one, and that
+// nothing is truncated.
 func ParseImage(b []byte) (Image, error) {
 	if len(b) < imageHdrLen {
 		return Image{}, fmt.Errorf("%w: %d bytes is shorter than the %d-byte header", ErrImage, len(b), imageHdrLen)
@@ -83,6 +86,16 @@ func ParseImage(b []byte) (Image, error) {
 		return im, fmt.Errorf("%w: checksum 0x%02x, computed 0x%02x", ErrImage, b[ck], sum)
 	}
 	im.SizeBytes = ck + 1
+	if im.HashAppended {
+		end := im.SizeBytes + sha256.Size
+		if end > len(b) {
+			return im, fmt.Errorf("%w: the header declares an appended SHA-256 but only %d of its %d bytes are there: truncated", ErrImage, len(b)-im.SizeBytes, sha256.Size)
+		}
+		if h := sha256.Sum256(b[:im.SizeBytes]); !bytes.Equal(h[:], b[im.SizeBytes:end]) {
+			return im, fmt.Errorf("%w: the appended SHA-256 does not match the image: corrupt, or changed after it was built", ErrImage)
+		}
+		im.SizeBytes = end
+	}
 	return im, nil
 }
 

@@ -9,14 +9,12 @@
 package flashplan
 
 import (
-	"bufio"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"sort"
-	"strings"
 
+	"github.com/faronov/hwlab/internal/progarg"
 	"github.com/faronov/hwlab/plugins/ccdebugger/native/target"
 )
 
@@ -123,71 +121,29 @@ func FromBinary(data []byte, base int) (Image, error) {
 	return Normalize([]Section{{base, data}})
 }
 
-// ParseIntelHex reads an Intel HEX stream (data, EOF, extended segment and
-// linear address records; start-address records are ignored).
-func ParseIntelHex(r io.Reader) (Image, error) {
-	var secs []Section
-	var base, total, line int
-	eof := false
-	sc := bufio.NewScanner(io.LimitReader(r, 8*MaxImageBytes))
-	for sc.Scan() {
-		line++
-		t := strings.TrimSpace(sc.Text())
-		if t == "" {
-			continue
+// FromSegments places the segments of an addressed image file.
+func FromSegments(segs []progarg.Segment) (Image, error) {
+	secs := make([]Section, len(segs))
+	for i, s := range segs {
+		if s.End() > 4*MaxImageBytes {
+			return Image{}, errors.New("image address range is implausibly large")
 		}
-		if eof {
-			return Image{}, fmt.Errorf("hex line %d: data after end-of-file record", line)
-		}
-		if t[0] != ':' {
-			return Image{}, fmt.Errorf("hex line %d: missing ':'", line)
-		}
-		b, err := hex.DecodeString(t[1:])
-		if err != nil || len(b) < 5 {
-			return Image{}, fmt.Errorf("hex line %d: malformed record", line)
-		}
-		if int(b[0]) != len(b)-5 {
-			return Image{}, fmt.Errorf("hex line %d: length mismatch", line)
-		}
-		var sum byte
-		for _, v := range b {
-			sum += v
-		}
-		if sum != 0 {
-			return Image{}, fmt.Errorf("hex line %d: bad checksum", line)
-		}
-		data := b[4 : 4+int(b[0])]
-		switch b[3] {
-		case 0x00:
-			total += len(data)
-			if total > MaxImageBytes {
-				return Image{}, fmt.Errorf("image is larger than %d bytes", MaxImageBytes)
-			}
-			secs = append(secs, Section{base + int(b[1])<<8 + int(b[2]), append([]byte(nil), data...)})
-		case 0x01:
-			eof = true
-		case 0x02, 0x04:
-			if len(data) != 2 {
-				return Image{}, fmt.Errorf("hex line %d: bad address record", line)
-			}
-			v := int(data[0])<<8 | int(data[1])
-			if b[3] == 0x02 {
-				base = v << 4
-			} else {
-				base = v << 16
-			}
-		case 0x03, 0x05:
-		default:
-			return Image{}, fmt.Errorf("hex line %d: unsupported record type 0x%02X", line, b[3])
-		}
-	}
-	if err := sc.Err(); err != nil {
-		return Image{}, err
-	}
-	if !eof {
-		return Image{}, errors.New("hex file has no end-of-file record")
+		secs[i] = Section{int(s.Addr), s.Data}
 	}
 	return Normalize(secs)
+}
+
+// ParseIntelHex reads an Intel HEX stream.
+func ParseIntelHex(r io.Reader) (Image, error) {
+	b, err := io.ReadAll(io.LimitReader(r, 8*MaxImageBytes))
+	if err != nil {
+		return Image{}, err
+	}
+	segs, err := progarg.ParseHex(b, MaxImageBytes)
+	if err != nil {
+		return Image{}, err
+	}
+	return FromSegments(segs)
 }
 
 // Range is a half-open physical address range.

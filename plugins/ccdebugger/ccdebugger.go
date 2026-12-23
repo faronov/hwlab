@@ -31,6 +31,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/faronov/hwlab/internal/progarg"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 	"github.com/faronov/hwlab/pkg/pluginsdk"
 	"github.com/faronov/hwlab/plugins/ccdebugger/native"
@@ -99,10 +100,10 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 		spec(safe, pluginv1.CapDebugProbe, "info", "identify the debugger (native: adapter state, target id, session policy; backend=cc-tool: chip id, revision, flash/RAM size)", `{"type":"object","properties":{`+targetKV+`}}`),
 		spec(safe, pluginv1.CapDebugProbe, "read_mac", "read the primary and secondary IEEE (MAC) addresses (native: info page + flash, see read_ieee; or cc-tool)", obj),
 		spec(confirm, pluginv1.CapDebugProbe, "reset", "reset the target chip and let it run (cc-tool)", obj),
-		spec(safe, pluginv1.CapFlashProgramming, "read", "read flash into a new file; args: path, overwrite (default false). Native backend (allow_memory_access): also address, length for a range, atomic file write. backend=cc-tool: whole flash, fast (default true). Non-destructive", `{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"overwrite":{"type":"boolean"},"fast":{"type":"boolean"}}}`),
+		spec(safe, pluginv1.CapFlashProgramming, "read", "read flash into a new file; args: path, overwrite (default false). Native backend (allow_memory_access): also address, length for a range, atomic file write. backend=cc-tool: whole flash, fast (default true). Non-destructive", `{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"address":{},"length":{"type":"number"},"overwrite":{"type":"boolean"},"fast":{"type":"boolean"}}}`),
 		spec(safe, pluginv1.CapFlashProgramming, "read_info_page", "read the target's 2 KB information page into a new file; args: path, overwrite", `{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"overwrite":{"type":"boolean"}}}`),
 		spec(confirm, pluginv1.CapFlashProgramming, "erase", "erase the whole target flash, lock bits and secondary IEEE (destroys the firmware). Native: needs allow_chip_erase and confirm=\"erase-entire-chip\"; does not resume the target; not yet verified on real hardware", `{"type":"object","properties":{"confirm":{"type":"string"}}}`),
-		spec(confirm, pluginv1.CapFlashProgramming, "program", "program a .hex/.bin file. Native (allow_flash_program, not yet verified on real hardware): validates against the identified chip, erases only needed pages, programs and verifies; args: path, base (.bin), mode (preserve-device-config default|preserve-mac|full-chip-image), chip_erase (full-chip-image only), verify (readback default|crc|both|none), confirm=\"program-flash\", confirm_config=\"write-device-config\" if the lock page is touched. backend=cc-tool: args path, verify (crc|read), preserve_mac, reset, fast", `{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"base":{},"mode":{"type":"string","enum":["preserve-device-config","preserve-mac","full-chip-image"]},"chip_erase":{"type":"boolean"},"verify":{"type":"string","enum":["crc","read","readback","both","none"]},"confirm":{"type":"string"},"confirm_config":{"type":"string"},"preserve_mac":{"type":"boolean"},"reset":{"type":"boolean"},"fast":{"type":"boolean"}}}`),
+		spec(confirm, pluginv1.CapFlashProgramming, "program", "program a .hex/.bin file. Native (allow_flash_program, not yet verified on real hardware): validates against the identified chip, erases only needed pages, programs and verifies; args: path, base (.bin), mode (preserve-device-config default|preserve-mac|full-chip-image), chip_erase (full-chip-image only), verify (readback default|crc|both|none), confirm=\"program-flash\", confirm_config=\"write-device-config\" if the lock page is touched. backend=cc-tool: args path, verify (crc|read), preserve_mac, reset, fast", `{"type":"object","required":["path"],"properties":{"path":{"type":"string"},`+progarg.LoadProps+`,"mode":{"type":"string","enum":["preserve-device-config","preserve-mac","full-chip-image"]},"chip_erase":{"type":"boolean"},"verify":{"type":"string","enum":["crc","read","readback","both","none"]},"confirm":{"type":"string"},"confirm_config":{"type":"string"},"preserve_mac":{"type":"boolean"},"reset":{"type":"boolean"},"fast":{"type":"boolean"}}}`),
 	}
 	var dangerous []string
 	if p.open != nil {
@@ -126,7 +127,7 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 			spec(safe, pluginv1.CapDebugProbe, "chip_info", "identify the target from its hardware chip-information registers: chip, revision, flash/RAM size, page size, bank count, USB, lock state. A configured target name is never trusted. Needs an attached halted target (allow_memory_access)", obj),
 			spec(safe, pluginv1.CapDebugProbe, "read_lock", "read and decode the 16-byte lock-bit structure at the end of flash (allow_memory_access)", obj),
 			spec(safe, pluginv1.CapDebugProbe, "read_ieee", "read the primary (info page) and secondary (flash) IEEE addresses with their sources (allow_memory_access)", obj),
-			spec(safe, pluginv1.CapFlashProgramming, "verify", "compare a .hex/.bin image with the physical flash without writing (allow_memory_access); args: path, base (.bin only), mode (readback default|crc|both)", `{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"base":{},"mode":{"type":"string","enum":["readback","crc","both"]}}}`),
+			spec(safe, pluginv1.CapFlashProgramming, "verify", "compare a .hex/.bin image with the physical flash without writing (allow_memory_access); args: path, base (.bin only), mode (readback default|crc|both)", `{"type":"object","required":["path"],"properties":{"path":{"type":"string"},`+progarg.LoadProps+`,"mode":{"type":"string","enum":["readback","crc","both"]}}}`),
 			spec(confirm, pluginv1.CapFlashProgramming, "erase_pages", "native: erase flash pages and blank-check them (allow_flash_erase). The lock-bit page and lock-bit-protected pages are refused. args: pages[] or first_page+count, confirm=\"erase-flash-pages\". Not yet verified on real hardware", `{"type":"object","required":["confirm"],"properties":{"pages":{"type":"array","items":{"type":"number"}},"first_page":{},"count":{},"confirm":{"type":"string"}}}`),
 			spec(confirm, pluginv1.CapFlashProgramming, "write_config", "native, VERY DANGEROUS: rewrite the secondary IEEE address and/or lock bits (allow_config_write). Saves the lock-bit page to backup_path first, then erases and programs it and verifies. args: secondary_ieee (MSB first), lock (16 hex bytes), backup_path, confirm=\"write-device-config\", confirm_lock=\"lock-debug-interface\" when the result debug-locks the target. Not yet verified on real hardware", `{"type":"object","required":["backup_path","confirm"],"properties":{"secondary_ieee":{"type":"string"},"lock":{"type":"string"},"backup_path":{"type":"string"},"verify":{"type":"string","enum":["readback","crc","both","none"]},"confirm":{"type":"string"},"confirm_lock":{"type":"string"}}}`),
 			spec(confirm, pluginv1.CapMemoryAccess, "write", "write RAM (XDATA below 0x1E00) with per-byte readback (allow_memory_access + allow_memory_write); flash and peripherals are never written; args: address, data (hex, max 1024 bytes)", `{"type":"object","required":["address","data"],"properties":{"space":{"type":"string","enum":["xdata"]},"address":{},"data":{"type":"string"}}}`),
@@ -455,6 +456,9 @@ func (p *Plugin) readFile(ctx context.Context, id string, args map[string]any, f
 			return nil, status.Errorf(codes.AlreadyExists, "%s exists; pass overwrite=true to replace it", path)
 		}
 	}
+	if err := progarg.Unused(args, "backend=cc-tool (it reads the whole flash)", "address", "length"); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 	if _, ok := args["fast"]; !ok {
 		args = withFast(args, true)
 	}
@@ -469,6 +473,32 @@ func (p *Plugin) readFile(ctx context.Context, id string, args map[string]any, f
 	return map[string]any{"path": path, "bytes": float64(len(b)), "sha256": hex.EncodeToString(sum[:])}, nil
 }
 
+// toolImage refuses what cc-tool would write to the wrong place: it takes a
+// .hex by its name, everything else as raw bytes at 0, and knows neither a
+// load address nor the native modes. It erases the whole chip first.
+func toolImage(path string, args map[string]any) error {
+	if err := progarg.Unused(args, "backend=cc-tool", "address", "base", "mode"); err != nil {
+		return err
+	}
+	b, err := progarg.ReadFile(path, 8<<20)
+	if err != nil {
+		return err
+	}
+	hexName := strings.EqualFold(filepath.Ext(path), ".hex")
+	if f := progarg.Detect(b); f == progarg.IntelHEX {
+		if !hexName {
+			return fmt.Errorf("%s is an Intel HEX file by its content but cc-tool would take it as raw bytes: name it .hex", path)
+		}
+	} else if hexName {
+		return fmt.Errorf("%s is not an Intel HEX file", path)
+	}
+	if hexName {
+		_, err = progarg.ParseHex(b, 1<<20)
+		return err
+	}
+	return progarg.CheckRaw(path, b, false)
+}
+
 func (p *Plugin) program(ctx context.Context, id string, args map[string]any) (map[string]any, error) {
 	path, err := pathArg(args)
 	if err != nil {
@@ -476,6 +506,9 @@ func (p *Plugin) program(ctx context.Context, id string, args map[string]any) (m
 	}
 	if fi, err := os.Stat(path); err != nil || fi.IsDir() {
 		return nil, status.Errorf(codes.InvalidArgument, "firmware file %s not found", path)
+	}
+	if err := toolImage(path, args); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	method := "c"
 	if v, ok := args["verify"].(string); ok {
