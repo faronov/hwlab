@@ -500,3 +500,20 @@ func TestTCPTimeoutAndClosedPeer(t *testing.T) {
 		t.Errorf("closed peer: %v", err)
 	}
 }
+
+// oneByte accepts one byte per write, like a congested serial driver.
+type oneByte struct{ Serial }
+
+func (o oneByte) Write(p []byte) (int, error) { return o.Serial.Write(p[:min(len(p), 1)]) }
+
+func TestRTURequestsAreWrittenCompletely(t *testing.T) {
+	s := NewSlave(1, 16)
+	c, tr := newRTUPair(t, s)
+	tr.port = oneByte{tr.port}
+	if _, err := c.Do(context.Background(), &Request{Unit: 1, Function: FCWriteSingleRegister, Address: 3, Registers: []uint16{7}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Holding(3, 1)[0]; got != 7 {
+		t.Errorf("register = %d", got)
+	}
+}

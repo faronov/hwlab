@@ -12,8 +12,11 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/faronov/hwlab/internal/serialio"
 	"github.com/faronov/hwlab/internal/usbserial"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 	"github.com/faronov/hwlab/pkg/pluginsdk"
@@ -26,15 +29,25 @@ const (
 	PID = "c00a"
 )
 
-const metadataTimeout = 2 * time.Second
+const (
+	metadataTimeout = 2 * time.Second
+	// powerOffTimeout bounds the attempts to reach a PPK2 whose port failed
+	// while it powered the DUT.
+	powerOffTimeout = 5 * time.Second
+)
 
 // Plugin implements pluginsdk.Plugin.
 type Plugin struct {
 	list usbserial.Lister
 	open usbserial.Opener
+	// offTimeout and writeTimeout are shortened by tests.
+	offTimeout, writeTimeout time.Duration
 
 	mu   sync.Mutex
 	devs map[string]*device
+	// maybeOn holds the devices whose DUT supply could not be switched off
+	// after a failure; the next connection does it first.
+	maybeOn map[string]bool
 }
 
 // New returns a plugin using real serial ports.
@@ -42,7 +55,8 @@ func New() *Plugin { return NewWith(usbserial.List, usbserial.Open(115200)) }
 
 // NewWith returns a plugin using the supplied port layer (for tests).
 func NewWith(list usbserial.Lister, open usbserial.Opener) *Plugin {
-	return &Plugin{list: list, open: open, devs: map[string]*device{}}
+	return &Plugin{list: list, open: open, devs: map[string]*device{}, maybeOn: map[string]bool{},
+		offTimeout: powerOffTimeout, writeTimeout: writeTimeout}
 }
 
 func caps(ids ...string) []*pluginv1.Capability {
@@ -68,7 +82,8 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 			{Capability: pluginv1.CapPowerSource, Name: "set_voltage", Description: "set source-meter supply voltage (args: mv 800..5000)", Danger: pluginv1.Danger_DANGER_CONFIRM},
 			{Capability: pluginv1.CapPowerSource, Name: "set_dut_power", Description: "switch the DUT supply on/off (args: on)", Danger: pluginv1.Danger_DANGER_CONFIRM},
 		},
-		// Driving a supply voltage into a DUT can destroy it.
+		// Driving a supply voltage into a DUT can destroy it. PrepareConfig
+		// names what a configuration does whatever its spelling.
 		DangerousConfigKeys: []string{"supply_mv", "dut_power"},
 	}
 }
@@ -113,20 +128,48 @@ func devicesFrom(infos []usbserial.Info) []*pluginv1.Device {
 	return out
 }
 
+// PrepareConfig implements pluginsdk.ConfigPreparer.
+func (p *Plugin) PrepareConfig(_ context.Context, id string, cfg map[string]any) (*pluginsdk.PreparedConfig, error) {
+	o, err := parseOptions(cfg)
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	if _, ok := cfg["port"]; ok {
+		if _, err := p.candidatePorts(id, cfg); err != nil {
+			return nil, err
+		}
+	}
+	return &pluginsdk.PreparedConfig{Config: o.effective(cfg), Dangers: o.dangers()}, nil
+}
+
+// candidatePorts returns the serial ports of the device. A "port" config value
+// picks one of them; the port of another device is refused, since port names
+// move between boards.
 func (p *Plugin) candidatePorts(id string, cfg map[string]any) ([]string, error) {
-	if port, _ := cfg["port"].(string); port != "" {
-		return []string{port}, nil
+	want, isStr := cfg["port"].(string)
+	if cfg["port"] != nil && !isStr {
+		return nil, status.Error(codes.InvalidArgument, "port must be a string")
 	}
 	infos, err := p.list()
 	if err != nil {
 		return nil, err
 	}
 	for _, d := range devicesFrom(infos) {
-		if d.GetId() == id {
-			return strings.Split(d.GetProperties()["ports"], ","), nil
+		if d.GetId() != id {
+			continue
 		}
+		ports := strings.Split(d.GetProperties()["ports"], ",")
+		if want == "" {
+			return ports, nil
+		}
+		for _, name := range ports {
+			if serialio.SamePort(want, name) {
+				return []string{name}, nil
+			}
+		}
+		return nil, status.Errorf(codes.InvalidArgument, "port %s does not belong to the selected PPK2 %q (its ports are %s); drop `port` or select the other device", want, id, strings.Join(ports, ", "))
 	}
-	return nil, fmt.Errorf("ppk2 device %q not found (is it plugged in?)", id)
+	return nil, status.Errorf(codes.NotFound, "ppk2 device %q not found (is it plugged in?)", id)
 }
 
 // OpenDevice implements pluginsdk.Plugin. The PPK2 enumerates two CDC
@@ -138,12 +181,63 @@ func (p *Plugin) OpenDevice(_ context.Context, id string, cfg map[string]any) er
 	if _, ok := p.devs[id]; ok {
 		return fmt.Errorf("device %q already open", id)
 	}
-	dev, err := p.connect(id, cfg)
+	dev, err := p.connectSafe(id, cfg)
 	if err != nil {
 		return err
 	}
 	p.devs[id] = dev
 	return nil
+}
+
+// connectSafe connects and, when an earlier failure may have left the DUT
+// supply on, switches it off first. p.mu is held.
+func (p *Plugin) connectSafe(id string, cfg map[string]any) (*device, error) {
+	dev, err := p.connect(id, cfg)
+	if err != nil || !p.maybeOn[id] {
+		return dev, err
+	}
+	if err := dev.setDUTPower(false); err != nil {
+		return nil, fmt.Errorf("ppk2 %q: the DUT power may still be ON after an earlier failure and could not be switched off: %w", id, errors.Join(err, dev.port.Close()))
+	}
+	delete(p.maybeOn, id)
+	return dev, nil
+}
+
+// powerOff switches the DUT supply off after a failure. When the port of d no
+// longer works (USB reset, unplugged) it opens the device again, for at most
+// offTimeout. The PPK2 does not report its supply state: success means that
+// it took the command.
+func (p *Plugin) powerOff(d *device) error {
+	err := d.setDUTPower(false)
+	if err == nil {
+		return nil
+	}
+	d.broken.Store(true)
+	d.closePort()
+	for deadline := time.Now().Add(p.offTimeout); ; time.Sleep(min(250*time.Millisecond, p.offTimeout/4)) {
+		nd, rerr := p.connect(d.id, d.cfg)
+		if rerr == nil {
+			rerr = nd.setDUTPower(false)
+			nd.closePort()
+			if rerr == nil {
+				return nil
+			}
+		}
+		if time.Now().After(deadline) {
+			p.mu.Lock()
+			p.maybeOn[d.id] = true
+			p.mu.Unlock()
+			return fmt.Errorf("%w (also after reopening the device: %w)", err, rerr)
+		}
+	}
+}
+
+// powerOffAfter adds the outcome of powerOff to the failure err.
+func (p *Plugin) powerOffAfter(d *device, err error) error {
+	if oerr := p.powerOff(d); oerr != nil {
+		return fmt.Errorf("%w; the DUT power MAY STILL BE ON, disconnect the DUT: switching it off failed: %w", err, oerr)
+	}
+	return fmt.Errorf("%w; the DUT power was switched off", err)
 }
 
 func (p *Plugin) connect(id string, cfg map[string]any) (*device, error) {
@@ -161,9 +255,9 @@ func (p *Plugin) connect(id string, cfg map[string]any) (*device, error) {
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))
 			continue
 		}
-		dev, err := newDevice(port, name, cfg)
+		dev, err := p.newDevice(id, port, name, cfg)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", name, errors.Join(err, port.Close())))
+			errs = append(errs, fmt.Errorf("%s: %w", name, err))
 			continue
 		}
 		return dev, nil
@@ -193,8 +287,8 @@ func (p *Plugin) device(id string) (*device, error) {
 	if d.broken.Load() && !d.capturing.Load() {
 		// The port failed (unplug, USB reset). Reopen it; the device
 		// forgets nothing we need, the configuration is reapplied per capture.
-		_ = d.port.Close()
-		nd, err := p.connect(id, d.cfg)
+		d.closePort()
+		nd, err := p.connectSafe(id, d.cfg)
 		if err != nil {
 			return nil, fmt.Errorf("ppk2 %q reconnect failed: %w", id, err)
 		}
@@ -213,9 +307,11 @@ func (p *Plugin) StartCapture(ctx context.Context, req pluginsdk.CaptureRequest,
 	c, st, err := dev.startCapture(ctx, req, sink)
 	if err != nil && dev.broken.Load() {
 		// The port died since it was opened (unplug/replug): reconnect once.
-		if dev, rerr := p.device(req.DeviceID); rerr == nil {
+		dev, rerr := p.device(req.DeviceID)
+		if rerr == nil {
 			return dev.startCapture(ctx, req, sink)
 		}
+		err = fmt.Errorf("%w; %w", err, rerr)
 	}
 	return c, st, err
 }

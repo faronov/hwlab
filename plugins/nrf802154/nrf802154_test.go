@@ -2,6 +2,7 @@ package nrf802154
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -364,5 +365,26 @@ func TestTsharkStatusAndDecodePcap(t *testing.T) {
 	m := resp.GetResult().AsMap()
 	if m["frames"].(float64) != 2 || m["top_layer_counts"].(map[string]any)["zbee_nwk"].(float64) != 1 {
 		t.Errorf("decode result = %v", m)
+	}
+}
+
+// A port name that moved to another dongle must not redirect a transmission.
+func TestPortOfAnotherDeviceIsRefused(t *testing.T) {
+	p := NewWith(func() ([]usbserial.Info, error) {
+		return []usbserial.Info{{Name: "/dev/ttyACM0", VID: nordicVID, PID: snifferPID, SerialNumber: "A"},
+			{Name: "/dev/ttyACM1", VID: nordicVID, PID: snifferPID, SerialNumber: "B"}}, nil
+	}, func(name string) (usbserial.Port, error) {
+		t.Errorf("opened %s", name)
+		return nil, errors.New("not in this test")
+	}, noTshark())
+	other := map[string]any{"channel": 15.0, "port": "/dev/ttyACM1"}
+	if err := p.OpenDevice(context.Background(), "A", other); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("open: %v", err)
+	}
+	if _, _, err := p.StartCapture(context.Background(), pluginsdk.CaptureRequest{DeviceID: "A", Config: other, Clock: pluginsdk.NewClock(0)}, pluginsdk.NewTestSink(8)); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("capture: %v", err)
+	}
+	if err := p.OpenDevice(context.Background(), "B", other); err != nil {
+		t.Errorf("own port: %v", err)
 	}
 }

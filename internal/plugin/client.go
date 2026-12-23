@@ -228,6 +228,15 @@ func (p *process) ListDevices(ctx context.Context) ([]*pluginv1.Device, error) {
 	return r.GetDevices(), nil
 }
 
+func (p *process) PrepareConfig(ctx context.Context, id string, cfg map[string]any) (*pluginv1.PrepareConfigResponse, error) {
+	s, err := structpb.NewStruct(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("encode device config: %w", err)
+	}
+	r, err := p.cli.PrepareConfig(ctx, &pluginv1.PrepareConfigRequest{DeviceId: id, Config: s})
+	return r, p.wrap("prepare config", err)
+}
+
 func (p *process) OpenDevice(ctx context.Context, id string, cfg map[string]any) error {
 	s, err := structpb.NewStruct(cfg)
 	if err != nil {

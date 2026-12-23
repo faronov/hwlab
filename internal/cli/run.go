@@ -204,6 +204,19 @@ func runAdhoc(ctx context.Context, g *globals, spec app.RunSpec) (retErr error) 
 	return err
 }
 
+// ppk2Spec passes the settings on as given: which spellings mean source mode
+// and what that needs is for the plugin to say.
+func ppk2Spec(dev, mode string, mv *int, dur time.Duration, yes bool) app.RunSpec {
+	cfg := map[string]any{"mode": mode}
+	nominal := 0.0
+	if mv != nil {
+		cfg["supply_mv"] = float64(*mv)
+		nominal = float64(*mv) / 1000
+	}
+	return app.RunSpec{Name: "ppk2-capture", Duration: dur, Confirm: yes, Analysis: experiment.Analysis{NominalVoltage: nominal},
+		Devices: []experiment.DeviceSpec{{Alias: "ppk2", Plugin: "ppk2", Device: dev, Config: cfg}}}
+}
+
 func ppk2Cmd(g *globals) *cobra.Command {
 	root := &cobra.Command{Use: "ppk2", Short: "Nordic Power Profiler Kit II"}
 	var dur time.Duration
@@ -215,19 +228,15 @@ func ppk2Cmd(g *globals) *cobra.Command {
 		Short: "Capture current (and logic bits) from a PPK2",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg := map[string]any{"mode": mode}
-			nominal := 0.0
-			if mode == "source" {
-				cfg["supply_mv"] = float64(voltage)
-				nominal = float64(voltage) / 1000
+			var mv *int
+			if cmd.Flags().Changed("voltage") {
+				mv = &voltage
 			}
-			spec := app.RunSpec{Name: "ppk2-capture", Duration: dur, Confirm: yes, Analysis: experiment.Analysis{NominalVoltage: nominal},
-				Devices: []experiment.DeviceSpec{{Alias: "ppk2", Plugin: "ppk2", Device: devSel, Config: cfg}}}
-			return runAdhoc(cmd.Context(), g, spec)
+			return runAdhoc(cmd.Context(), g, ppk2Spec(devSel, mode, mv, dur, yes))
 		},
 	}
 	c.Flags().DurationVar(&dur, "duration", 10*time.Second, "capture duration")
-	c.Flags().IntVar(&voltage, "voltage", 3300, "source-meter supply voltage in mV (800-5000); sets the DUT supply")
+	c.Flags().IntVar(&voltage, "voltage", 0, "supply voltage in mV (800-5000); required in source mode, where it is applied to the DUT")
 	c.Flags().StringVar(&mode, "mode", "source", "source (PPK2 powers the DUT) or ampere (external supply)")
 	c.Flags().StringVar(&devSel, "device", "", "device serial or id when several PPK2s are attached")
 	c.Flags().BoolVar(&yes, "yes", false, "confirm applying a supply voltage to the DUT")

@@ -17,6 +17,7 @@ import (
 	"github.com/faronov/hwlab/internal/scpi"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 	"github.com/faronov/hwlab/pkg/pluginsdk"
+	"github.com/faronov/hwlab/plugins/uart"
 )
 
 func fakePlugin(t *testing.T, profile string) (*Plugin, *scpi.Fake, string) {
@@ -1141,5 +1142,20 @@ func TestTriggerTimeoutIsAnError(t *testing.T) {
 	}
 	if err := c.Wait(); err == nil {
 		t.Error("a trigger that never fired must fail the capture")
+	}
+}
+
+// oneBytePort accepts one byte per write, like a congested serial driver.
+type oneBytePort struct {
+	uart.Port
+	got []byte
+}
+
+func (o *oneBytePort) Write(p []byte) (int, error) { o.got = append(o.got, p[0]); return 1, nil }
+
+func TestSerialCommandsAreWrittenCompletely(t *testing.T) {
+	port := &oneBytePort{}
+	if err := (&serialTransport{port: port}).Write([]byte("VOLT 1.8\n")); err != nil || string(port.got) != "VOLT 1.8\n" {
+		t.Errorf("the instrument got %q, err %v", port.got, err)
 	}
 }

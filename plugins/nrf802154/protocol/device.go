@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/faronov/hwlab/internal/serialio"
 	"github.com/faronov/hwlab/internal/usbserial"
 )
 
@@ -207,7 +208,7 @@ func (d *Device) Send(cmd string) error { return d.write(cmd) }
 func (d *Device) write(cmd string) error {
 	d.wmu.Lock()
 	defer d.wmu.Unlock()
-	_, err := d.port.Write([]byte(cmd + "\r\n"))
+	_, _, err := serialio.WriteAll(d.port, []byte(cmd+"\r\n"))
 	if err != nil {
 		return fmt.Errorf("write %q: %w", cmd, err)
 	}

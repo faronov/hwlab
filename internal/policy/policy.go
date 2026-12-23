@@ -15,7 +15,8 @@ type Kind string
 
 const (
 	// KindConfig is device configuration that changes electrical state
-	// (supply voltage, DUT power) - see PluginInfo.dangerous_config_keys.
+	// (supply voltage, DUT power) - see PluginInfo.dangerous_config_keys and
+	// the PrepareConfig call.
 	KindConfig Kind = "config"
 	// KindInvoke is a capability method call marked DANGER_CONFIRM
 	// (flash, memory write, raw SCPI, power control).
@@ -30,6 +31,8 @@ type Action struct {
 	Capability string
 	Method     string
 	ConfigKeys []string
+	// Effects says what the action does, as named by the plugin.
+	Effects []string
 }
 
 func (a Action) String() string {
@@ -37,7 +40,11 @@ func (a Action) String() string {
 	case KindInvoke:
 		return fmt.Sprintf("%s.%s on %s/%s", a.Capability, a.Method, a.Plugin, a.Device)
 	default:
-		return fmt.Sprintf("configure %s/%s with %s", a.Plugin, a.Device, strings.Join(a.ConfigKeys, ", "))
+		s := fmt.Sprintf("configure %s/%s with %s", a.Plugin, a.Device, strings.Join(a.ConfigKeys, ", "))
+		if len(a.Effects) > 0 {
+			s += ": " + strings.Join(a.Effects, "; ")
+		}
+		return s
 	}
 }
 

@@ -26,6 +26,7 @@ import (
 
 	"github.com/faronov/hwlab/internal/decode"
 	"github.com/faronov/hwlab/internal/progarg"
+	"github.com/faronov/hwlab/internal/serialio"
 	"github.com/faronov/hwlab/internal/usbserial"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 	"github.com/faronov/hwlab/plugins/nrf802154/protocol"
@@ -221,20 +222,29 @@ func (p *Plugin) ListDevices(context.Context) ([]*pluginv1.Device, error) {
 	return out, nil
 }
 
-// resolvePort maps a device id (serial number, tty name) or an explicit
-// "port" config value to a serial port path.
+// resolvePort maps a device id (serial number, tty name) to its serial port.
+// A "port" config value picks one of the ports of that device; the port of
+// another device is refused, since port names move between boards.
 func (p *Plugin) resolvePort(id string, cfg map[string]any) (string, error) {
-	if s, ok := cfg["port"].(string); ok && s != "" {
-		return s, nil
+	want, isStr := cfg["port"].(string)
+	if cfg["port"] != nil && !isStr {
+		return "", status.Error(codes.InvalidArgument, "port must be a string")
 	}
 	infos, err := p.list()
 	if err != nil {
 		return "", err
 	}
+	var own []string
 	for _, i := range usbserial.Match(infos, nordicVID, "") {
 		if i.SerialNumber == id || filepath.Base(i.Name) == id || i.Name == id {
-			return i.Name, nil
+			if want == "" || serialio.SamePort(want, i.Name) {
+				return i.Name, nil
+			}
+			own = append(own, i.Name)
 		}
+	}
+	if len(own) > 0 {
+		return "", status.Errorf(codes.InvalidArgument, "port %s does not belong to the selected device %q (its port is %s); drop `port` or select the other device", want, id, strings.Join(own, ", "))
 	}
 	return "", status.Errorf(codes.NotFound, "sniffer %q not found; is it plugged in? (hwlab devices)", id)
 }
@@ -261,10 +271,16 @@ func ValidateChannel(v any) (int, error) {
 	return 0, fmt.Errorf("channel %v out of range [%d,%d]", v, MinChannel, MaxChannel)
 }
 
-// OpenDevice implements pluginsdk.Plugin; it validates configuration only.
+// OpenDevice implements pluginsdk.Plugin; it validates configuration only
+// (a given port included).
 func (p *Plugin) OpenDevice(_ context.Context, id string, cfg map[string]any) error {
 	if v, ok := cfg["channel"]; ok {
 		if _, err := ValidateChannel(v); err != nil {
+			return err
+		}
+	}
+	if _, ok := cfg["port"]; ok {
+		if _, err := p.resolvePort(id, cfg); err != nil {
 			return err
 		}
 	}

@@ -221,25 +221,16 @@ func (a *App) Target(ctx context.Context, req TargetRequest) (*TargetResult, err
 			return nil, err
 		}
 	}
-	var danger []string
-	for _, k := range info.GetDangerousConfigKeys() {
-		if _, ok := req.Config[k]; ok {
-			danger = append(danger, k)
-		}
-	}
-	if len(danger) > 0 {
-		sort.Strings(danger)
-		act := policy.Action{Kind: policy.KindConfig, Plugin: d.PluginID, Device: d.LocalID, ConfigKeys: danger}
-		if err := a.Policy.Authorize(act, req.Confirm); err != nil {
-			return nil, err
-		}
+	cfg, err := a.prepareConfig(ctx, b, d, req.Config, req.Confirm)
+	if err != nil {
+		return nil, err
 	}
 	release, err := a.useDevice(d.ID, req.Holder)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	if err := b.OpenDevice(ctx, d.LocalID, req.Config); err != nil {
+	if err := b.OpenDevice(ctx, d.LocalID, cfg); err != nil {
 		return nil, fmt.Errorf("open %s: %w", d.ID, err)
 	}
 	defer func() { _ = b.CloseDevice(context.WithoutCancel(ctx), d.LocalID) }()

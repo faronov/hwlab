@@ -666,6 +666,164 @@ func (x *ListDevicesResponse) GetDevices() []*Device {
 	return nil
 }
 
+type PrepareConfigRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	DeviceId      string                 `protobuf:"bytes,1,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
+	Config        *structpb.Struct       `protobuf:"bytes,2,opt,name=config,proto3" json:"config,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PrepareConfigRequest) Reset() {
+	*x = PrepareConfigRequest{}
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PrepareConfigRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PrepareConfigRequest) ProtoMessage() {}
+
+func (x *PrepareConfigRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PrepareConfigRequest.ProtoReflect.Descriptor instead.
+func (*PrepareConfigRequest) Descriptor() ([]byte, []int) {
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *PrepareConfigRequest) GetDeviceId() string {
+	if x != nil {
+		return x.DeviceId
+	}
+	return ""
+}
+
+func (x *PrepareConfigRequest) GetConfig() *structpb.Struct {
+	if x != nil {
+		return x.Config
+	}
+	return nil
+}
+
+type PrepareConfigResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The effective configuration: preparing it again returns the same.
+	Config        *structpb.Struct `protobuf:"bytes,1,opt,name=config,proto3" json:"config,omitempty"`
+	Dangers       []*ConfigDanger  `protobuf:"bytes,2,rep,name=dangers,proto3" json:"dangers,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PrepareConfigResponse) Reset() {
+	*x = PrepareConfigResponse{}
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PrepareConfigResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PrepareConfigResponse) ProtoMessage() {}
+
+func (x *PrepareConfigResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PrepareConfigResponse.ProtoReflect.Descriptor instead.
+func (*PrepareConfigResponse) Descriptor() ([]byte, []int) {
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *PrepareConfigResponse) GetConfig() *structpb.Struct {
+	if x != nil {
+		return x.Config
+	}
+	return nil
+}
+
+func (x *PrepareConfigResponse) GetDangers() []*ConfigDanger {
+	if x != nil {
+		return x.Dangers
+	}
+	return nil
+}
+
+// ConfigDanger is one effect of a configuration that needs confirmation.
+type ConfigDanger struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Key           string                 `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`                 // config key it comes from, e.g. "mode"
+	Description   string                 `protobuf:"bytes,2,opt,name=description,proto3" json:"description,omitempty"` // the effect, e.g. "supplies 3300 mV to the DUT"
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ConfigDanger) Reset() {
+	*x = ConfigDanger{}
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ConfigDanger) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ConfigDanger) ProtoMessage() {}
+
+func (x *ConfigDanger) ProtoReflect() protoreflect.Message {
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ConfigDanger.ProtoReflect.Descriptor instead.
+func (*ConfigDanger) Descriptor() ([]byte, []int) {
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *ConfigDanger) GetKey() string {
+	if x != nil {
+		return x.Key
+	}
+	return ""
+}
+
+func (x *ConfigDanger) GetDescription() string {
+	if x != nil {
+		return x.Description
+	}
+	return ""
+}
+
 type OpenDeviceRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	DeviceId      string                 `protobuf:"bytes,1,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
@@ -676,7 +834,7 @@ type OpenDeviceRequest struct {
 
 func (x *OpenDeviceRequest) Reset() {
 	*x = OpenDeviceRequest{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[9]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -688,7 +846,7 @@ func (x *OpenDeviceRequest) String() string {
 func (*OpenDeviceRequest) ProtoMessage() {}
 
 func (x *OpenDeviceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[9]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -701,7 +859,7 @@ func (x *OpenDeviceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OpenDeviceRequest.ProtoReflect.Descriptor instead.
 func (*OpenDeviceRequest) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{9}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *OpenDeviceRequest) GetDeviceId() string {
@@ -726,7 +884,7 @@ type OpenDeviceResponse struct {
 
 func (x *OpenDeviceResponse) Reset() {
 	*x = OpenDeviceResponse{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[10]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -738,7 +896,7 @@ func (x *OpenDeviceResponse) String() string {
 func (*OpenDeviceResponse) ProtoMessage() {}
 
 func (x *OpenDeviceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[10]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -751,7 +909,7 @@ func (x *OpenDeviceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OpenDeviceResponse.ProtoReflect.Descriptor instead.
 func (*OpenDeviceResponse) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{10}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{13}
 }
 
 type CloseDeviceRequest struct {
@@ -763,7 +921,7 @@ type CloseDeviceRequest struct {
 
 func (x *CloseDeviceRequest) Reset() {
 	*x = CloseDeviceRequest{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[11]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -775,7 +933,7 @@ func (x *CloseDeviceRequest) String() string {
 func (*CloseDeviceRequest) ProtoMessage() {}
 
 func (x *CloseDeviceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[11]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -788,7 +946,7 @@ func (x *CloseDeviceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CloseDeviceRequest.ProtoReflect.Descriptor instead.
 func (*CloseDeviceRequest) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{11}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *CloseDeviceRequest) GetDeviceId() string {
@@ -806,7 +964,7 @@ type CloseDeviceResponse struct {
 
 func (x *CloseDeviceResponse) Reset() {
 	*x = CloseDeviceResponse{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[12]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -818,7 +976,7 @@ func (x *CloseDeviceResponse) String() string {
 func (*CloseDeviceResponse) ProtoMessage() {}
 
 func (x *CloseDeviceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[12]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -831,7 +989,7 @@ func (x *CloseDeviceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CloseDeviceResponse.ProtoReflect.Descriptor instead.
 func (*CloseDeviceResponse) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{12}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{15}
 }
 
 type StartCaptureRequest struct {
@@ -853,7 +1011,7 @@ type StartCaptureRequest struct {
 
 func (x *StartCaptureRequest) Reset() {
 	*x = StartCaptureRequest{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[13]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -865,7 +1023,7 @@ func (x *StartCaptureRequest) String() string {
 func (*StartCaptureRequest) ProtoMessage() {}
 
 func (x *StartCaptureRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[13]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -878,7 +1036,7 @@ func (x *StartCaptureRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartCaptureRequest.ProtoReflect.Descriptor instead.
 func (*StartCaptureRequest) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{13}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *StartCaptureRequest) GetDeviceId() string {
@@ -934,7 +1092,7 @@ type StartCaptureResponse struct {
 
 func (x *StartCaptureResponse) Reset() {
 	*x = StartCaptureResponse{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[14]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -946,7 +1104,7 @@ func (x *StartCaptureResponse) String() string {
 func (*StartCaptureResponse) ProtoMessage() {}
 
 func (x *StartCaptureResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[14]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -959,7 +1117,7 @@ func (x *StartCaptureResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartCaptureResponse.ProtoReflect.Descriptor instead.
 func (*StartCaptureResponse) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{14}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *StartCaptureResponse) GetStartedSessionNs() int64 {
@@ -987,7 +1145,7 @@ type StreamInfo struct {
 
 func (x *StreamInfo) Reset() {
 	*x = StreamInfo{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[15]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -999,7 +1157,7 @@ func (x *StreamInfo) String() string {
 func (*StreamInfo) ProtoMessage() {}
 
 func (x *StreamInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[15]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1012,7 +1170,7 @@ func (x *StreamInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamInfo.ProtoReflect.Descriptor instead.
 func (*StreamInfo) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{15}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *StreamInfo) GetStreamId() string {
@@ -1045,7 +1203,7 @@ type StopCaptureRequest struct {
 
 func (x *StopCaptureRequest) Reset() {
 	*x = StopCaptureRequest{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[16]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1057,7 +1215,7 @@ func (x *StopCaptureRequest) String() string {
 func (*StopCaptureRequest) ProtoMessage() {}
 
 func (x *StopCaptureRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[16]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1070,7 +1228,7 @@ func (x *StopCaptureRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StopCaptureRequest.ProtoReflect.Descriptor instead.
 func (*StopCaptureRequest) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{16}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *StopCaptureRequest) GetCaptureId() string {
@@ -1081,17 +1239,21 @@ func (x *StopCaptureRequest) GetCaptureId() string {
 }
 
 type StopCaptureResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Artifacts     []*ArtifactRef         `protobuf:"bytes,1,rep,name=artifacts,proto3" json:"artifacts,omitempty"`
-	Stats         *CaptureStats          `protobuf:"bytes,2,opt,name=stats,proto3" json:"stats,omitempty"`
-	Clock         *ClockInfo             `protobuf:"bytes,3,opt,name=clock,proto3" json:"clock,omitempty"` // how the timestamps of this capture relate to true time
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Artifacts []*ArtifactRef         `protobuf:"bytes,1,rep,name=artifacts,proto3" json:"artifacts,omitempty"`
+	Stats     *CaptureStats          `protobuf:"bytes,2,opt,name=stats,proto3" json:"stats,omitempty"`
+	Clock     *ClockInfo             `protobuf:"bytes,3,opt,name=clock,proto3" json:"clock,omitempty"` // how the timestamps of this capture relate to true time
+	// Why the capture ended early or left the device in an unwanted state
+	// (e.g. a supply that could not be switched off). The core marks the run
+	// failed and keeps the data.
+	Error         string `protobuf:"bytes,4,opt,name=error,proto3" json:"error,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *StopCaptureResponse) Reset() {
 	*x = StopCaptureResponse{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[17]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1103,7 +1265,7 @@ func (x *StopCaptureResponse) String() string {
 func (*StopCaptureResponse) ProtoMessage() {}
 
 func (x *StopCaptureResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[17]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1116,7 +1278,7 @@ func (x *StopCaptureResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StopCaptureResponse.ProtoReflect.Descriptor instead.
 func (*StopCaptureResponse) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{17}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *StopCaptureResponse) GetArtifacts() []*ArtifactRef {
@@ -1138,6 +1300,13 @@ func (x *StopCaptureResponse) GetClock() *ClockInfo {
 		return x.Clock
 	}
 	return nil
+}
+
+func (x *StopCaptureResponse) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
 }
 
 // ClockInfo describes the timing quality of one capture's timestamps. It is
@@ -1164,7 +1333,7 @@ type ClockInfo struct {
 
 func (x *ClockInfo) Reset() {
 	*x = ClockInfo{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[18]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1176,7 +1345,7 @@ func (x *ClockInfo) String() string {
 func (*ClockInfo) ProtoMessage() {}
 
 func (x *ClockInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[18]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1189,7 +1358,7 @@ func (x *ClockInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClockInfo.ProtoReflect.Descriptor instead.
 func (*ClockInfo) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{18}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *ClockInfo) GetSource() string {
@@ -1268,7 +1437,7 @@ type ArtifactRef struct {
 
 func (x *ArtifactRef) Reset() {
 	*x = ArtifactRef{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[19]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1280,7 +1449,7 @@ func (x *ArtifactRef) String() string {
 func (*ArtifactRef) ProtoMessage() {}
 
 func (x *ArtifactRef) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[19]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1293,7 +1462,7 @@ func (x *ArtifactRef) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArtifactRef.ProtoReflect.Descriptor instead.
 func (*ArtifactRef) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{19}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *ArtifactRef) GetName() string {
@@ -1342,7 +1511,7 @@ type CaptureStats struct {
 
 func (x *CaptureStats) Reset() {
 	*x = CaptureStats{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[20]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1354,7 +1523,7 @@ func (x *CaptureStats) String() string {
 func (*CaptureStats) ProtoMessage() {}
 
 func (x *CaptureStats) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[20]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1367,7 +1536,7 @@ func (x *CaptureStats) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CaptureStats.ProtoReflect.Descriptor instead.
 func (*CaptureStats) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{20}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *CaptureStats) GetEvents() uint64 {
@@ -1400,7 +1569,7 @@ type StreamEventsRequest struct {
 
 func (x *StreamEventsRequest) Reset() {
 	*x = StreamEventsRequest{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[21]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1412,7 +1581,7 @@ func (x *StreamEventsRequest) String() string {
 func (*StreamEventsRequest) ProtoMessage() {}
 
 func (x *StreamEventsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[21]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1425,7 +1594,7 @@ func (x *StreamEventsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamEventsRequest.ProtoReflect.Descriptor instead.
 func (*StreamEventsRequest) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{21}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *StreamEventsRequest) GetCaptureId() string {
@@ -1447,7 +1616,7 @@ type EventBatch struct {
 
 func (x *EventBatch) Reset() {
 	*x = EventBatch{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[22]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1459,7 +1628,7 @@ func (x *EventBatch) String() string {
 func (*EventBatch) ProtoMessage() {}
 
 func (x *EventBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[22]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1472,7 +1641,7 @@ func (x *EventBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventBatch.ProtoReflect.Descriptor instead.
 func (*EventBatch) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{22}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *EventBatch) GetEvents() []*Event {
@@ -1515,7 +1684,7 @@ type Event struct {
 
 func (x *Event) Reset() {
 	*x = Event{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[23]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1527,7 +1696,7 @@ func (x *Event) String() string {
 func (*Event) ProtoMessage() {}
 
 func (x *Event) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[23]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1540,7 +1709,7 @@ func (x *Event) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Event.ProtoReflect.Descriptor instead.
 func (*Event) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{23}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *Event) GetTimestampNs() int64 {
@@ -1735,7 +1904,7 @@ type GenericPayload struct {
 
 func (x *GenericPayload) Reset() {
 	*x = GenericPayload{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[24]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1747,7 +1916,7 @@ func (x *GenericPayload) String() string {
 func (*GenericPayload) ProtoMessage() {}
 
 func (x *GenericPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[24]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1760,7 +1929,7 @@ func (x *GenericPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GenericPayload.ProtoReflect.Descriptor instead.
 func (*GenericPayload) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{24}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *GenericPayload) GetContentType() string {
@@ -1791,7 +1960,7 @@ type PowerBatch struct {
 
 func (x *PowerBatch) Reset() {
 	*x = PowerBatch{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[25]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1803,7 +1972,7 @@ func (x *PowerBatch) String() string {
 func (*PowerBatch) ProtoMessage() {}
 
 func (x *PowerBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[25]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1816,7 +1985,7 @@ func (x *PowerBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PowerBatch.ProtoReflect.Descriptor instead.
 func (*PowerBatch) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{25}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *PowerBatch) GetSamplePeriodNs() int64 {
@@ -1867,7 +2036,7 @@ type AnalogBatch struct {
 
 func (x *AnalogBatch) Reset() {
 	*x = AnalogBatch{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[26]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1879,7 +2048,7 @@ func (x *AnalogBatch) String() string {
 func (*AnalogBatch) ProtoMessage() {}
 
 func (x *AnalogBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[26]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1892,7 +2061,7 @@ func (x *AnalogBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AnalogBatch.ProtoReflect.Descriptor instead.
 func (*AnalogBatch) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{26}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *AnalogBatch) GetSamplePeriodNs() int64 {
@@ -1937,7 +2106,7 @@ type DigitalBatch struct {
 
 func (x *DigitalBatch) Reset() {
 	*x = DigitalBatch{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[27]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1949,7 +2118,7 @@ func (x *DigitalBatch) String() string {
 func (*DigitalBatch) ProtoMessage() {}
 
 func (x *DigitalBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[27]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1962,7 +2131,7 @@ func (x *DigitalBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DigitalBatch.ProtoReflect.Descriptor instead.
 func (*DigitalBatch) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{27}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *DigitalBatch) GetChannels() []string {
@@ -2023,7 +2192,7 @@ type DigitalSampled struct {
 
 func (x *DigitalSampled) Reset() {
 	*x = DigitalSampled{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[28]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2035,7 +2204,7 @@ func (x *DigitalSampled) String() string {
 func (*DigitalSampled) ProtoMessage() {}
 
 func (x *DigitalSampled) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[28]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2048,7 +2217,7 @@ func (x *DigitalSampled) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DigitalSampled.ProtoReflect.Descriptor instead.
 func (*DigitalSampled) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{28}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *DigitalSampled) GetSamplePeriodNs() int64 {
@@ -2078,7 +2247,7 @@ type DigitalEdges struct {
 
 func (x *DigitalEdges) Reset() {
 	*x = DigitalEdges{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[29]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2090,7 +2259,7 @@ func (x *DigitalEdges) String() string {
 func (*DigitalEdges) ProtoMessage() {}
 
 func (x *DigitalEdges) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[29]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2103,7 +2272,7 @@ func (x *DigitalEdges) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DigitalEdges.ProtoReflect.Descriptor instead.
 func (*DigitalEdges) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{29}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *DigitalEdges) GetInitialState() uint32 {
@@ -2143,7 +2312,7 @@ type Packet struct {
 
 func (x *Packet) Reset() {
 	*x = Packet{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[30]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2155,7 +2324,7 @@ func (x *Packet) String() string {
 func (*Packet) ProtoMessage() {}
 
 func (x *Packet) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[30]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2168,7 +2337,7 @@ func (x *Packet) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Packet.ProtoReflect.Descriptor instead.
 func (*Packet) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{30}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *Packet) GetProtocol() string {
@@ -2241,7 +2410,7 @@ type Log struct {
 
 func (x *Log) Reset() {
 	*x = Log{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[31]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2253,7 +2422,7 @@ func (x *Log) String() string {
 func (*Log) ProtoMessage() {}
 
 func (x *Log) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[31]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2266,7 +2435,7 @@ func (x *Log) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Log.ProtoReflect.Descriptor instead.
 func (*Log) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{31}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *Log) GetLevel() string {
@@ -2307,7 +2476,7 @@ type Marker struct {
 
 func (x *Marker) Reset() {
 	*x = Marker{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[32]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2319,7 +2488,7 @@ func (x *Marker) String() string {
 func (*Marker) ProtoMessage() {}
 
 func (x *Marker) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[32]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2332,7 +2501,7 @@ func (x *Marker) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Marker.ProtoReflect.Descriptor instead.
 func (*Marker) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{32}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *Marker) GetName() string {
@@ -2361,7 +2530,7 @@ type DecodedProtocolEvent struct {
 
 func (x *DecodedProtocolEvent) Reset() {
 	*x = DecodedProtocolEvent{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[33]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2373,7 +2542,7 @@ func (x *DecodedProtocolEvent) String() string {
 func (*DecodedProtocolEvent) ProtoMessage() {}
 
 func (x *DecodedProtocolEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[33]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2386,7 +2555,7 @@ func (x *DecodedProtocolEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DecodedProtocolEvent.ProtoReflect.Descriptor instead.
 func (*DecodedProtocolEvent) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{33}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *DecodedProtocolEvent) GetProtocol() string {
@@ -2428,7 +2597,7 @@ type Trigger struct {
 
 func (x *Trigger) Reset() {
 	*x = Trigger{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[34]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2440,7 +2609,7 @@ func (x *Trigger) String() string {
 func (*Trigger) ProtoMessage() {}
 
 func (x *Trigger) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[34]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2453,7 +2622,7 @@ func (x *Trigger) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Trigger.ProtoReflect.Descriptor instead.
 func (*Trigger) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{34}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *Trigger) GetName() string {
@@ -2488,7 +2657,7 @@ type DebugEvent struct {
 
 func (x *DebugEvent) Reset() {
 	*x = DebugEvent{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[35]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2500,7 +2669,7 @@ func (x *DebugEvent) String() string {
 func (*DebugEvent) ProtoMessage() {}
 
 func (x *DebugEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[35]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2513,7 +2682,7 @@ func (x *DebugEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DebugEvent.ProtoReflect.Descriptor instead.
 func (*DebugEvent) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{35}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *DebugEvent) GetKind() string {
@@ -2550,7 +2719,7 @@ type InvokeRequest struct {
 
 func (x *InvokeRequest) Reset() {
 	*x = InvokeRequest{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[36]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2562,7 +2731,7 @@ func (x *InvokeRequest) String() string {
 func (*InvokeRequest) ProtoMessage() {}
 
 func (x *InvokeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[36]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2575,7 +2744,7 @@ func (x *InvokeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InvokeRequest.ProtoReflect.Descriptor instead.
 func (*InvokeRequest) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{36}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *InvokeRequest) GetDeviceId() string {
@@ -2623,7 +2792,7 @@ type InvokeResponse struct {
 
 func (x *InvokeResponse) Reset() {
 	*x = InvokeResponse{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[37]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2635,7 +2804,7 @@ func (x *InvokeResponse) String() string {
 func (*InvokeResponse) ProtoMessage() {}
 
 func (x *InvokeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[37]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2648,7 +2817,7 @@ func (x *InvokeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InvokeResponse.ProtoReflect.Descriptor instead.
 func (*InvokeResponse) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{37}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *InvokeResponse) GetResult() *structpb.Struct {
@@ -2673,7 +2842,7 @@ type ShutdownRequest struct {
 
 func (x *ShutdownRequest) Reset() {
 	*x = ShutdownRequest{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[38]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2685,7 +2854,7 @@ func (x *ShutdownRequest) String() string {
 func (*ShutdownRequest) ProtoMessage() {}
 
 func (x *ShutdownRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[38]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2698,7 +2867,7 @@ func (x *ShutdownRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShutdownRequest.ProtoReflect.Descriptor instead.
 func (*ShutdownRequest) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{38}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{41}
 }
 
 type ShutdownResponse struct {
@@ -2709,7 +2878,7 @@ type ShutdownResponse struct {
 
 func (x *ShutdownResponse) Reset() {
 	*x = ShutdownResponse{}
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[39]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2721,7 +2890,7 @@ func (x *ShutdownResponse) String() string {
 func (*ShutdownResponse) ProtoMessage() {}
 
 func (x *ShutdownResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[39]
+	mi := &file_hwlab_plugin_v1_plugin_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2734,7 +2903,7 @@ func (x *ShutdownResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShutdownResponse.ProtoReflect.Descriptor instead.
 func (*ShutdownResponse) Descriptor() ([]byte, []int) {
-	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{39}
+	return file_hwlab_plugin_v1_plugin_proto_rawDescGZIP(), []int{42}
 }
 
 var File_hwlab_plugin_v1_plugin_proto protoreflect.FileDescriptor
@@ -2797,7 +2966,16 @@ const file_hwlab_plugin_v1_plugin_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x14\n" +
 	"\x12ListDevicesRequest\"H\n" +
 	"\x13ListDevicesResponse\x121\n" +
-	"\adevices\x18\x01 \x03(\v2\x17.hwlab.plugin.v1.DeviceR\adevices\"a\n" +
+	"\adevices\x18\x01 \x03(\v2\x17.hwlab.plugin.v1.DeviceR\adevices\"d\n" +
+	"\x14PrepareConfigRequest\x12\x1b\n" +
+	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\x12/\n" +
+	"\x06config\x18\x02 \x01(\v2\x17.google.protobuf.StructR\x06config\"\x81\x01\n" +
+	"\x15PrepareConfigResponse\x12/\n" +
+	"\x06config\x18\x01 \x01(\v2\x17.google.protobuf.StructR\x06config\x127\n" +
+	"\adangers\x18\x02 \x03(\v2\x1d.hwlab.plugin.v1.ConfigDangerR\adangers\"B\n" +
+	"\fConfigDanger\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12 \n" +
+	"\vdescription\x18\x02 \x01(\tR\vdescription\"a\n" +
 	"\x11OpenDeviceRequest\x12\x1b\n" +
 	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\x12/\n" +
 	"\x06config\x18\x02 \x01(\v2\x17.google.protobuf.StructR\x06config\"\x14\n" +
@@ -2829,11 +3007,12 @@ const file_hwlab_plugin_v1_plugin_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"3\n" +
 	"\x12StopCaptureRequest\x12\x1d\n" +
 	"\n" +
-	"capture_id\x18\x01 \x01(\tR\tcaptureId\"\xb8\x01\n" +
+	"capture_id\x18\x01 \x01(\tR\tcaptureId\"\xce\x01\n" +
 	"\x13StopCaptureResponse\x12:\n" +
 	"\tartifacts\x18\x01 \x03(\v2\x1c.hwlab.plugin.v1.ArtifactRefR\tartifacts\x123\n" +
 	"\x05stats\x18\x02 \x01(\v2\x1d.hwlab.plugin.v1.CaptureStatsR\x05stats\x120\n" +
-	"\x05clock\x18\x03 \x01(\v2\x1a.hwlab.plugin.v1.ClockInfoR\x05clock\"\xb2\x02\n" +
+	"\x05clock\x18\x03 \x01(\v2\x1a.hwlab.plugin.v1.ClockInfoR\x05clock\x12\x14\n" +
+	"\x05error\x18\x04 \x01(\tR\x05error\"\xb2\x02\n" +
 	"\tClockInfo\x12\x16\n" +
 	"\x06source\x18\x01 \x01(\tR\x06source\x12#\n" +
 	"\rresolution_ns\x18\x02 \x01(\x03R\fresolutionNs\x12 \n" +
@@ -2970,10 +3149,11 @@ const file_hwlab_plugin_v1_plugin_proto_rawDesc = "" +
 	"\x06Danger\x12\x16\n" +
 	"\x12DANGER_UNSPECIFIED\x10\x00\x12\x0f\n" +
 	"\vDANGER_SAFE\x10\x01\x12\x12\n" +
-	"\x0eDANGER_CONFIRM\x10\x022\x8f\x06\n" +
+	"\x0eDANGER_CONFIRM\x10\x022\xef\x06\n" +
 	"\x06Plugin\x12R\n" +
 	"\tHandshake\x12!.hwlab.plugin.v1.HandshakeRequest\x1a\".hwlab.plugin.v1.HandshakeResponse\x12X\n" +
-	"\vListDevices\x12#.hwlab.plugin.v1.ListDevicesRequest\x1a$.hwlab.plugin.v1.ListDevicesResponse\x12U\n" +
+	"\vListDevices\x12#.hwlab.plugin.v1.ListDevicesRequest\x1a$.hwlab.plugin.v1.ListDevicesResponse\x12^\n" +
+	"\rPrepareConfig\x12%.hwlab.plugin.v1.PrepareConfigRequest\x1a&.hwlab.plugin.v1.PrepareConfigResponse\x12U\n" +
 	"\n" +
 	"OpenDevice\x12\".hwlab.plugin.v1.OpenDeviceRequest\x1a#.hwlab.plugin.v1.OpenDeviceResponse\x12X\n" +
 	"\vCloseDevice\x12#.hwlab.plugin.v1.CloseDeviceRequest\x1a$.hwlab.plugin.v1.CloseDeviceResponse\x12[\n" +
@@ -2996,116 +3176,124 @@ func file_hwlab_plugin_v1_plugin_proto_rawDescGZIP() []byte {
 }
 
 var file_hwlab_plugin_v1_plugin_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_hwlab_plugin_v1_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 46)
+var file_hwlab_plugin_v1_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 49)
 var file_hwlab_plugin_v1_plugin_proto_goTypes = []any{
-	(Danger)(0),                  // 0: hwlab.plugin.v1.Danger
-	(*HandshakeRequest)(nil),     // 1: hwlab.plugin.v1.HandshakeRequest
-	(*HandshakeResponse)(nil),    // 2: hwlab.plugin.v1.HandshakeResponse
-	(*PluginInfo)(nil),           // 3: hwlab.plugin.v1.PluginInfo
-	(*Capability)(nil),           // 4: hwlab.plugin.v1.Capability
-	(*RuntimeRequirement)(nil),   // 5: hwlab.plugin.v1.RuntimeRequirement
-	(*MethodSpec)(nil),           // 6: hwlab.plugin.v1.MethodSpec
-	(*Device)(nil),               // 7: hwlab.plugin.v1.Device
-	(*ListDevicesRequest)(nil),   // 8: hwlab.plugin.v1.ListDevicesRequest
-	(*ListDevicesResponse)(nil),  // 9: hwlab.plugin.v1.ListDevicesResponse
-	(*OpenDeviceRequest)(nil),    // 10: hwlab.plugin.v1.OpenDeviceRequest
-	(*OpenDeviceResponse)(nil),   // 11: hwlab.plugin.v1.OpenDeviceResponse
-	(*CloseDeviceRequest)(nil),   // 12: hwlab.plugin.v1.CloseDeviceRequest
-	(*CloseDeviceResponse)(nil),  // 13: hwlab.plugin.v1.CloseDeviceResponse
-	(*StartCaptureRequest)(nil),  // 14: hwlab.plugin.v1.StartCaptureRequest
-	(*StartCaptureResponse)(nil), // 15: hwlab.plugin.v1.StartCaptureResponse
-	(*StreamInfo)(nil),           // 16: hwlab.plugin.v1.StreamInfo
-	(*StopCaptureRequest)(nil),   // 17: hwlab.plugin.v1.StopCaptureRequest
-	(*StopCaptureResponse)(nil),  // 18: hwlab.plugin.v1.StopCaptureResponse
-	(*ClockInfo)(nil),            // 19: hwlab.plugin.v1.ClockInfo
-	(*ArtifactRef)(nil),          // 20: hwlab.plugin.v1.ArtifactRef
-	(*CaptureStats)(nil),         // 21: hwlab.plugin.v1.CaptureStats
-	(*StreamEventsRequest)(nil),  // 22: hwlab.plugin.v1.StreamEventsRequest
-	(*EventBatch)(nil),           // 23: hwlab.plugin.v1.EventBatch
-	(*Event)(nil),                // 24: hwlab.plugin.v1.Event
-	(*GenericPayload)(nil),       // 25: hwlab.plugin.v1.GenericPayload
-	(*PowerBatch)(nil),           // 26: hwlab.plugin.v1.PowerBatch
-	(*AnalogBatch)(nil),          // 27: hwlab.plugin.v1.AnalogBatch
-	(*DigitalBatch)(nil),         // 28: hwlab.plugin.v1.DigitalBatch
-	(*DigitalSampled)(nil),       // 29: hwlab.plugin.v1.DigitalSampled
-	(*DigitalEdges)(nil),         // 30: hwlab.plugin.v1.DigitalEdges
-	(*Packet)(nil),               // 31: hwlab.plugin.v1.Packet
-	(*Log)(nil),                  // 32: hwlab.plugin.v1.Log
-	(*Marker)(nil),               // 33: hwlab.plugin.v1.Marker
-	(*DecodedProtocolEvent)(nil), // 34: hwlab.plugin.v1.DecodedProtocolEvent
-	(*Trigger)(nil),              // 35: hwlab.plugin.v1.Trigger
-	(*DebugEvent)(nil),           // 36: hwlab.plugin.v1.DebugEvent
-	(*InvokeRequest)(nil),        // 37: hwlab.plugin.v1.InvokeRequest
-	(*InvokeResponse)(nil),       // 38: hwlab.plugin.v1.InvokeResponse
-	(*ShutdownRequest)(nil),      // 39: hwlab.plugin.v1.ShutdownRequest
-	(*ShutdownResponse)(nil),     // 40: hwlab.plugin.v1.ShutdownResponse
-	nil,                          // 41: hwlab.plugin.v1.Capability.AttributesEntry
-	nil,                          // 42: hwlab.plugin.v1.Device.PropertiesEntry
-	nil,                          // 43: hwlab.plugin.v1.StreamInfo.AttributesEntry
-	nil,                          // 44: hwlab.plugin.v1.ArtifactRef.MetadataEntry
-	nil,                          // 45: hwlab.plugin.v1.Packet.AttributesEntry
-	nil,                          // 46: hwlab.plugin.v1.Log.AttributesEntry
-	(*structpb.Struct)(nil),      // 47: google.protobuf.Struct
+	(Danger)(0),                   // 0: hwlab.plugin.v1.Danger
+	(*HandshakeRequest)(nil),      // 1: hwlab.plugin.v1.HandshakeRequest
+	(*HandshakeResponse)(nil),     // 2: hwlab.plugin.v1.HandshakeResponse
+	(*PluginInfo)(nil),            // 3: hwlab.plugin.v1.PluginInfo
+	(*Capability)(nil),            // 4: hwlab.plugin.v1.Capability
+	(*RuntimeRequirement)(nil),    // 5: hwlab.plugin.v1.RuntimeRequirement
+	(*MethodSpec)(nil),            // 6: hwlab.plugin.v1.MethodSpec
+	(*Device)(nil),                // 7: hwlab.plugin.v1.Device
+	(*ListDevicesRequest)(nil),    // 8: hwlab.plugin.v1.ListDevicesRequest
+	(*ListDevicesResponse)(nil),   // 9: hwlab.plugin.v1.ListDevicesResponse
+	(*PrepareConfigRequest)(nil),  // 10: hwlab.plugin.v1.PrepareConfigRequest
+	(*PrepareConfigResponse)(nil), // 11: hwlab.plugin.v1.PrepareConfigResponse
+	(*ConfigDanger)(nil),          // 12: hwlab.plugin.v1.ConfigDanger
+	(*OpenDeviceRequest)(nil),     // 13: hwlab.plugin.v1.OpenDeviceRequest
+	(*OpenDeviceResponse)(nil),    // 14: hwlab.plugin.v1.OpenDeviceResponse
+	(*CloseDeviceRequest)(nil),    // 15: hwlab.plugin.v1.CloseDeviceRequest
+	(*CloseDeviceResponse)(nil),   // 16: hwlab.plugin.v1.CloseDeviceResponse
+	(*StartCaptureRequest)(nil),   // 17: hwlab.plugin.v1.StartCaptureRequest
+	(*StartCaptureResponse)(nil),  // 18: hwlab.plugin.v1.StartCaptureResponse
+	(*StreamInfo)(nil),            // 19: hwlab.plugin.v1.StreamInfo
+	(*StopCaptureRequest)(nil),    // 20: hwlab.plugin.v1.StopCaptureRequest
+	(*StopCaptureResponse)(nil),   // 21: hwlab.plugin.v1.StopCaptureResponse
+	(*ClockInfo)(nil),             // 22: hwlab.plugin.v1.ClockInfo
+	(*ArtifactRef)(nil),           // 23: hwlab.plugin.v1.ArtifactRef
+	(*CaptureStats)(nil),          // 24: hwlab.plugin.v1.CaptureStats
+	(*StreamEventsRequest)(nil),   // 25: hwlab.plugin.v1.StreamEventsRequest
+	(*EventBatch)(nil),            // 26: hwlab.plugin.v1.EventBatch
+	(*Event)(nil),                 // 27: hwlab.plugin.v1.Event
+	(*GenericPayload)(nil),        // 28: hwlab.plugin.v1.GenericPayload
+	(*PowerBatch)(nil),            // 29: hwlab.plugin.v1.PowerBatch
+	(*AnalogBatch)(nil),           // 30: hwlab.plugin.v1.AnalogBatch
+	(*DigitalBatch)(nil),          // 31: hwlab.plugin.v1.DigitalBatch
+	(*DigitalSampled)(nil),        // 32: hwlab.plugin.v1.DigitalSampled
+	(*DigitalEdges)(nil),          // 33: hwlab.plugin.v1.DigitalEdges
+	(*Packet)(nil),                // 34: hwlab.plugin.v1.Packet
+	(*Log)(nil),                   // 35: hwlab.plugin.v1.Log
+	(*Marker)(nil),                // 36: hwlab.plugin.v1.Marker
+	(*DecodedProtocolEvent)(nil),  // 37: hwlab.plugin.v1.DecodedProtocolEvent
+	(*Trigger)(nil),               // 38: hwlab.plugin.v1.Trigger
+	(*DebugEvent)(nil),            // 39: hwlab.plugin.v1.DebugEvent
+	(*InvokeRequest)(nil),         // 40: hwlab.plugin.v1.InvokeRequest
+	(*InvokeResponse)(nil),        // 41: hwlab.plugin.v1.InvokeResponse
+	(*ShutdownRequest)(nil),       // 42: hwlab.plugin.v1.ShutdownRequest
+	(*ShutdownResponse)(nil),      // 43: hwlab.plugin.v1.ShutdownResponse
+	nil,                           // 44: hwlab.plugin.v1.Capability.AttributesEntry
+	nil,                           // 45: hwlab.plugin.v1.Device.PropertiesEntry
+	nil,                           // 46: hwlab.plugin.v1.StreamInfo.AttributesEntry
+	nil,                           // 47: hwlab.plugin.v1.ArtifactRef.MetadataEntry
+	nil,                           // 48: hwlab.plugin.v1.Packet.AttributesEntry
+	nil,                           // 49: hwlab.plugin.v1.Log.AttributesEntry
+	(*structpb.Struct)(nil),       // 50: google.protobuf.Struct
 }
 var file_hwlab_plugin_v1_plugin_proto_depIdxs = []int32{
 	3,  // 0: hwlab.plugin.v1.HandshakeResponse.info:type_name -> hwlab.plugin.v1.PluginInfo
 	4,  // 1: hwlab.plugin.v1.PluginInfo.capabilities:type_name -> hwlab.plugin.v1.Capability
 	5,  // 2: hwlab.plugin.v1.PluginInfo.runtime_requirements:type_name -> hwlab.plugin.v1.RuntimeRequirement
 	6,  // 3: hwlab.plugin.v1.PluginInfo.methods:type_name -> hwlab.plugin.v1.MethodSpec
-	41, // 4: hwlab.plugin.v1.Capability.attributes:type_name -> hwlab.plugin.v1.Capability.AttributesEntry
+	44, // 4: hwlab.plugin.v1.Capability.attributes:type_name -> hwlab.plugin.v1.Capability.AttributesEntry
 	0,  // 5: hwlab.plugin.v1.MethodSpec.danger:type_name -> hwlab.plugin.v1.Danger
 	4,  // 6: hwlab.plugin.v1.Device.capabilities:type_name -> hwlab.plugin.v1.Capability
-	42, // 7: hwlab.plugin.v1.Device.properties:type_name -> hwlab.plugin.v1.Device.PropertiesEntry
+	45, // 7: hwlab.plugin.v1.Device.properties:type_name -> hwlab.plugin.v1.Device.PropertiesEntry
 	7,  // 8: hwlab.plugin.v1.ListDevicesResponse.devices:type_name -> hwlab.plugin.v1.Device
-	47, // 9: hwlab.plugin.v1.OpenDeviceRequest.config:type_name -> google.protobuf.Struct
-	47, // 10: hwlab.plugin.v1.StartCaptureRequest.config:type_name -> google.protobuf.Struct
-	16, // 11: hwlab.plugin.v1.StartCaptureResponse.streams:type_name -> hwlab.plugin.v1.StreamInfo
-	43, // 12: hwlab.plugin.v1.StreamInfo.attributes:type_name -> hwlab.plugin.v1.StreamInfo.AttributesEntry
-	20, // 13: hwlab.plugin.v1.StopCaptureResponse.artifacts:type_name -> hwlab.plugin.v1.ArtifactRef
-	21, // 14: hwlab.plugin.v1.StopCaptureResponse.stats:type_name -> hwlab.plugin.v1.CaptureStats
-	19, // 15: hwlab.plugin.v1.StopCaptureResponse.clock:type_name -> hwlab.plugin.v1.ClockInfo
-	44, // 16: hwlab.plugin.v1.ArtifactRef.metadata:type_name -> hwlab.plugin.v1.ArtifactRef.MetadataEntry
-	24, // 17: hwlab.plugin.v1.EventBatch.events:type_name -> hwlab.plugin.v1.Event
-	26, // 18: hwlab.plugin.v1.Event.power:type_name -> hwlab.plugin.v1.PowerBatch
-	27, // 19: hwlab.plugin.v1.Event.analog:type_name -> hwlab.plugin.v1.AnalogBatch
-	28, // 20: hwlab.plugin.v1.Event.digital:type_name -> hwlab.plugin.v1.DigitalBatch
-	31, // 21: hwlab.plugin.v1.Event.packet:type_name -> hwlab.plugin.v1.Packet
-	32, // 22: hwlab.plugin.v1.Event.log:type_name -> hwlab.plugin.v1.Log
-	33, // 23: hwlab.plugin.v1.Event.marker:type_name -> hwlab.plugin.v1.Marker
-	34, // 24: hwlab.plugin.v1.Event.decoded:type_name -> hwlab.plugin.v1.DecodedProtocolEvent
-	35, // 25: hwlab.plugin.v1.Event.trigger:type_name -> hwlab.plugin.v1.Trigger
-	36, // 26: hwlab.plugin.v1.Event.debug:type_name -> hwlab.plugin.v1.DebugEvent
-	25, // 27: hwlab.plugin.v1.Event.generic:type_name -> hwlab.plugin.v1.GenericPayload
-	29, // 28: hwlab.plugin.v1.DigitalBatch.sampled:type_name -> hwlab.plugin.v1.DigitalSampled
-	30, // 29: hwlab.plugin.v1.DigitalBatch.edges:type_name -> hwlab.plugin.v1.DigitalEdges
-	45, // 30: hwlab.plugin.v1.Packet.attributes:type_name -> hwlab.plugin.v1.Packet.AttributesEntry
-	46, // 31: hwlab.plugin.v1.Log.attributes:type_name -> hwlab.plugin.v1.Log.AttributesEntry
-	47, // 32: hwlab.plugin.v1.DecodedProtocolEvent.fields:type_name -> google.protobuf.Struct
-	47, // 33: hwlab.plugin.v1.InvokeRequest.args:type_name -> google.protobuf.Struct
-	47, // 34: hwlab.plugin.v1.InvokeResponse.result:type_name -> google.protobuf.Struct
-	1,  // 35: hwlab.plugin.v1.Plugin.Handshake:input_type -> hwlab.plugin.v1.HandshakeRequest
-	8,  // 36: hwlab.plugin.v1.Plugin.ListDevices:input_type -> hwlab.plugin.v1.ListDevicesRequest
-	10, // 37: hwlab.plugin.v1.Plugin.OpenDevice:input_type -> hwlab.plugin.v1.OpenDeviceRequest
-	12, // 38: hwlab.plugin.v1.Plugin.CloseDevice:input_type -> hwlab.plugin.v1.CloseDeviceRequest
-	14, // 39: hwlab.plugin.v1.Plugin.StartCapture:input_type -> hwlab.plugin.v1.StartCaptureRequest
-	17, // 40: hwlab.plugin.v1.Plugin.StopCapture:input_type -> hwlab.plugin.v1.StopCaptureRequest
-	22, // 41: hwlab.plugin.v1.Plugin.StreamEvents:input_type -> hwlab.plugin.v1.StreamEventsRequest
-	37, // 42: hwlab.plugin.v1.Plugin.Invoke:input_type -> hwlab.plugin.v1.InvokeRequest
-	39, // 43: hwlab.plugin.v1.Plugin.Shutdown:input_type -> hwlab.plugin.v1.ShutdownRequest
-	2,  // 44: hwlab.plugin.v1.Plugin.Handshake:output_type -> hwlab.plugin.v1.HandshakeResponse
-	9,  // 45: hwlab.plugin.v1.Plugin.ListDevices:output_type -> hwlab.plugin.v1.ListDevicesResponse
-	11, // 46: hwlab.plugin.v1.Plugin.OpenDevice:output_type -> hwlab.plugin.v1.OpenDeviceResponse
-	13, // 47: hwlab.plugin.v1.Plugin.CloseDevice:output_type -> hwlab.plugin.v1.CloseDeviceResponse
-	15, // 48: hwlab.plugin.v1.Plugin.StartCapture:output_type -> hwlab.plugin.v1.StartCaptureResponse
-	18, // 49: hwlab.plugin.v1.Plugin.StopCapture:output_type -> hwlab.plugin.v1.StopCaptureResponse
-	23, // 50: hwlab.plugin.v1.Plugin.StreamEvents:output_type -> hwlab.plugin.v1.EventBatch
-	38, // 51: hwlab.plugin.v1.Plugin.Invoke:output_type -> hwlab.plugin.v1.InvokeResponse
-	40, // 52: hwlab.plugin.v1.Plugin.Shutdown:output_type -> hwlab.plugin.v1.ShutdownResponse
-	44, // [44:53] is the sub-list for method output_type
-	35, // [35:44] is the sub-list for method input_type
-	35, // [35:35] is the sub-list for extension type_name
-	35, // [35:35] is the sub-list for extension extendee
-	0,  // [0:35] is the sub-list for field type_name
+	50, // 9: hwlab.plugin.v1.PrepareConfigRequest.config:type_name -> google.protobuf.Struct
+	50, // 10: hwlab.plugin.v1.PrepareConfigResponse.config:type_name -> google.protobuf.Struct
+	12, // 11: hwlab.plugin.v1.PrepareConfigResponse.dangers:type_name -> hwlab.plugin.v1.ConfigDanger
+	50, // 12: hwlab.plugin.v1.OpenDeviceRequest.config:type_name -> google.protobuf.Struct
+	50, // 13: hwlab.plugin.v1.StartCaptureRequest.config:type_name -> google.protobuf.Struct
+	19, // 14: hwlab.plugin.v1.StartCaptureResponse.streams:type_name -> hwlab.plugin.v1.StreamInfo
+	46, // 15: hwlab.plugin.v1.StreamInfo.attributes:type_name -> hwlab.plugin.v1.StreamInfo.AttributesEntry
+	23, // 16: hwlab.plugin.v1.StopCaptureResponse.artifacts:type_name -> hwlab.plugin.v1.ArtifactRef
+	24, // 17: hwlab.plugin.v1.StopCaptureResponse.stats:type_name -> hwlab.plugin.v1.CaptureStats
+	22, // 18: hwlab.plugin.v1.StopCaptureResponse.clock:type_name -> hwlab.plugin.v1.ClockInfo
+	47, // 19: hwlab.plugin.v1.ArtifactRef.metadata:type_name -> hwlab.plugin.v1.ArtifactRef.MetadataEntry
+	27, // 20: hwlab.plugin.v1.EventBatch.events:type_name -> hwlab.plugin.v1.Event
+	29, // 21: hwlab.plugin.v1.Event.power:type_name -> hwlab.plugin.v1.PowerBatch
+	30, // 22: hwlab.plugin.v1.Event.analog:type_name -> hwlab.plugin.v1.AnalogBatch
+	31, // 23: hwlab.plugin.v1.Event.digital:type_name -> hwlab.plugin.v1.DigitalBatch
+	34, // 24: hwlab.plugin.v1.Event.packet:type_name -> hwlab.plugin.v1.Packet
+	35, // 25: hwlab.plugin.v1.Event.log:type_name -> hwlab.plugin.v1.Log
+	36, // 26: hwlab.plugin.v1.Event.marker:type_name -> hwlab.plugin.v1.Marker
+	37, // 27: hwlab.plugin.v1.Event.decoded:type_name -> hwlab.plugin.v1.DecodedProtocolEvent
+	38, // 28: hwlab.plugin.v1.Event.trigger:type_name -> hwlab.plugin.v1.Trigger
+	39, // 29: hwlab.plugin.v1.Event.debug:type_name -> hwlab.plugin.v1.DebugEvent
+	28, // 30: hwlab.plugin.v1.Event.generic:type_name -> hwlab.plugin.v1.GenericPayload
+	32, // 31: hwlab.plugin.v1.DigitalBatch.sampled:type_name -> hwlab.plugin.v1.DigitalSampled
+	33, // 32: hwlab.plugin.v1.DigitalBatch.edges:type_name -> hwlab.plugin.v1.DigitalEdges
+	48, // 33: hwlab.plugin.v1.Packet.attributes:type_name -> hwlab.plugin.v1.Packet.AttributesEntry
+	49, // 34: hwlab.plugin.v1.Log.attributes:type_name -> hwlab.plugin.v1.Log.AttributesEntry
+	50, // 35: hwlab.plugin.v1.DecodedProtocolEvent.fields:type_name -> google.protobuf.Struct
+	50, // 36: hwlab.plugin.v1.InvokeRequest.args:type_name -> google.protobuf.Struct
+	50, // 37: hwlab.plugin.v1.InvokeResponse.result:type_name -> google.protobuf.Struct
+	1,  // 38: hwlab.plugin.v1.Plugin.Handshake:input_type -> hwlab.plugin.v1.HandshakeRequest
+	8,  // 39: hwlab.plugin.v1.Plugin.ListDevices:input_type -> hwlab.plugin.v1.ListDevicesRequest
+	10, // 40: hwlab.plugin.v1.Plugin.PrepareConfig:input_type -> hwlab.plugin.v1.PrepareConfigRequest
+	13, // 41: hwlab.plugin.v1.Plugin.OpenDevice:input_type -> hwlab.plugin.v1.OpenDeviceRequest
+	15, // 42: hwlab.plugin.v1.Plugin.CloseDevice:input_type -> hwlab.plugin.v1.CloseDeviceRequest
+	17, // 43: hwlab.plugin.v1.Plugin.StartCapture:input_type -> hwlab.plugin.v1.StartCaptureRequest
+	20, // 44: hwlab.plugin.v1.Plugin.StopCapture:input_type -> hwlab.plugin.v1.StopCaptureRequest
+	25, // 45: hwlab.plugin.v1.Plugin.StreamEvents:input_type -> hwlab.plugin.v1.StreamEventsRequest
+	40, // 46: hwlab.plugin.v1.Plugin.Invoke:input_type -> hwlab.plugin.v1.InvokeRequest
+	42, // 47: hwlab.plugin.v1.Plugin.Shutdown:input_type -> hwlab.plugin.v1.ShutdownRequest
+	2,  // 48: hwlab.plugin.v1.Plugin.Handshake:output_type -> hwlab.plugin.v1.HandshakeResponse
+	9,  // 49: hwlab.plugin.v1.Plugin.ListDevices:output_type -> hwlab.plugin.v1.ListDevicesResponse
+	11, // 50: hwlab.plugin.v1.Plugin.PrepareConfig:output_type -> hwlab.plugin.v1.PrepareConfigResponse
+	14, // 51: hwlab.plugin.v1.Plugin.OpenDevice:output_type -> hwlab.plugin.v1.OpenDeviceResponse
+	16, // 52: hwlab.plugin.v1.Plugin.CloseDevice:output_type -> hwlab.plugin.v1.CloseDeviceResponse
+	18, // 53: hwlab.plugin.v1.Plugin.StartCapture:output_type -> hwlab.plugin.v1.StartCaptureResponse
+	21, // 54: hwlab.plugin.v1.Plugin.StopCapture:output_type -> hwlab.plugin.v1.StopCaptureResponse
+	26, // 55: hwlab.plugin.v1.Plugin.StreamEvents:output_type -> hwlab.plugin.v1.EventBatch
+	41, // 56: hwlab.plugin.v1.Plugin.Invoke:output_type -> hwlab.plugin.v1.InvokeResponse
+	43, // 57: hwlab.plugin.v1.Plugin.Shutdown:output_type -> hwlab.plugin.v1.ShutdownResponse
+	48, // [48:58] is the sub-list for method output_type
+	38, // [38:48] is the sub-list for method input_type
+	38, // [38:38] is the sub-list for extension type_name
+	38, // [38:38] is the sub-list for extension extendee
+	0,  // [0:38] is the sub-list for field type_name
 }
 
 func init() { file_hwlab_plugin_v1_plugin_proto_init() }
@@ -3113,7 +3301,7 @@ func file_hwlab_plugin_v1_plugin_proto_init() {
 	if File_hwlab_plugin_v1_plugin_proto != nil {
 		return
 	}
-	file_hwlab_plugin_v1_plugin_proto_msgTypes[23].OneofWrappers = []any{
+	file_hwlab_plugin_v1_plugin_proto_msgTypes[26].OneofWrappers = []any{
 		(*Event_Power)(nil),
 		(*Event_Analog)(nil),
 		(*Event_Digital)(nil),
@@ -3125,7 +3313,7 @@ func file_hwlab_plugin_v1_plugin_proto_init() {
 		(*Event_Debug)(nil),
 		(*Event_Generic)(nil),
 	}
-	file_hwlab_plugin_v1_plugin_proto_msgTypes[27].OneofWrappers = []any{
+	file_hwlab_plugin_v1_plugin_proto_msgTypes[30].OneofWrappers = []any{
 		(*DigitalBatch_Sampled)(nil),
 		(*DigitalBatch_Edges)(nil),
 	}
@@ -3135,7 +3323,7 @@ func file_hwlab_plugin_v1_plugin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_hwlab_plugin_v1_plugin_proto_rawDesc), len(file_hwlab_plugin_v1_plugin_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   46,
+			NumMessages:   49,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

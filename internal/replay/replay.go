@@ -12,6 +12,8 @@ import (
 	"math"
 	"sync"
 
+	"google.golang.org/protobuf/types/known/structpb"
+
 	"github.com/faronov/hwlab/internal/session"
 	"github.com/faronov/hwlab/internal/timeline"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
@@ -76,6 +78,15 @@ func (b *Backend) hasDevice(id string) bool {
 		}
 	}
 	return false
+}
+
+// PrepareConfig implements plugin.Backend: a replay has no hardware effects.
+func (b *Backend) PrepareConfig(_ context.Context, _ string, cfg map[string]any) (*pluginv1.PrepareConfigResponse, error) {
+	s, err := structpb.NewStruct(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("replay: config: %w", err)
+	}
+	return &pluginv1.PrepareConfigResponse{Config: s}, nil
 }
 
 func (b *Backend) OpenDevice(_ context.Context, id string, _ map[string]any) error {

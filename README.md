@@ -128,8 +128,11 @@ bin/hwlab sniffer capture --channel 15 --duration 60s      # pcapng + timeline p
 
 A supply voltage is a *dangerous* setting and needs `--yes` (see
 [Safety](#safety)). In `ampere` mode the PPK2 never drives the DUT supply. In
-`source` mode a capture that switched the DUT supply on switches it off again
-when it ends; set `keep_dut_power: true` in the device config to keep it on.
+`source` mode the voltage is never assumed (`--voltage`, or `supply_mv` in an
+experiment, in mV) and a capture that switched the DUT supply on switches it off
+again when it ends; set `keep_dut_power: true` in the device config to keep it on
+after a capture that succeeded. When anything fails after the power-on the
+supply is switched off in any case, and the error says whether that worked.
 
 ### 3. Experiment
 
@@ -232,7 +235,9 @@ and plot 10–18 ms."*
 Plugins declare which configuration keys and methods are dangerous (for
 example the PPK2 supply voltage or `PowerSource.set_voltage`). The policy layer
 refuses them unless the caller confirmed: `--yes` on the CLI,
-`confirm: true` on MCP. Plugins must also bound their own parameters.
+`confirm: true` on MCP. What has to be confirmed is what the configuration
+does, defaults and aliases included, as the plugin describes it
+([ADR 0047](docs/adr/0047-effective-configuration.md)). Plugins must also bound their own parameters.
 Undeclared plugin methods are refused. Details:
 [ADR 0004](docs/adr/0004-policy-and-confirmation.md).
 

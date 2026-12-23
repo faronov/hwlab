@@ -51,6 +51,35 @@ type Plugin interface {
 	Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (*pluginv1.InvokeResponse, error)
 }
 
+// ConfigPreparer is implemented by plugins whose configuration can be
+// dangerous through its values, defaults or aliases and not only through the
+// presence of a key: a power supply whose "mode: source" energizes the target.
+// PrepareConfig must not touch the device. It validates cfg, and returns the
+// configuration the plugin will really use together with every effect the user
+// has to confirm. Preparing the returned configuration again must return the
+// same. Without it, the keys declared in PluginInfo.dangerous_config_keys that
+// are present in cfg are the dangers.
+type ConfigPreparer interface {
+	PrepareConfig(ctx context.Context, deviceID string, cfg map[string]any) (*PreparedConfig, error)
+}
+
+// PreparedConfig is the result of ConfigPreparer.PrepareConfig.
+type PreparedConfig struct {
+	Config  map[string]any
+	Dangers []*pluginv1.ConfigDanger
+}
+
+// DeclaredDangers lists the keys of cfg the plugin declares dangerous.
+func DeclaredDangers(info *pluginv1.PluginInfo, cfg map[string]any) []*pluginv1.ConfigDanger {
+	var out []*pluginv1.ConfigDanger
+	for _, k := range info.GetDangerousConfigKeys() {
+		if _, ok := cfg[k]; ok {
+			out = append(out, &pluginv1.ConfigDanger{Key: k})
+		}
+	}
+	return out
+}
+
 // Clock converts the plugin monotonic clock to session timeline nanoseconds.
 // Go's time.Now carries a monotonic reading, so differences are immune to
 // wall-clock steps.

@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/faronov/hwlab/internal/serialio"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 	"github.com/faronov/hwlab/pkg/pluginsdk"
 )
@@ -145,29 +146,38 @@ func (p *Plugin) ListDevices(context.Context) ([]*pluginv1.Device, error) {
 
 func argErr(err error) error { return status.Error(codes.InvalidArgument, err.Error()) }
 
-// resolve finds the port path of a device id. A "path" config key or an
-// absolute id selects any port, including virtual ones (pty, socat).
+// resolve finds the port path of a device id. A "path" config key must name
+// the port of that device: port names move between boards, so any other path is
+// refused. Ports the OS does not enumerate (pty, socat) are registered in
+// ExtraPortsEnv and are devices of their own.
 func (p *Plugin) resolve(id string, cfg map[string]any) (string, error) {
+	want := ""
 	if v, ok := cfg["path"]; ok {
-		s, isStr := v.(string)
-		if !isStr || s == "" {
+		if want, ok = v.(string); !ok || want == "" {
 			return "", argErr(errors.New("path must be a non-empty string"))
 		}
-		return s, nil
 	}
 	infos, err := p.list()
 	if err != nil {
 		return "", status.Error(codes.Unavailable, err.Error())
 	}
+	path := ""
 	for _, i := range infos {
 		if i.ID() == id || i.Path == id {
-			return i.Path, nil
+			path = i.Path
+			break
 		}
 	}
-	if filepath.IsAbs(id) {
-		return id, nil
+	if path == "" && filepath.IsAbs(id) {
+		path = id
 	}
-	return "", status.Errorf(codes.NotFound, "serial port %q not found (try `hwlab devices`, or pass path: /dev/...)", id)
+	switch {
+	case path == "":
+		return "", status.Errorf(codes.NotFound, "serial port %q not found (try `hwlab devices`; register a virtual port with %s=name=/dev/...)", id, ExtraPortsEnv)
+	case want != "" && !serialio.SamePort(want, path):
+		return "", argErr(fmt.Errorf("path %s is not the port of the selected device %q (%s); select the device of that port, or register a virtual port with %s=name=%s", want, id, path, ExtraPortsEnv, want))
+	}
+	return path, nil
 }
 
 func openErr(path string, err error) error {
@@ -559,13 +569,9 @@ func (p *Plugin) write(id string, args map[string]any, binary []byte) (_ map[str
 	if cap != nil {
 		at = cap.clock.Now()
 	}
-	written := 0
-	for written < len(data) {
-		n, err := port.Write(data[written:])
-		written += n
-		if err != nil {
-			return nil, status.Errorf(codes.Unavailable, "serial write after %d of %d bytes: %v", written, len(data), err)
-		}
+	written, _, err := serialio.WriteAll(port, data)
+	if err != nil {
+		return nil, status.Errorf(codes.Unavailable, "serial write after %d of %d bytes: %v", written, len(data), err)
 	}
 	if cap != nil {
 		cap.txEvent(data, at)

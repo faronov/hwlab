@@ -106,6 +106,7 @@ func TestRealPortFramingAndFlowControlOnPTY(t *testing.T) {
 // master side plays the attached device.
 func TestPluginOverPTY(t *testing.T) {
 	master, slave := openPTY(t)
+	t.Setenv(ExtraPortsEnv, "pty="+slave)
 	p := New()
 	ctx := context.Background()
 	if err := p.OpenDevice(ctx, "pty", map[string]any{"path": slave, "baud": 115200.0}); err != nil {

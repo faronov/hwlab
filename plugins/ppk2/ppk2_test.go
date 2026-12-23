@@ -237,7 +237,7 @@ func TestCaptureSwitchesDUTSupplyOffAtEnd(t *testing.T) {
 
 func TestKeepDUTPowerLeavesSupplyOn(t *testing.T) {
 	p, sim := newSim()
-	runCapture(t, p, map[string]any{"mode": "source", "keep_dut_power": true})
+	runCapture(t, p, map[string]any{"mode": "source", "supply_mv": float64(3300), "keep_dut_power": true})
 	if got := sim.lastDUT(); got != 1 {
 		t.Errorf("last DUT power command = %d, want 1 (kept on)", got)
 	}

@@ -16,6 +16,10 @@ var ErrCrashed = errors.New("plugin process crashed")
 type Backend interface {
 	Info() *pluginv1.PluginInfo
 	ListDevices(ctx context.Context) ([]*pluginv1.Device, error)
+	// PrepareConfig returns the effective device configuration and its
+	// dangerous effects without touching the device. A plugin built before
+	// this call fails with the gRPC code Unimplemented.
+	PrepareConfig(ctx context.Context, deviceID string, cfg map[string]any) (*pluginv1.PrepareConfigResponse, error)
 	OpenDevice(ctx context.Context, deviceID string, cfg map[string]any) error
 	CloseDevice(ctx context.Context, deviceID string) error
 	StartCapture(ctx context.Context, req *pluginv1.StartCaptureRequest) (*pluginv1.StartCaptureResponse, error)

@@ -33,7 +33,7 @@ not a calibration check.
 ## Changes made because of the hardware work
 
 - **DUT supply is switched off when a capture that switched it on ends**
-  (`keep_dut_power: true` opts out). Previously it stayed on after stop.
+  (`keep_dut_power: true` opts out, except after a failure). Previously it stayed on after stop.
   Voltage and power-on remain explicit, confirmed operations.
 - **Reconnect**: a failed port marks the device broken; the next call reopens
   it, and `StartCapture` retries once with a fresh connection.

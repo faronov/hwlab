@@ -8,6 +8,8 @@ import (
 	"hash/crc32"
 	"io"
 	"time"
+
+	"github.com/faronov/hwlab/internal/serialio"
 )
 
 // SLIP framing (RFC 1055) as used by the nRF5 SDK serial DFU transport.
@@ -151,7 +153,7 @@ func (c *Client) timeout() time.Duration {
 func (c *Client) send(msg []byte) error {
 	enc := SlipEncode(msg)
 	start := time.Now()
-	n, writes, err := writeAll(c.Port, enc)
+	n, writes, err := serialio.WriteAll(c.Port, enc)
 	note := fmt.Sprintf("op=0x%02X slip=%d wrote=%d in %s", msg[0], len(enc), n, time.Since(start).Round(time.Microsecond))
 	if writes > 1 {
 		note += fmt.Sprintf(" (%d writes)", writes)
@@ -162,27 +164,6 @@ func (c *Client) send(msg []byte) error {
 	}
 	c.Trace.add("tx", msg, note)
 	return err
-}
-
-// writeAll writes the whole frame. A serial port may accept only part of a
-// large write (macOS USB CDC returned 1024 of a 1028-byte frame), so short
-// writes continue with the rest; a write that makes no progress fails.
-func writeAll(w io.Writer, p []byte) (n, writes int, err error) {
-	for n < len(p) {
-		m, werr := w.Write(p[n:])
-		writes++
-		if m < 0 || m > len(p)-n {
-			return n, writes, fmt.Errorf("port reported %d bytes written of %d", m, len(p)-n)
-		}
-		n += m
-		if werr != nil {
-			return n, writes, werr
-		}
-		if m == 0 {
-			return n, writes, io.ErrShortWrite
-		}
-	}
-	return n, writes, nil
 }
 
 func (c *Client) recv(ctx context.Context, wait time.Duration) ([]byte, error) {

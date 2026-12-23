@@ -47,8 +47,9 @@ Defined in `proto/hwlab/plugin/v1/plugin.proto` (`ProtocolVersion` = 1):
 |---|---|
 | `Handshake` | protocol version, `PluginInfo`: id, version, capabilities, declared `MethodSpec`s with `Danger` level, `dangerous_config_keys` |
 | `ListDevices` | discovery; devices carry capabilities and properties |
+| `PrepareConfig` | what a device configuration really does, without touching the device: the effective values and every dangerous effect; the core authorises these and opens the device with the returned configuration ([ADR 0047](docs/adr/0047-effective-configuration.md)) |
 | `OpenDevice` / `CloseDevice` | acquire/release hardware with configuration (`google.protobuf.Struct`) |
-| `StartCapture` / `StopCapture` | begin a capture with `session_time_ns`, optional `duration_ns`, `artifact_dir`; stop returns `StopCaptureResponse` with stats and artifacts |
+| `StartCapture` / `StopCapture` | begin a capture with `session_time_ns`, optional `duration_ns`, `artifact_dir`; stop returns `StopCaptureResponse` with stats, artifacts and the error that ended the capture early or left the device in an unwanted state |
 | `StreamEvents` | server stream of `EventBatch` for one capture; gRPC flow control provides backpressure |
 | `Invoke` | declared capability methods (`PowerSource.set_voltage`, …) |
 | `Shutdown` | graceful exit |

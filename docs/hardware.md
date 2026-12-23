@@ -373,8 +373,9 @@ never open ports themselves.
 
 - `hwlab devices` lists every port as `uart/<basename>` (`ttyACM0`, `ttyUSB0`,
   `cu.usbmodem…`). Ports the OS does not enumerate (pty, `socat`, rfcomm) can
-  be offered with `HWLAB_UART_EXTRA_PORTS=name=/dev/pts/5`, or by setting the
-  `path` config key.
+  be offered with `HWLAB_UART_EXTRA_PORTS=name=/dev/pts/5`. The `path` config key
+  only confirms the port of the selected device (a `/dev/serial/by-id` link
+  works too); the port of another device is refused.
 - Config: `baud`, `data_bits` 5-8, `parity` none/even/odd/mark/space,
   `stop_bits` 1/1.5/2, `flow_control` none/rtscts/xonxoff (Linux/macOS),
   `lines: true` for one log event per text line, `idle_gap_ms`,

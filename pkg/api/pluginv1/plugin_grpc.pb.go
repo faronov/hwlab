@@ -28,15 +28,16 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	Plugin_Handshake_FullMethodName    = "/hwlab.plugin.v1.Plugin/Handshake"
-	Plugin_ListDevices_FullMethodName  = "/hwlab.plugin.v1.Plugin/ListDevices"
-	Plugin_OpenDevice_FullMethodName   = "/hwlab.plugin.v1.Plugin/OpenDevice"
-	Plugin_CloseDevice_FullMethodName  = "/hwlab.plugin.v1.Plugin/CloseDevice"
-	Plugin_StartCapture_FullMethodName = "/hwlab.plugin.v1.Plugin/StartCapture"
-	Plugin_StopCapture_FullMethodName  = "/hwlab.plugin.v1.Plugin/StopCapture"
-	Plugin_StreamEvents_FullMethodName = "/hwlab.plugin.v1.Plugin/StreamEvents"
-	Plugin_Invoke_FullMethodName       = "/hwlab.plugin.v1.Plugin/Invoke"
-	Plugin_Shutdown_FullMethodName     = "/hwlab.plugin.v1.Plugin/Shutdown"
+	Plugin_Handshake_FullMethodName     = "/hwlab.plugin.v1.Plugin/Handshake"
+	Plugin_ListDevices_FullMethodName   = "/hwlab.plugin.v1.Plugin/ListDevices"
+	Plugin_PrepareConfig_FullMethodName = "/hwlab.plugin.v1.Plugin/PrepareConfig"
+	Plugin_OpenDevice_FullMethodName    = "/hwlab.plugin.v1.Plugin/OpenDevice"
+	Plugin_CloseDevice_FullMethodName   = "/hwlab.plugin.v1.Plugin/CloseDevice"
+	Plugin_StartCapture_FullMethodName  = "/hwlab.plugin.v1.Plugin/StartCapture"
+	Plugin_StopCapture_FullMethodName   = "/hwlab.plugin.v1.Plugin/StopCapture"
+	Plugin_StreamEvents_FullMethodName  = "/hwlab.plugin.v1.Plugin/StreamEvents"
+	Plugin_Invoke_FullMethodName        = "/hwlab.plugin.v1.Plugin/Invoke"
+	Plugin_Shutdown_FullMethodName      = "/hwlab.plugin.v1.Plugin/Shutdown"
 )
 
 // PluginClient is the client API for Plugin service.
@@ -46,6 +47,14 @@ type PluginClient interface {
 	// Handshake negotiates the protocol version and returns plugin metadata.
 	Handshake(ctx context.Context, in *HandshakeRequest, opts ...grpc.CallOption) (*HandshakeResponse, error)
 	ListDevices(ctx context.Context, in *ListDevicesRequest, opts ...grpc.CallOption) (*ListDevicesResponse, error)
+	// PrepareConfig says what a device configuration really does, without
+	// touching the device: it validates it, fills in the defaults, resolves
+	// aliases and names every dangerous effect. The core authorises these
+	// effects and passes the returned configuration to OpenDevice and
+	// StartCapture. Plugins built before this call answer Unimplemented; the
+	// core then asks for confirmation of any configuration of a plugin that
+	// declares dangerous_config_keys.
+	PrepareConfig(ctx context.Context, in *PrepareConfigRequest, opts ...grpc.CallOption) (*PrepareConfigResponse, error)
 	OpenDevice(ctx context.Context, in *OpenDeviceRequest, opts ...grpc.CallOption) (*OpenDeviceResponse, error)
 	CloseDevice(ctx context.Context, in *CloseDeviceRequest, opts ...grpc.CallOption) (*CloseDeviceResponse, error)
 	// StartCapture arms and starts a capture on an opened device. Events are
@@ -86,6 +95,16 @@ func (c *pluginClient) ListDevices(ctx context.Context, in *ListDevicesRequest, 
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListDevicesResponse)
 	err := c.cc.Invoke(ctx, Plugin_ListDevices_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginClient) PrepareConfig(ctx context.Context, in *PrepareConfigRequest, opts ...grpc.CallOption) (*PrepareConfigResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PrepareConfigResponse)
+	err := c.cc.Invoke(ctx, Plugin_PrepareConfig_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -178,6 +197,14 @@ type PluginServer interface {
 	// Handshake negotiates the protocol version and returns plugin metadata.
 	Handshake(context.Context, *HandshakeRequest) (*HandshakeResponse, error)
 	ListDevices(context.Context, *ListDevicesRequest) (*ListDevicesResponse, error)
+	// PrepareConfig says what a device configuration really does, without
+	// touching the device: it validates it, fills in the defaults, resolves
+	// aliases and names every dangerous effect. The core authorises these
+	// effects and passes the returned configuration to OpenDevice and
+	// StartCapture. Plugins built before this call answer Unimplemented; the
+	// core then asks for confirmation of any configuration of a plugin that
+	// declares dangerous_config_keys.
+	PrepareConfig(context.Context, *PrepareConfigRequest) (*PrepareConfigResponse, error)
 	OpenDevice(context.Context, *OpenDeviceRequest) (*OpenDeviceResponse, error)
 	CloseDevice(context.Context, *CloseDeviceRequest) (*CloseDeviceResponse, error)
 	// StartCapture arms and starts a capture on an opened device. Events are
@@ -209,6 +236,9 @@ func (UnimplementedPluginServer) Handshake(context.Context, *HandshakeRequest) (
 }
 func (UnimplementedPluginServer) ListDevices(context.Context, *ListDevicesRequest) (*ListDevicesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListDevices not implemented")
+}
+func (UnimplementedPluginServer) PrepareConfig(context.Context, *PrepareConfigRequest) (*PrepareConfigResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method PrepareConfig not implemented")
 }
 func (UnimplementedPluginServer) OpenDevice(context.Context, *OpenDeviceRequest) (*OpenDeviceResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method OpenDevice not implemented")
@@ -284,6 +314,24 @@ func _Plugin_ListDevices_Handler(srv interface{}, ctx context.Context, dec func(
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(PluginServer).ListDevices(ctx, req.(*ListDevicesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Plugin_PrepareConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PrepareConfigRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServer).PrepareConfig(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Plugin_PrepareConfig_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServer).PrepareConfig(ctx, req.(*PrepareConfigRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -421,6 +469,10 @@ var Plugin_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListDevices",
 			Handler:    _Plugin_ListDevices_Handler,
+		},
+		{
+			MethodName: "PrepareConfig",
+			Handler:    _Plugin_PrepareConfig_Handler,
 		},
 		{
 			MethodName: "OpenDevice",

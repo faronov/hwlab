@@ -108,6 +108,7 @@ type runTarget struct {
 	streamErr error
 	startedNs int64
 	opened    bool
+	requested bool // a start was sent: the plugin may be capturing
 	declared  map[string]*pluginv1.StreamInfo
 }
 
@@ -168,7 +169,7 @@ func Start(parent context.Context, sess *session.Session, targets []Target, opts
 		})
 	}
 	if err := g.Wait(); err != nil {
-		r.abort()
+		err = errors.Join(err, r.abort())
 		for i, t := range r.controls {
 			if opened[i].Load() {
 				_ = t.Backend.CloseDevice(context.Background(), t.DeviceID)
@@ -203,6 +204,7 @@ func Start(parent context.Context, sess *session.Session, targets []Target, opts
 			} else {
 				req.Config = cfg
 			}
+			t.requested = true
 			resp, err := t.Backend.StartCapture(gctx, req)
 			if err != nil {
 				return fmt.Errorf("start capture %s: %w", t.Alias, err)
@@ -219,7 +221,7 @@ func Start(parent context.Context, sess *session.Session, targets []Target, opts
 	}
 	close(barrier)
 	if err := g.Wait(); err != nil {
-		r.abort()
+		err = errors.Join(err, r.abort())
 		r.closeControls(context.Background())
 		return nil, err
 	}
@@ -395,18 +397,38 @@ func (r *Run) addEvent(e timeline.Event) {
 	r.events.Add(1)
 }
 
-func (r *Run) abort() {
+// abortTimeout bounds the cleanup of a failed start (a power supply that has
+// to be reopened to switch it off takes a few seconds).
+const abortTimeout = 15 * time.Second
+
+// abort stops every capture that was asked to start, also one that never
+// answered, closes the devices and returns what a plugin reports as left in
+// an unwanted state.
+func (r *Run) abort() error {
 	r.cancel()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), abortTimeout)
 	defer cancel()
-	for _, t := range r.targets {
-		if t.capture.ID != "" {
-			_, _ = t.Backend.StopCapture(ctx, t.Alias)
-		}
-		if t.opened {
-			_ = t.Backend.CloseDevice(ctx, t.DeviceID)
-		}
+	errs := make([]error, len(r.targets))
+	var wg sync.WaitGroup
+	for i, t := range r.targets {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if t.requested {
+				res, err := t.Backend.StopCapture(ctx, t.Alias)
+				if msg := res.GetError(); msg != "" {
+					errs[i] = fmt.Errorf("stop %s: %s", t.Alias, msg)
+				} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					errs[i] = fmt.Errorf("stop %s: %w", t.Alias, err)
+				}
+			}
+			if t.opened {
+				_ = t.Backend.CloseDevice(ctx, t.DeviceID)
+			}
+		}()
 	}
+	wg.Wait()
+	return errors.Join(errs...)
 }
 
 // Stop ends all captures, collects artifacts, closes devices and finalises
@@ -439,6 +461,9 @@ func (r *Run) stop(ctx context.Context) error {
 				return
 			}
 			results[i] = res
+			if msg := res.GetError(); msg != "" {
+				addErr(fmt.Errorf("capture %s: %s", t.Alias, msg))
+			}
 		}()
 	}
 	wg.Wait()

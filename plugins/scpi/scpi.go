@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/faronov/hwlab/internal/scpi"
+	"github.com/faronov/hwlab/internal/serialio"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 	"github.com/faronov/hwlab/plugins/uart"
 )
@@ -182,7 +183,7 @@ type serialTransport struct {
 }
 
 func (s *serialTransport) Write(p []byte) error {
-	_, err := s.port.Write(p)
+	_, _, err := serialio.WriteAll(s.port, p)
 	return err
 }
 

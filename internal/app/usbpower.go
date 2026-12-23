@@ -516,17 +516,9 @@ func (a *App) usbPowerCycle(ctx context.Context, req TargetRequest) (*TargetResu
 	if err := a.Policy.Authorize(act, req.Confirm); err != nil {
 		return res, err
 	}
-	var danger []string
-	for _, k := range b.Info().GetDangerousConfigKeys() {
-		if _, ok := req.Config[k]; ok {
-			danger = append(danger, k)
-		}
-	}
-	if len(danger) > 0 {
-		sort.Strings(danger)
-		if err := a.Policy.Authorize(policy.Action{Kind: policy.KindConfig, Plugin: pp.hub.PluginID, Device: pp.hub.LocalID, ConfigKeys: danger}, req.Confirm); err != nil {
-			return res, err
-		}
+	cfg, err := a.prepareConfig(ctx, b, pp.hub, req.Config, req.Confirm)
+	if err != nil {
+		return res, err
 	}
 	if err := a.prepareArgs(spec, &args, req.ConfineFiles); err != nil {
 		return res, err
@@ -544,7 +536,7 @@ func (a *App) usbPowerCycle(ctx context.Context, req TargetRequest) (*TargetResu
 		}
 		defer release()
 	}
-	if err := b.OpenDevice(ctx, pp.hub.LocalID, req.Config); err != nil {
+	if err := b.OpenDevice(ctx, pp.hub.LocalID, cfg); err != nil {
 		return res, fmt.Errorf("open %s: %w", pp.hub.ID, err)
 	}
 	defer func() { _ = b.CloseDevice(context.WithoutCancel(ctx), pp.hub.LocalID) }()

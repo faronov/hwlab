@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 )
@@ -160,6 +161,22 @@ func (s *server) ListDevices(ctx context.Context, _ *pluginv1.ListDevicesRequest
 	return &pluginv1.ListDevicesResponse{Devices: devs}, nil
 }
 
+func (s *server) PrepareConfig(ctx context.Context, req *pluginv1.PrepareConfigRequest) (*pluginv1.PrepareConfigResponse, error) {
+	cfg := structToMap(req.GetConfig())
+	pc := &PreparedConfig{Config: cfg, Dangers: DeclaredDangers(s.p.Info(), cfg)}
+	if p, ok := s.p.(ConfigPreparer); ok {
+		var err error
+		if pc, err = p.PrepareConfig(ctx, req.GetDeviceId(), cfg); err != nil {
+			return nil, toStatus(err)
+		}
+	}
+	out, err := structpb.NewStruct(pc.Config)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "encode prepared config: %v", err)
+	}
+	return &pluginv1.PrepareConfigResponse{Config: out, Dangers: pc.Dangers}, nil
+}
+
 func (s *server) OpenDevice(ctx context.Context, req *pluginv1.OpenDeviceRequest) (*pluginv1.OpenDeviceResponse, error) {
 	if err := s.p.OpenDevice(ctx, req.GetDeviceId(), structToMap(req.GetConfig())); err != nil {
 		return nil, toStatus(err)
@@ -174,34 +191,50 @@ func (s *server) CloseDevice(ctx context.Context, req *pluginv1.CloseDeviceReque
 	return &pluginv1.CloseDeviceResponse{}, nil
 }
 
-func (s *server) StartCapture(_ context.Context, req *pluginv1.StartCaptureRequest) (*pluginv1.StartCaptureResponse, error) {
+func (s *server) StartCapture(ctx context.Context, req *pluginv1.StartCaptureRequest) (*pluginv1.StartCaptureResponse, error) {
 	clock := NewClock(req.GetSessionTimeNs())
 	id := req.GetCaptureId()
 	if id == "" {
 		return nil, status.Error(codes.InvalidArgument, "capture_id required")
 	}
+	cctx, cancel := context.WithCancel(s.baseCtx)
+	sink := newSink(DefaultSinkDepth)
+	// Registered before the hardware is touched, so that StopCapture and
+	// shutdown reach a capture that is still starting.
+	st := &captureState{cancel: cancel, sink: sink, done: make(chan struct{})}
 	s.mu.Lock()
 	if _, ok := s.captures[id]; ok {
 		s.mu.Unlock()
+		cancel()
 		return nil, status.Error(codes.AlreadyExists, errCaptureExists.Error())
 	}
+	s.captures[id] = st
 	s.mu.Unlock()
-
-	cctx, cancel := context.WithCancel(s.baseCtx)
-	sink := newSink(DefaultSinkDepth)
+	forget := func() {
+		s.mu.Lock()
+		if s.captures[id] == st {
+			delete(s.captures, id)
+		}
+		s.mu.Unlock()
+	}
+	started := false
+	defer func() { // also after a panic in the plugin
+		if !started {
+			cancel()
+			forget()
+			close(st.done)
+		}
+	}()
 	cr := CaptureRequest{
 		DeviceID: req.GetDeviceId(), CaptureID: id, Config: structToMap(req.GetConfig()),
 		Duration: time.Duration(req.GetDurationNs()), ArtifactDir: req.GetArtifactDir(), Clock: clock,
 	}
 	capture, start, err := s.p.StartCapture(cctx, cr, sink)
 	if err != nil {
-		cancel()
+		st.err = err
 		return nil, toStatus(err)
 	}
-	st := &captureState{cancel: cancel, sink: sink, done: make(chan struct{})}
-	s.mu.Lock()
-	s.captures[id] = st
-	s.mu.Unlock()
+	started = true
 
 	if cr.Duration > 0 {
 		timer := time.AfterFunc(cr.Duration, cancel)
@@ -213,6 +246,18 @@ func (s *server) StartCapture(_ context.Context, req *pluginv1.StartCaptureReque
 		st.result = capture.Result()
 		sink.close()
 	}()
+	if ctx.Err() != nil {
+		// The core gave up on this start (another device of the run failed)
+		// and may never stop the capture: end it here, or the device stays
+		// armed or powered.
+		cancel()
+		<-st.done
+		forget()
+		if msg := st.result.GetError(); msg != "" {
+			s.log.Error("abandoned capture ended with an error", "capture", id, "err", msg)
+		}
+		return nil, status.FromContextError(ctx.Err()).Err()
+	}
 
 	resp := &pluginv1.StartCaptureResponse{StartedSessionNs: clock.Now()}
 	if start != nil {
@@ -235,7 +280,9 @@ func (s *server) StopCapture(ctx context.Context, req *pluginv1.StopCaptureReque
 		return nil, ctx.Err()
 	}
 	s.mu.Lock()
-	delete(s.captures, req.GetCaptureId())
+	if s.captures[req.GetCaptureId()] == st {
+		delete(s.captures, req.GetCaptureId())
+	}
 	s.mu.Unlock()
 	if st.err != nil && ctx.Err() == nil && st.result == nil {
 		return nil, toStatus(st.err)

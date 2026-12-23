@@ -8,6 +8,8 @@ import (
 	"net"
 	"sync"
 	"time"
+
+	"github.com/faronov/hwlab/internal/serialio"
 )
 
 // Exchange is the raw record of one request/response round trip.
@@ -81,7 +83,7 @@ func (t *RTU) RoundTrip(ctx context.Context, unit byte, pdu []byte) (*Exchange, 
 	}
 	ex := &Exchange{ReqADU: EncodeRTU(unit, pdu)}
 	ex.Sent = time.Now()
-	if _, err := t.port.Write(ex.ReqADU); err != nil {
+	if _, _, err := serialio.WriteAll(t.port, ex.ReqADU); err != nil {
 		return ex, fmt.Errorf("serial write: %w", err)
 	}
 	t.last = time.Now()

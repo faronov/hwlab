@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/faronov/hwlab/internal/usbserial"
 )
 
 func TestParseLine(t *testing.T) {
@@ -188,5 +190,24 @@ func TestNoGoroutineLeakAcrossStartStop(t *testing.T) {
 	}
 	if after := goroutines(); after > before {
 		t.Fatalf("goroutines: %d before, %d after", before, after)
+	}
+}
+
+// oneByte accepts one byte per write, like a congested serial driver.
+type oneByte struct{ *Sim }
+
+func (o oneByte) Write(p []byte) (int, error) { return o.Sim.Write(p[:min(len(p), 1)]) }
+
+func TestCommandsAreWrittenCompletely(t *testing.T) {
+	sim := NewSim()
+	d, err := Open(func(string) (usbserial.Port, error) { return oneByte{sim}, nil }, "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Send("channel 15"); err != nil {
+		t.Fatal(err)
+	}
+	if cmds := sim.Commands(); len(cmds) != 1 || cmds[0] != "channel 15" {
+		t.Errorf("the device got %q", cmds)
 	}
 }
