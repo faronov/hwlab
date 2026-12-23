@@ -151,9 +151,7 @@ type capture struct {
 
 func (c *capture) fail(err error) {
 	c.mu.Lock()
-	if c.err == nil {
-		c.err = err
-	}
+	c.err = errors.Join(c.err, err)
 	c.mu.Unlock()
 }
 

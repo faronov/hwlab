@@ -2,6 +2,7 @@ package scpiplugin
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -270,6 +271,49 @@ func TestCaptureRestoresRawAcquireMode(t *testing.T) {
 	mode, raw, avg, err := d.scope.Acquisition()
 	if err != nil || mode != "peak" || raw != "PEAK" || avg != 16 {
 		t.Fatalf("restored acquisition: %q %q %d %v", mode, raw, avg, err)
+	}
+}
+
+// failWriteTransport fails a write whose message contains failOn.
+type failWriteTransport struct {
+	scpi.Transport
+	failOn string
+}
+
+func (f *failWriteTransport) Write(p []byte) error {
+	if strings.Contains(string(p), f.failOn) {
+		return errors.New("injected write failure")
+	}
+	return f.Transport.Write(p)
+}
+
+func TestCaptureKeepsRestoreError(t *testing.T) {
+	pr, _ := scpi.ProfileByID("tektronix")
+	f := scpi.NewFake(pr)
+	f.NeverTrigger()
+	t.Cleanup(f.Close)
+	id := "fake-restore-error"
+	list := func() ([]Entry, error) { return []Entry{{ID: id, Source: "fake", Fake: f}}, nil }
+	open := func(e Entry, _ time.Duration) (scpi.Transport, error) {
+		return &failWriteTransport{Transport: e.Fake.Dial(), failOn: ":ACQuire:MODe SAM"}, nil
+	}
+	p := NewWith(list, open)
+	if err := p.OpenDevice(context.Background(), id, nil); err != nil {
+		t.Fatal(err)
+	}
+	c, _, err := startCap(t, p, id, map[string]any{
+		"channels": []any{1.0}, "trigger": "single", "trigger_timeout_s": 0.15,
+		"acquire_mode": "average",
+	}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = c.Wait()
+	if err == nil {
+		t.Fatal("capture succeeded")
+	}
+	if !strings.Contains(err.Error(), "acquisition did not complete") || !strings.Contains(err.Error(), "restore acquisition mode") {
+		t.Fatalf("joined errors: %v", err)
 	}
 }
 

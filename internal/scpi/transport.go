@@ -27,6 +27,15 @@ type Transport interface {
 	Describe() string
 }
 
+// Recoverer is implemented by transports that must reset an interrupted reply
+// so the next command starts from a clean state (USBTMC aborts bulk-in and
+// issues INITIATE_CLEAR). Instrument calls it when a reply deadline expires
+// between chunks, where no transport Read runs and the transport's own error
+// recovery cannot.
+type Recoverer interface {
+	Recover() error
+}
+
 // DefaultPort is the raw SCPI socket port of LAN instruments.
 const DefaultPort = "5025"
 
@@ -227,3 +236,7 @@ func (t *fileTransport) Read(p []byte, timeout time.Duration) (int, error) {
 
 func (t *fileTransport) Close() error     { return t.f.Close() }
 func (t *fileTransport) Describe() string { return t.desc }
+
+// Recover resets an interrupted USBTMC transfer so the next command starts
+// clean: abort any bulk-IN transfer and issue INITIATE_CLEAR.
+func (t *fileTransport) Recover() error { return recoverUSBTMC(t.f) }

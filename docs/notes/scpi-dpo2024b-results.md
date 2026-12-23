@@ -345,6 +345,14 @@ aborted; :CURVe?") and event 410 ("Query INTERRUPTED"). `FIONREAD` is not
 supported by the usbtmc device, so the newline cannot be checked without
 reading it.
 
+The block deadline is an idle deadline: it advances by `Timeout` after every
+chunk, so a large transfer that keeps making progress is not cut off by a
+fixed overall timeout. A 1,250,000-point 16-bit record (2.5 MB) completed in
+6.39 s under the default 5 s timeout on the DPO2024B. If the deadline still
+expires between chunks, `pull` calls the transport's `Recover` hook
+(USBTMC: abort bulk-in + `INITIATE_CLEAR`) instead of leaving the scope
+mid-reply.
+
 ### Screenshot formats
 
 `SAVe:IMAGe:FILEFormat` accepts PNG, BMP and TIFf. The profile always
@@ -932,7 +940,9 @@ the composition change (vpp 5.200 V).
 The capture config exposes the mode: `acquire_mode` (`sample` or `average`)
 and `average_count` (2..512, a power of two; 16 when omitted in average mode).
 The capture sets `ACQuire:MoDe` and `ACQuire:NUMAVg` before acquiring and
-restores the original mode and count afterwards. Verified on the DPO2024B:
+restores the original mode and count afterwards; a failed restore is joined
+with an earlier capture error instead of being dropped. Verified on the
+DPO2024B:
 
 ```text
 acquire_mode=average, waveform_bits=16, trigger=single

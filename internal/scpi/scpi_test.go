@@ -759,6 +759,82 @@ func TestQueryRawUntil(t *testing.T) {
 	}
 }
 
+// slowChunkTransport returns one chunk per Read after a delay.
+type slowChunkTransport struct {
+	chunks []string
+	delay  time.Duration
+}
+
+func (s *slowChunkTransport) Write([]byte) error { return nil }
+func (s *slowChunkTransport) Read(p []byte, _ time.Duration) (int, error) {
+	if len(s.chunks) == 0 {
+		return 0, ErrTimeout
+	}
+	time.Sleep(s.delay)
+	n := copy(p, s.chunks[0])
+	s.chunks = s.chunks[1:]
+	return n, nil
+}
+func (s *slowChunkTransport) Close() error     { return nil }
+func (s *slowChunkTransport) Describe() string { return "slowchunks" }
+
+func TestQueryBinaryProgressDeadline(t *testing.T) {
+	// Total time (~125 ms) exceeds Timeout (60 ms), but every gap is shorter
+	// than Timeout, so the block must complete.
+	data := "abcdefgh"
+	tr := &slowChunkTransport{chunks: []string{"#18", "ab", "cd", "ef", "gh"}, delay: 25 * time.Millisecond}
+	i := NewInstrument(tr)
+	i.Timeout = 60 * time.Millisecond
+	got, _, err := i.QueryBinary(":CURVe?")
+	if err != nil || string(got) != data {
+		t.Fatalf("progressing block: %q %v", got, err)
+	}
+
+	// A stream that stops mid-block still times out.
+	tr = &slowChunkTransport{chunks: []string{"#18ab"}}
+	i = NewInstrument(tr)
+	i.Timeout = 20 * time.Millisecond
+	if _, _, err := i.QueryBinary(":CURVe?"); err == nil || !strings.Contains(err.Error(), "cut short") {
+		t.Fatalf("stalled block: %v", err)
+	}
+}
+
+// slowLineTransport returns its data after a delay and counts Recover calls.
+type slowLineTransport struct {
+	data       string
+	delay      time.Duration
+	recoveries int
+}
+
+func (s *slowLineTransport) Write([]byte) error { return nil }
+func (s *slowLineTransport) Read(p []byte, _ time.Duration) (int, error) {
+	if s.data == "" {
+		return 0, ErrTimeout
+	}
+	time.Sleep(s.delay)
+	n := copy(p, s.data)
+	s.data = s.data[n:]
+	return n, nil
+}
+func (s *slowLineTransport) Recover() error   { s.recoveries++; return nil }
+func (s *slowLineTransport) Close() error     { return nil }
+func (s *slowLineTransport) Describe() string { return "slowline" }
+
+func TestDeadlineExpiryRecoversTransport(t *testing.T) {
+	// The first chunk arrives after the reply deadline has passed and has no
+	// newline, so the next pull finds the deadline already expired and must
+	// recover the transport rather than just returning ErrTimeout.
+	tr := &slowLineTransport{data: "partial", delay: 40 * time.Millisecond}
+	i := NewInstrument(tr)
+	i.Timeout = 20 * time.Millisecond
+	if _, err := i.Query("A?"); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("err = %v, want ErrTimeout", err)
+	}
+	if tr.recoveries != 1 {
+		t.Fatalf("recoveries = %d, want 1", tr.recoveries)
+	}
+}
+
 func TestReadBlockTerminatorTimeoutAccepted(t *testing.T) {
 	data := strings.Repeat("x", 100)
 	block := "#3100" + data

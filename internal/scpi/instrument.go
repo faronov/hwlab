@@ -153,7 +153,8 @@ func (i *Instrument) QueryBinary(cmd string) (data []byte, prefix string, err er
 	if err := i.send(cmd); err != nil {
 		return nil, "", err
 	}
-	data, prefix, err = i.readBlock(time.Now().Add(i.Timeout))
+	deadline := time.Now().Add(i.Timeout)
+	data, prefix, err = i.readBlock(&deadline)
 	if err != nil {
 		return nil, "", fmt.Errorf("%s: %w", strings.TrimSpace(cmd), err)
 	}
@@ -246,6 +247,12 @@ func (i *Instrument) fill(deadline time.Time) ([]byte, error) {
 func (i *Instrument) pull(deadline time.Time) ([]byte, error) {
 	left := time.Until(deadline)
 	if left <= 0 {
+		// The deadline expired between chunks, so no transport Read ran and
+		// its own timeout recovery could not either. Reset the transfer so
+		// the scope is not left mid-reply.
+		if r, ok := i.t.(Recoverer); ok {
+			_ = r.Recover()
+		}
 		return nil, ErrTimeout
 	}
 	tmp := make([]byte, 32<<10)
@@ -263,6 +270,28 @@ func (i *Instrument) more(deadline time.Time) error {
 		return err
 	}
 	i.buf = append(i.buf, b...)
+	return nil
+}
+
+// moreUntil appends the next transport chunk and extends deadline by Timeout:
+// a binary reply that keeps making progress can take longer than one Timeout
+// in total, while silence for longer than Timeout still fails.
+func (i *Instrument) moreUntil(deadline *time.Time) error {
+	b, err := i.pull(*deadline)
+	if err != nil {
+		return err
+	}
+	i.buf = append(i.buf, b...)
+	*deadline = time.Now().Add(i.Timeout)
+	return nil
+}
+
+func (i *Instrument) needUntil(n int, deadline *time.Time) error {
+	for len(i.buf) < n {
+		if err := i.moreUntil(deadline); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -284,16 +313,7 @@ func (i *Instrument) readLine(deadline time.Time) (string, error) {
 	}
 }
 
-func (i *Instrument) need(n int, deadline time.Time) error {
-	for len(i.buf) < n {
-		if err := i.more(deadline); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (i *Instrument) readBlock(deadline time.Time) ([]byte, string, error) {
+func (i *Instrument) readBlock(deadline *time.Time) ([]byte, string, error) {
 	for {
 		if !i.skipStrayTerm() {
 			if bytes.IndexByte(i.buf, '#') >= 0 {
@@ -306,27 +326,27 @@ func (i *Instrument) readBlock(deadline time.Time) ([]byte, string, error) {
 				return nil, "", fmt.Errorf("reply is not a binary block: %q", printable(i.buf[:k]))
 			}
 		}
-		if err := i.more(deadline); err != nil {
+		if err := i.moreUntil(deadline); err != nil {
 			return nil, "", err
 		}
 	}
 	k := bytes.IndexByte(i.buf, '#')
 	prefix := string(i.buf[:k])
 	i.buf = i.buf[k+1:]
-	if err := i.need(1, deadline); err != nil {
+	if err := i.needUntil(1, deadline); err != nil {
 		return nil, "", err
 	}
 	nd := i.buf[0]
 	i.buf = i.buf[1:]
 	if nd == '0' { // indefinite length: runs to the terminator
-		line, err := i.readLine(deadline)
+		line, err := i.readLine(*deadline)
 		return []byte(line), prefix, err
 	}
 	if nd < '1' || nd > '9' {
 		return nil, "", fmt.Errorf("binary block header: bad digit count %q", nd)
 	}
 	digits := int(nd - '0')
-	if err := i.need(digits, deadline); err != nil {
+	if err := i.needUntil(digits, deadline); err != nil {
 		return nil, "", err
 	}
 	size, err := strconv.Atoi(string(i.buf[:digits]))
@@ -337,12 +357,12 @@ func (i *Instrument) readBlock(deadline time.Time) ([]byte, string, error) {
 		return nil, "", fmt.Errorf("binary block of %d bytes exceeds the %d byte limit", size, MaxBlock)
 	}
 	i.buf = i.buf[digits:]
-	if err := i.need(size, deadline); err != nil {
+	if err := i.needUntil(size, deadline); err != nil {
 		return nil, "", fmt.Errorf("binary block cut short (want %d bytes, have %d): %w", size, len(i.buf), err)
 	}
 	data := append([]byte(nil), i.buf[:size]...)
 	i.buf = i.buf[size:]
-	i.consumeTerminator(deadline)
+	i.consumeTerminator(*deadline)
 	return data, prefix, nil
 }
 
