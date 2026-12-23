@@ -105,6 +105,11 @@ of the pure protocol package `jnbl`:
   write is linked in (RAM writes load NXP's extension). The first kit for gateway
   testers is this build.
 
+- **Testers' wrapper** `openlumi-backup.sh`: records which services held
+  the port, stops them, runs `info`, `backup`, `check`, and starts exactly
+  those again on every exit, with a report to send (no keys). Tested with
+  stubs under dash and BusyBox ash.
+
 ## Unverified
 
 Tested against `jnbl`'s simulator (EEPROM natively and through the

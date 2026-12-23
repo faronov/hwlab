@@ -1312,7 +1312,13 @@ error, 2 usage, 3 read protected, 4 verify difference, 5 the chip not
 returned to its application (takes precedence; `info` again or a power
 cycle). The read-only build (`-tags jn516x_readonly`) has no restore or other write. The backups are the plugin's format, restorable with
 `FlashProgramming.restore` too; they hold the network key and frame
-counters. **Status: simulator only; not run on a gateway.**
+counters. `cmd/jn516x-tool/openlumi-backup.sh` (BusyBox ash) is the testers'
+wrapper on OpenLumi: it checks the tool against the kit's `SHA256SUMS`, stops
+the procd services that hold `/dev/ttymxc1` (and running `zigbee2mqtt`,
+`zesp32`), refuses a holder that is no service, runs `info`, `backup` and
+`check`, starts exactly the stopped services again on every exit (also
+Ctrl-C, TERM and a dropped SSH session) and writes a report without keys.
+**Status: simulator only; not run on a gateway.**
 
 ## USB hub port power (`usbhub`)
 
