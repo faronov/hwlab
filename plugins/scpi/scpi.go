@@ -54,6 +54,10 @@ type Plugin struct {
 
 	mu   sync.Mutex
 	devs map[string]*device
+	// life serialises open/close and transient connection establishment per
+	// device id. It is separate from dev.op, which serialises instrument
+	// operations on an already open device.
+	life map[string]*sync.Mutex
 }
 
 type device struct {
@@ -120,7 +124,7 @@ func New() *Plugin {
 
 // NewWith injects instrument enumeration and connection.
 func NewWith(l Lister, o Opener) *Plugin {
-	return &Plugin{list: l, open: o, devs: map[string]*device{}}
+	return &Plugin{list: l, open: o, devs: map[string]*device{}, life: map[string]*sync.Mutex{}}
 }
 
 func defaultOpen(e Entry, timeout time.Duration) (scpi.Transport, error) {
@@ -248,6 +252,17 @@ func (p *Plugin) device(id string) *device {
 	return p.devs[id]
 }
 
+func (p *Plugin) lifecycle(id string) *sync.Mutex {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	l := p.life[id]
+	if l == nil {
+		l = &sync.Mutex{}
+		p.life[id] = l
+	}
+	return l
+}
+
 // connect opens the transport, identifies the instrument and picks a profile.
 func (p *Plugin) connect(e Entry, o options) (*device, error) {
 	tr, err := p.open(e, o.timeout)
@@ -307,43 +322,75 @@ func (p *Plugin) OpenDevice(ctx context.Context, id string, cfg map[string]any) 
 	if err != nil {
 		return status.Error(codes.InvalidArgument, err.Error())
 	}
-	d, err := p.connect(e, o)
-	if err != nil {
-		return err
+	if o.profile != "" {
+		if _, ok := scpi.ProfileByID(o.profile); !ok {
+			return status.Errorf(codes.InvalidArgument, "profile %q: want rigol, siglent, tektronix or generic", o.profile)
+		}
 	}
+	life := p.lifecycle(id)
+	life.Lock()
+	defer life.Unlock()
+
+	// Close an existing transport before opening its replacement: the USBTMC
+	// device node holds an exclusive flock, so the old fd must be closed
+	// before OpenUSBTMC can open the same node again.
 	p.mu.Lock()
 	old := p.devs[id]
-	p.devs[id] = d
 	p.mu.Unlock()
 	if old != nil {
 		if err := old.op.Lock(ctx); err != nil {
 			return status.FromContextError(err).Err()
 		}
+		p.mu.Lock()
+		if p.devs[id] == old {
+			delete(p.devs, id)
+		}
+		p.mu.Unlock()
 		_ = old.inst.Close()
 		old.op.Unlock()
 	}
+
+	d, err := p.connect(e, o)
+	if err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.devs[id] = d
+	p.mu.Unlock()
 	return nil
 }
 
 // CloseDevice implements pluginsdk.Plugin.
 func (p *Plugin) CloseDevice(ctx context.Context, id string) error {
+	life := p.lifecycle(id)
+	life.Lock()
+	defer life.Unlock()
+
 	p.mu.Lock()
 	d := p.devs[id]
-	delete(p.devs, id)
 	p.mu.Unlock()
-	if d != nil {
-		if err := d.op.Lock(ctx); err != nil {
-			return status.FromContextError(err).Err()
-		}
-		defer d.op.Unlock()
-		return d.inst.Close()
+	if d == nil {
+		return nil
 	}
-	return nil
+	if err := d.op.Lock(ctx); err != nil {
+		return status.FromContextError(err).Err()
+	}
+	defer d.op.Unlock()
+	err := d.inst.Close()
+	p.mu.Lock()
+	if p.devs[id] == d {
+		delete(p.devs, id)
+	}
+	p.mu.Unlock()
+	return err
 }
 
 // lease returns the open device, or opens one for the duration of a single
 // call so that `hwlab invoke` works without a prior open.
 func (p *Plugin) lease(id string, cfg map[string]any) (*device, func(), error) {
+	life := p.lifecycle(id)
+	life.Lock()
+	defer life.Unlock()
 	if d := p.device(id); d != nil {
 		return d, func() {}, nil
 	}

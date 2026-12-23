@@ -506,6 +506,229 @@ func (s *slowTransport) Read(p []byte, timeout time.Duration) (int, error) {
 func (s *slowTransport) Close() error     { return s.t.Close() }
 func (s *slowTransport) Describe() string { return s.t.Describe() }
 
+// exclusiveOpener models a USBTMC node with an exclusive open lock: a second
+// open fails until the first transport is closed.
+type exclusiveOpener struct {
+	f        *scpi.Fake
+	mu       sync.Mutex
+	open     int
+	opened   int
+	closed   int
+	failNext bool
+}
+
+func (o *exclusiveOpener) openTransport(e Entry, _ time.Duration) (scpi.Transport, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.failNext {
+		o.failNext = false
+		return nil, errors.New("injected open failure")
+	}
+	if o.open != 0 {
+		return nil, errors.New("device is in use by another process")
+	}
+	o.open++
+	o.opened++
+	return &exclusiveTransport{Transport: e.Fake.Dial(), o: o}, nil
+}
+
+func (o *exclusiveOpener) stats() (open, opened, closed int) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.open, o.opened, o.closed
+}
+
+func (o *exclusiveOpener) failOpen() {
+	o.mu.Lock()
+	o.failNext = true
+	o.mu.Unlock()
+}
+
+type exclusiveTransport struct {
+	scpi.Transport
+	o      *exclusiveOpener
+	closed bool
+}
+
+func (t *exclusiveTransport) Close() error {
+	err := t.Transport.Close()
+	t.o.mu.Lock()
+	if !t.closed {
+		t.closed = true
+		t.o.open--
+		t.o.closed++
+	}
+	t.o.mu.Unlock()
+	return err
+}
+
+func exclusivePlugin(t *testing.T, profile string) (*Plugin, *scpi.Fake, *exclusiveOpener, string) {
+	t.Helper()
+	pr, ok := scpi.ProfileByID(profile)
+	if !ok {
+		t.Fatalf("no profile %s", profile)
+	}
+	f := scpi.NewFake(pr)
+	t.Cleanup(f.Close)
+	id := "fake-exclusive"
+	o := &exclusiveOpener{f: f}
+	list := func() ([]Entry, error) {
+		return []Entry{{ID: id, Source: "fake", Fake: f}}, nil
+	}
+	return NewWith(list, o.openTransport), f, o, id
+}
+
+func TestOpenDeviceClosesOldBeforeReopening(t *testing.T) {
+	p, _, o, id := exclusivePlugin(t, "rigol")
+	if err := p.OpenDevice(context.Background(), id, map[string]any{"timeout_ms": 1000.0}); err != nil {
+		t.Fatal(err)
+	}
+	d1 := p.device(id)
+	if d1 == nil {
+		t.Fatal("device not open")
+	}
+	if err := p.OpenDevice(context.Background(), id, map[string]any{"profile": "generic", "timeout_ms": 2000.0}); err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	d2 := p.device(id)
+	if d2 == nil || d2 == d1 {
+		t.Fatalf("device not replaced: %p", d2)
+	}
+	if d2.opts.profile != "generic" || d2.opts.timeout != 2*time.Second {
+		t.Fatalf("new options: %+v", d2.opts)
+	}
+	open, opened, closed := o.stats()
+	if open != 1 || opened != 2 || closed != 1 {
+		t.Fatalf("exclusive open state: open=%d opened=%d closed=%d", open, opened, closed)
+	}
+	r, err := invoke(t, p, id, pluginv1.CapSCPI, "identify", nil)
+	if err != nil || r["profile"] != "generic" {
+		t.Fatalf("replacement device not active: %v %v", r, err)
+	}
+	if err := p.CloseDevice(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if p.device(id) != nil {
+		t.Fatal("device still in map after close")
+	}
+	if open, opened, closed = o.stats(); open != 0 || opened != 2 || closed != 2 {
+		t.Fatalf("after close: open=%d opened=%d closed=%d", open, opened, closed)
+	}
+}
+
+func TestOpenDeviceKeepsOldOnContextCancel(t *testing.T) {
+	p, _, o, id := exclusivePlugin(t, "rigol")
+	if err := p.OpenDevice(context.Background(), id, nil); err != nil {
+		t.Fatal(err)
+	}
+	old := p.device(id)
+	if err := old.op.Lock(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	err := p.OpenDevice(ctx, id, map[string]any{"profile": "generic"})
+	if status.Code(err) != codes.DeadlineExceeded {
+		t.Fatalf("err = %v, want DeadlineExceeded", err)
+	}
+	if p.device(id) != old {
+		t.Fatal("old device was removed after a cancelled reopen")
+	}
+	if open, opened, closed := o.stats(); open != 1 || opened != 1 || closed != 0 {
+		t.Fatalf("exclusive open state: open=%d opened=%d closed=%d", open, opened, closed)
+	}
+	old.op.Unlock()
+	r, err := invoke(t, p, id, pluginv1.CapSCPI, "identify", nil)
+	if err != nil || r["profile"] != "rigol" {
+		t.Fatalf("old device unusable after cancelled reopen: %v %v", r, err)
+	}
+	_ = p.CloseDevice(context.Background(), id)
+}
+
+func TestCloseDeviceKeepsDeviceOnContextCancel(t *testing.T) {
+	p, _, o, id := exclusivePlugin(t, "rigol")
+	if err := p.OpenDevice(context.Background(), id, nil); err != nil {
+		t.Fatal(err)
+	}
+	d := p.device(id)
+	if err := d.op.Lock(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	err := p.CloseDevice(ctx, id)
+	if status.Code(err) != codes.DeadlineExceeded {
+		t.Fatalf("err = %v, want DeadlineExceeded", err)
+	}
+	if p.device(id) != d {
+		t.Fatal("device was removed after a cancelled close")
+	}
+	if open, opened, closed := o.stats(); open != 1 || opened != 1 || closed != 0 {
+		t.Fatalf("exclusive open state: open=%d opened=%d closed=%d", open, opened, closed)
+	}
+	d.op.Unlock()
+	if err := p.CloseDevice(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if p.device(id) != nil {
+		t.Fatal("device still in map after close")
+	}
+	if open, opened, closed := o.stats(); open != 0 || opened != 1 || closed != 1 {
+		t.Fatalf("after close: open=%d opened=%d closed=%d", open, opened, closed)
+	}
+}
+
+func TestOpenDeviceFailureAfterClosingOldLeavesNoLeakedDevice(t *testing.T) {
+	p, _, o, id := exclusivePlugin(t, "rigol")
+	if err := p.OpenDevice(context.Background(), id, nil); err != nil {
+		t.Fatal(err)
+	}
+	o.failOpen()
+	err := p.OpenDevice(context.Background(), id, map[string]any{"profile": "generic"})
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("err = %v, want Unavailable", err)
+	}
+	if p.device(id) != nil {
+		t.Fatal("failed reopen left a device in the map")
+	}
+	if open, opened, closed := o.stats(); open != 0 || opened != 1 || closed != 1 {
+		t.Fatalf("leaked transport: open=%d opened=%d closed=%d", open, opened, closed)
+	}
+	if err := p.OpenDevice(context.Background(), id, nil); err != nil {
+		t.Fatalf("open after failed reopen: %v", err)
+	}
+	if p.device(id) == nil {
+		t.Fatal("device not opened after failed reopen")
+	}
+	_ = p.CloseDevice(context.Background(), id)
+}
+
+func TestConcurrentOpenDeviceSerialised(t *testing.T) {
+	p, _, o, id := exclusivePlugin(t, "rigol")
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- p.OpenDevice(context.Background(), id, nil)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent open: %v", err)
+		}
+	}
+	if open, opened, closed := o.stats(); open != 1 || opened != 2 || closed != 1 {
+		t.Fatalf("exclusive open state: open=%d opened=%d closed=%d", open, opened, closed)
+	}
+	if err := p.CloseDevice(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestConcurrentInvokesAreSerialised(t *testing.T) {
 	pr, _ := scpi.ProfileByID("tektronix")
 	f := scpi.NewFake(pr)
