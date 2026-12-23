@@ -16,6 +16,7 @@ const readOnly = true
 type flashFlags struct {
 	backup, board      string
 	sha256             string
+	retry              bool
 	noBackup, anyImage bool
 	noProbe            bool
 }

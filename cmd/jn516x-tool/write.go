@@ -31,6 +31,7 @@ func restore(s *jntool.Session, bk *jntool.Backup, confirm string, noEEP bool, s
 type flashFlags struct {
 	backup, board      string
 	sha256             string
+	retry              bool
 	noBackup, anyImage bool
 	noProbe            bool
 }
@@ -64,7 +65,10 @@ func (f *flashFlags) plan(image string, sim bool) (*flashPlan, error) {
 	} else if err := jnbl.CheckApplication(im.Data); err != nil {
 		return nil, fmt.Errorf("%s: %w; nothing was done", image, err)
 	}
-	p := &flashPlan{image: b, path: image, opts: jntool.FlashOptions{NoBackup: f.noBackup, SHA256: f.sha256}}
+	if f.retry && f.noBackup {
+		return nil, &exitErr{2, errors.New("--retry checks the backup: use it with --backup DIR")}
+	}
+	p := &flashPlan{image: b, path: image, opts: jntool.FlashOptions{NoBackup: f.noBackup, SHA256: f.sha256, Retry: f.retry}}
 	if !f.noBackup {
 		if p.backup, err = jntool.LoadBackup(f.backup); err != nil {
 			return nil, fmt.Errorf("backup: %w", err)

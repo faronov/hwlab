@@ -116,6 +116,10 @@ type FlashOptions struct {
 	// SHA256 of the whole image file, from a source other than the file
 	// (the guide's per-board line): required.
 	SHA256 string
+	// Retry an interrupted flash: the backup is checked as always (this
+	// chip's, one restore takes), but the chip's flash, erased or partly
+	// written, cannot equal it; it must hold no boot header instead.
+	Retry bool
 }
 
 // FlashResult is what Flash did.
@@ -188,13 +192,25 @@ func (s *Session) Flash(imageBytes []byte, o FlashOptions) (*FlashResult, error)
 	if err := s.Fast(); err != nil {
 		return nil, err
 	}
-	if o.Backup != nil && !o.NoBackup {
+	if o.Retry && o.Backup != nil && !o.NoBackup {
+		s.logf("retry: checking that the flash holds no bootable image")
+		h, err := s.cl.Read(jnbl.SpaceFlash, 0, 16, nil)
+		if err != nil {
+			return nil, fmt.Errorf("flash: %w", err)
+		}
+		if bytes.Equal(h[:12], jnbl.BootMagic) {
+			return nil, errors.New("--retry: the chip's flash holds a bootable image (a boot header), so no flash was interrupted: run --probe; nothing was changed")
+		}
+	} else if o.Backup != nil && !o.NoBackup {
 		s.logf("comparing the flash with the backup")
 		f, err := s.cl.Read(jnbl.SpaceFlash, 0, s.Chip.FlashBytes, nil)
 		if err != nil {
 			return nil, fmt.Errorf("flash: %w", err)
 		}
 		if !bytes.Equal(f, o.Backup.Flash) {
+			if !bytes.Equal(f[:12], jnbl.BootMagic) {
+				return nil, errors.New("the chip's flash is not the backup's and holds no boot header (an interrupted flash?): run the same command with --retry; nothing was changed")
+			}
 			return nil, errors.New("the chip's flash is not the backup's: take a new backup; nothing was changed")
 		}
 	}

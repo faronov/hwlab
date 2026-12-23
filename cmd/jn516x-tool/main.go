@@ -30,7 +30,7 @@ const usage = `jn516x-tool: back up, verify and restore a JN516x (flash and EEPR
   jn516x-tool verify  [options] BACKUP
   jn516x-tool check   BACKUP          (offline: the files against the manifest)
   jn516x-tool restore [options] [--no-eeprom] --confirm-restore FACTORY_MAC BACKUP
-  jn516x-tool flash   [options] (--backup DIR | --no-backup) --sha256 HEX [--board B] IMAGE
+  jn516x-tool flash   [options] (--backup DIR [--retry] | --no-backup) --sha256 HEX [--board B] IMAGE
                       (restore and flash: not in the read-only build)
 
 flash replaces the firmware with IMAGE (an NXP .bin) and erases the EEPROM
@@ -38,7 +38,9 @@ flash replaces the firmware with IMAGE (an NXP .bin) and erases the EEPROM
 source than the file (--sha256, the guide's line for the board) and an
 image complete by its own header, and this chip's backup as restore would
 take it (with the EEPROM, the chip's flash still equal to it), or
---no-backup (no way back).
+--no-backup (no way back). After an interrupted flash (info: application
+none), --retry with the same backup checks it again but requires the
+flash to hold no boot header instead of being equal to it.
 --board auto (default: /tmp/sysinfo/board_name) refuses an image whose RF
 settings are not the board's (xiaomi,dgnwg05lm: JN5169-001-M00;
 aqara,zhwg11lm: ZHWG11LM SKY66112); --any-image skips the check. Then the
@@ -171,6 +173,7 @@ func run(cmd string, args []string, stdout, stderr io.Writer) error {
 	fs.BoolVar(&fo.anyImage, "any-image", false, "")
 	fs.BoolVar(&fo.noProbe, "no-probe", false, "")
 	fs.StringVar(&fo.sha256, "sha256", "", "")
+	fs.BoolVar(&fo.retry, "retry", false, "")
 	switch cmd {
 	case "info", "backup", "verify":
 	case "restore", "flash":
@@ -314,6 +317,7 @@ func printInfo(w io.Writer, in jntool.Info) {
 		_, _ = fmt.Fprintf(w, "backup        NOT possible: %s\n", in.Why)
 	}
 	_, _ = fmt.Fprintf(w, "EEPROM access %s\n", in.EEPROM)
+	_, _ = fmt.Fprintf(w, "application   %s\n", in.Application)
 }
 
 // Test hooks.

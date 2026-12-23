@@ -610,9 +610,30 @@ func TestAnInterruptedFlashLeavesNoBootableImage(t *testing.T) {
 		if sim.LastBoot() != "bootloader" {
 			t.Fatalf("0x%02X: interrupted, the chip booted %q", at, sim.LastBoot())
 		}
+		// The same command fails (the flash is not the backup's) and says
+		// --retry; info says no application; --retry checks the backup
+		// again and completes it.
 		r = newRig(t, sim, Options{})
-		if _, err := r.s.Flash(im, FlashOptions{NoBackup: true, Board: "aqara,zhwg11lm", SHA256: shaHex(im)}); err != nil {
-			t.Fatalf("0x%02X: again: %v", at, err)
+		if !strings.HasPrefix(r.s.Info().Application, "none") {
+			t.Fatalf("0x%02X: info: %q", at, r.s.Info().Application)
+		}
+		if _, err := r.s.Flash(im, FlashOptions{Backup: bk, Board: "aqara,zhwg11lm", SHA256: shaHex(im)}); err == nil || !strings.Contains(err.Error(), "--retry") {
+			t.Fatalf("0x%02X: again without --retry: %v", at, err)
+		}
+		other := *bk
+		other.EEPROM = bk.EEPROM[:100]
+		if _, err := r.s.Flash(im, FlashOptions{Backup: &other, Board: "aqara,zhwg11lm", SHA256: shaHex(im), Retry: true}); err == nil {
+			t.Fatalf("0x%02X: --retry took a backup restore refuses", at)
+		}
+		if _, err := r.s.Flash(im, FlashOptions{Backup: bk, Board: "aqara,zhwg11lm", SHA256: shaHex(im), Retry: true}); err != nil {
+			t.Fatalf("0x%02X: --retry: %v", at, err)
+		}
+		if !strings.HasPrefix(r.s.Info().Application, "present") {
+			t.Fatalf("0x%02X: info after: %q", at, r.s.Info().Application)
+		}
+		// A chip with a bootable image is no interrupted flash.
+		if _, err := r.s.Flash(im, FlashOptions{Backup: bk, Board: "aqara,zhwg11lm", SHA256: shaHex(im), Retry: true}); err == nil || !strings.Contains(err.Error(), "bootable") {
+			t.Fatalf("0x%02X: --retry over a bootable image: %v", at, err)
 		}
 		r.close(t)
 	}

@@ -110,7 +110,11 @@ of the pure protocol package `jnbl`:
   start), the image written with the boot header last and read back, the
   chip reset, and the new firmware asked for its version (ZiGate `0x0010`
   at 115200 Bd). A read-protected part is programmed blind only with
-  `--no-backup`.
+  `--no-backup`. Interrupted, the chip has no boot header (`info`:
+  `application none`); the same command then refuses (the flash is no
+  longer the backup's) and `--retry` with the same backup checks the backup
+  again as always but requires the flash to hold no boot header instead of
+  being equal to it (a chip with a bootable image is refused: probe it).
 - **Read-only build** (tag `jn516x_readonly`): `info`, `backup`, `verify`
   and `check` only; no restore, no flash and no erase or flash or EEPROM
   write is linked in (RAM writes load NXP's extension). The first kit for gateway

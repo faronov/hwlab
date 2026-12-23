@@ -1292,12 +1292,13 @@ Build: `CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath
 -ldflags='-s -w' ./cmd/jn516x-tool`.
 
 ```sh
-jn516x-tool info                      # chip, MACs, read protection, EEPROM access
+jn516x-tool info                      # chip, MACs, read protection, EEPROM access, application (boot header or none)
 jn516x-tool backup /tmp/jn-backup     # flash x2 + EEPROM x2, manifest, SHA256SUMS; exit 3: read protected
 jn516x-tool check /tmp/jn-backup      # offline, no root: the files against the manifest
 jn516x-tool verify /tmp/jn-backup     # optional: the chip again (may differ: the firmware ran)
 jn516x-tool restore --confirm-restore 00:15:8D:... /tmp/jn-backup   # not in the read-only build
 jn516x-tool flash --backup /tmp/jn-backup --sha256 HEX IMAGE.bin  # digest + header + board check, EEPROM erased, version probe; not read-only
+jn516x-tool flash --backup /tmp/jn-backup --retry --sha256 HEX IMAGE.bin  # after an interrupted flash (application none)
 ```
 
 Defaults: `--port /dev/ttymxc1`, `--entry openlumi` (GPIO 40 MISO, GPIO 41
