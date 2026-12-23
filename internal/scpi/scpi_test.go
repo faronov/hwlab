@@ -333,6 +333,31 @@ func TestErrorQueueParse(t *testing.T) {
 	if _, _, err := i.ErrorQueue(); err == nil {
 		t.Fatal("unparseable reply accepted")
 	}
+
+	// Doubled quotes inside a quoted message are one literal quote.
+	i = NewInstrument(&scripted{chunks: [][]byte{[]byte("-113,\"Bad \"\"FOO\"\" command\"\n")}})
+	if c, m, err := i.ErrorQueue(); err != nil || c != -113 || m != `Bad "FOO" command` {
+		t.Fatalf("doubled quotes: %d %q %v", c, m, err)
+	}
+	// An unquoted message may contain commas; only a comma followed by
+	// another code,message pair separates entries.
+	i = NewInstrument(&scripted{chunks: [][]byte{[]byte("-113,Undefined header, extra info\n")}})
+	if c, m, err := i.ErrorQueue(); err != nil || c != -113 || m != "Undefined header, extra info" {
+		t.Fatalf("unquoted comma: %d %q %v", c, m, err)
+	}
+	evs, ok := parseErrorEvents("-113,foo, -222,bar\n")
+	if !ok || len(evs) != 2 || evs[0].code != -113 || evs[0].msg != "foo" || evs[1].code != -222 || evs[1].msg != "bar" {
+		t.Fatalf("unquoted pairs: %+v %v", evs, ok)
+	}
+	// A bare code (some instruments answer 0 for an empty queue) is valid.
+	i = NewInstrument(&scripted{chunks: [][]byte{[]byte("0\n")}})
+	if c, m, err := i.ErrorQueue(); err != nil || c != 0 || m != "" {
+		t.Fatalf("bare 0: %d %q %v", c, m, err)
+	}
+	i = NewInstrument(&scripted{chunks: [][]byte{[]byte("1\n")}})
+	if c, _, err := i.ErrorQueueOf("", ":ALLEv?", tekOK); err != nil || c != 0 {
+		t.Fatalf("bare Tek empty event: %d %v", c, err)
+	}
 }
 
 func TestWaveformMath(t *testing.T) {

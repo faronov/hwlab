@@ -515,7 +515,11 @@ type errorEvent struct {
 }
 
 // parseErrorEvents reads the code,"message" pairs of an error or event queue
-// reply. It returns false when the reply holds no pair at all.
+// reply. It returns false when the reply holds no pair at all. A quoted
+// message may contain commas and doubled quotes ("" for one literal quote);
+// unquoted messages may contain commas (a comma followed by another numeric
+// code and comma starts the next pair); a bare code is accepted with an empty
+// message (some instruments answer 0 for an empty queue).
 func parseErrorEvents(s string) ([]errorEvent, bool) {
 	var out []errorEvent
 	for {
@@ -539,29 +543,103 @@ func parseErrorEvents(s string) ([]errorEvent, bool) {
 			return nil, false
 		}
 		s = strings.TrimLeft(s[n:], " \t")
-		if s == "" || s[0] != ',' {
+		if s == "" {
+			out = append(out, errorEvent{code, ""})
+			continue
+		}
+		if s[0] == '\r' || s[0] == '\n' {
+			out = append(out, errorEvent{code, ""})
+			s = s[1:]
+			continue
+		}
+		if s[0] != ',' {
 			return nil, false
 		}
 		s = strings.TrimLeft(s[1:], " \t")
-		if s == "" || s[0] != '"' {
-			// Some instruments quote the message, others do not.
-			end := strings.IndexAny(s, ",\n")
-			if end < 0 {
-				end = len(s)
+		if s == "" || s[0] == '\r' || s[0] == '\n' {
+			out = append(out, errorEvent{code, ""})
+			if s != "" {
+				s = s[1:]
 			}
-			if end == 0 {
-				return nil, false
-			}
-			out = append(out, errorEvent{code, strings.TrimSpace(s[:end])})
-			s = s[end:]
 			continue
 		}
-		s = s[1:]
-		end := strings.IndexByte(s, '"')
-		if end < 0 {
-			return nil, false
+		if s[0] == '"' {
+			msg, rest, ok := parseQuotedMessage(s[1:])
+			if !ok {
+				return nil, false
+			}
+			out = append(out, errorEvent{code, msg})
+			rest = strings.TrimLeft(rest, " \t")
+			if rest == "" {
+				return out, true
+			}
+			if rest[0] != ',' && rest[0] != '\r' && rest[0] != '\n' {
+				return nil, false
+			}
+			s = rest[1:]
+			continue
 		}
-		out = append(out, errorEvent{code, s[:end]})
+		// Unquoted message: to the end of the line, or to a comma that starts
+		// the next code,message pair.
+		end := len(s)
+		for i := 0; i < len(s); i++ {
+			if s[i] == '\r' || s[i] == '\n' {
+				end = i
+				break
+			}
+			if s[i] == ',' && startsEventPair(s[i+1:]) {
+				end = i
+				break
+			}
+		}
+		out = append(out, errorEvent{code, strings.TrimSpace(s[:end])})
+		if end == len(s) {
+			return out, true
+		}
 		s = s[end+1:]
 	}
+}
+
+// parseQuotedMessage reads a quoted message body after the opening quote and
+// returns the text (with "" unescaped to ") and the remainder after the
+// closing quote.
+func parseQuotedMessage(s string) (msg, rest string, ok bool) {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] != '"' {
+			b.WriteByte(s[i])
+			continue
+		}
+		if i+1 < len(s) && s[i+1] == '"' {
+			b.WriteByte('"')
+			i++
+			continue
+		}
+		return b.String(), s[i+1:], true
+	}
+	return "", "", false
+}
+
+// startsEventPair reports whether s starts with a numeric code followed by a
+// comma, which makes a preceding comma a separator between events rather than
+// part of an unquoted message.
+func startsEventPair(s string) bool {
+	i := 0
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+		i++
+	}
+	if i < len(s) && (s[i] == '+' || s[i] == '-') {
+		i++
+	}
+	digits := i
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i == digits {
+		return false
+	}
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+		i++
+	}
+	return i < len(s) && s[i] == ','
 }
