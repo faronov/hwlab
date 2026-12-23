@@ -59,7 +59,10 @@ errors. Codes: `INVALID_ARGUMENT`, `BAD_ADDRESS`, `NOT_FOUND`,
   never in `args`. Flash erase/program additionally need the plugin
   confirmation token; chip erase needs `allow_chip_erase`.
 * Addresses are validated as 64-bit values (decimal or `0x` hex strings, or
-  numbers); out-of-range input is `INVALID_ARGUMENT`/`BAD_ADDRESS`.
+  numbers); out-of-range input is `INVALID_ARGUMENT`/`BAD_ADDRESS`. A leading
+  zero that is not `0x` is refused. `address` and `base` are the same argument
+  of `program` and `verify`: the load address of a raw image
+  ([ADR 0047](adr/0047-one-reading-of-numbers-and-images.md)).
 * File-path arguments (`path`, `dir`, …) are confined under
   `<HWLAB_HOME>/artifacts`; relative paths land in `artifacts/mcp/`.
   Escapes (`..`, absolute outside the root, symlinks) → `PATH_DENIED`; the

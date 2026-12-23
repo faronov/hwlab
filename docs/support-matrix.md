@@ -387,6 +387,7 @@ Code, fixtures and passing tests are not hardware validation.
   - ESP32-S3: core 1, core reset, booting a programmed image, app/chip erase and long halts with an application's watchdogs enabled (validated in ROM download mode only)
   - comparison with OpenOCD/esptool (not installed)
 - known gaps:
+  - flash above 16 MiB: refused for backup and modification (24-bit SPI addresses only)
   - flash writes use the CPU-side SPI1 controller while the hart is held in debug mode; the cache/MSPI arbitration is handled by quiescing, but behaviour with a running flash-heavy firmware on the other hart is untested
   - program speed is about 12 KB/s for a single sector including erase; reads are about 65 KB/s, bound by about 2.5 ms per DMI round trip
   - the chip is named only from the IDCODE plus ROM evidence (inferred); only the ESP32-C6, ESP32-H2, ESP32-C5 and ESP32-S3 are mapped, and an ESP32-H2 or ESP32-C5 with a different ROM word (another ROM revision) is refused rather than guessed
@@ -540,7 +541,7 @@ Code, fixtures and passing tests are not hardware validation.
   - Windows (no atomic DTR/RTS change)
 - known gaps:
   - JN5172/JN5179 (little-endian) and JN5189/K32W (ISP protocol) are not supported
-  - code read protection level 1 parts: only write_only programming (no backup, no verify); level 2 parts are identify-only
+  - code read protection level 1 parts: only write_only programming (no backup, no verify), and only on a JN5169 (the other parts share one id); level 2 parts are identify-only
   - no Intel HEX input (NXP .bin or raw flash images)
   - customer settings (CRP, JTAG) and other index-sector words are never written
   - external SPI flash is not supported
