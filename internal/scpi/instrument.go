@@ -407,9 +407,21 @@ func (i *Instrument) readBlock(deadline *time.Time) ([]byte, string, error) {
 // trimTerm consumes leading CR/LF bytes of the read buffer and reports
 // whether any were removed.
 func (i *Instrument) trimTerm() bool {
-	n := len(i.buf)
-	i.buf = trimTermBytes(i.buf)
-	return len(i.buf) != n
+	removed, _ := i.trimTermInfo()
+	return removed
+}
+
+// trimTermInfo consumes leading CR/LF bytes and reports whether any were
+// removed and whether an LF was among them.
+func (i *Instrument) trimTermInfo() (removed, sawLF bool) {
+	for len(i.buf) > 0 && (i.buf[0] == '\r' || i.buf[0] == '\n') {
+		if i.buf[0] == '\n' {
+			sawLF = true
+		}
+		i.buf = i.buf[1:]
+		removed = true
+	}
+	return removed, sawLF
 }
 
 func trimTermBytes(b []byte) []byte {
@@ -441,10 +453,7 @@ func (i *Instrument) skipStrayTerm() bool {
 // keeps it. If the terminator arrives later, pendingTerm makes the next reply
 // strip it instead of mistaking it for data.
 func (i *Instrument) consumeTerminator(deadline time.Time) {
-	if i.trimTerm() {
-		return
-	}
-	if len(i.buf) > 0 {
+	if i.finishTerminator() {
 		return
 	}
 	if time.Now().Before(deadline) {
@@ -453,15 +462,30 @@ func (i *Instrument) consumeTerminator(deadline time.Time) {
 			short = deadline
 		}
 		if err := i.more(short); err == nil {
-			if i.trimTerm() {
-				return
-			}
-			if len(i.buf) > 0 {
+			if i.finishTerminator() {
 				return
 			}
 		}
 	}
 	i.pendingTerm = true
+}
+
+// finishTerminator consumes CR/LF bytes already in the buffer and reports
+// whether the terminator is complete. It reports false only when the buffer is
+// empty and no terminator byte is present yet. When only CR was consumed and
+// nothing follows, the LF may still be in the next chunk, so pendingTerm keeps
+// it from being read as the next reply.
+func (i *Instrument) finishTerminator() bool {
+	removed, sawLF := i.trimTermInfo()
+	if sawLF || len(i.buf) > 0 {
+		i.pendingTerm = false
+		return true
+	}
+	if removed {
+		i.pendingTerm = true
+		return true
+	}
+	return false
 }
 
 func printable(b []byte) string {

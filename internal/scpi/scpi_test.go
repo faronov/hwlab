@@ -984,6 +984,41 @@ func TestBlockTerminatorBufferedDoesNotWait(t *testing.T) {
 	}
 }
 
+func TestBlockTerminatorSplitCRLF(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		steps []readStep
+	}{
+		{"CR buffered", []readStep{
+			{data: "#13abc\r"},
+			{data: "\nOK\n"},
+		}},
+		{"CR in short read", []readStep{
+			{data: "#13abc"},
+			{data: "\r"},
+			{data: "\nOK\n"},
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			i := NewInstrument(&stepTransport{steps: c.steps})
+			i.Timeout = 30 * time.Millisecond
+			if got, _, err := i.QueryBinary(":CURVe?"); err != nil || string(got) != "abc" {
+				t.Fatalf("block: %q %v", got, err)
+			}
+			if !i.pendingTerm {
+				t.Fatal("pendingTerm not set for a lone CR terminator")
+			}
+			line, err := i.Query("NEXT?")
+			if err != nil || line != "OK" {
+				t.Fatalf("next reply after split CRLF: %q %v", line, err)
+			}
+			if i.pendingTerm {
+				t.Fatal("pendingTerm not cleared")
+			}
+		})
+	}
+}
+
 func TestRawQueryStripsLateTerminator(t *testing.T) {
 	tr := &stepTransport{steps: []readStep{
 		{data: "#13abc"},
