@@ -42,9 +42,11 @@ image complete by its own header, and this chip's backup as restore would
 take it (with the EEPROM, the chip's flash still equal to it), or
 --no-backup (no way back). After an interrupted flash, --retry with the
 same backup checks it again and goes on only when the flash holds no
-application, an incomplete one, or this image interrupted or corrupt
-(info --image IMAGE --sha256 HEX says which); never over the image already
-verified or another complete application.
+application, an incomplete one, or this image interrupted (its first block
+torn, or bytes still erased) (info --image IMAGE --sha256 HEX says which);
+never over the image already verified, another complete application, or
+this image's header over different programmed bytes (a failed write or
+another application: restore the verified backup first).
 --board auto (default: /tmp/sysinfo/board_name) refuses an image whose RF
 settings are not the board's (xiaomi,dgnwg05lm: JN5169-001-M00;
 aqara,zhwg11lm: ZHWG11LM SKY66112); --any-image skips the check. Then the

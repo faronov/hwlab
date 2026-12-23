@@ -197,7 +197,7 @@ func (s *Session) Flash(imageBytes []byte, o FlashOptions) (*FlashResult, error)
 		s.logf("retry: what the flash holds")
 		st, why := s.ClassifyApplication(im.Data)
 		switch st {
-		case AppAbsent, AppInvalid, AppPartial, AppCorrupt:
+		case AppAbsent, AppInvalid, AppPartial:
 			s.logf("retry: %s", why)
 		case AppIntended:
 			return nil, fmt.Errorf("--retry: %s: nothing to repeat; probe the firmware; nothing was changed", why)
@@ -301,6 +301,16 @@ func (s *Session) ClassifyApplication(image []byte) (AppState, string) {
 	if err != nil {
 		return AppUnknown, err.Error()
 	}
+	// The image is written highest block first, its first block (the boot
+	// header's) last: a write torn in that block leaves its first bytes
+	// programmed, the rest of it erased, every higher block the image's.
+	if image != nil && len(image) > jnbl.MaxChunk && bytes.Equal(h[:12], jnbl.BootMagic) {
+		if j, torn, err := s.tornFirstBlock(image); err != nil {
+			return AppUnknown, err.Error()
+		} else if torn {
+			return AppPartial, fmt.Sprintf("the intended image with its first block torn after %d of %d bytes: an interrupted write", j, jnbl.MaxChunk)
+		}
+	}
 	if !bytes.Equal(h[:12], jnbl.BootMagic) {
 		if jnbl.Blank(h) {
 			return AppAbsent, "the flash starts blank (erased, or a flash or restore interrupted)"
@@ -329,8 +339,37 @@ func (s *Session) ClassifyApplication(image []byte) (AppState, string) {
 	}
 	for i := range f {
 		if f[i] != image[i] && f[i] != 0xFF {
-			return AppCorrupt, fmt.Sprintf("the intended image's header over different contents (first at 0x%X): a failed write", i)
+			// Programmed bytes that are not the image's: a failed write,
+			// or another application with the same header and length.
+			// Nothing here tells which: not overwritten (restore the
+			// verified backup first).
+			return AppCorrupt, fmt.Sprintf("the intended image's header over different programmed contents (first at 0x%X): a failed write or another application; restore the verified backup first", i)
 		}
 	}
 	return AppPartial, "the intended image's header, other bytes still erased: an interrupted write"
+}
+
+// tornFirstBlock reports whether the flash holds image with its first
+// block torn: every higher block equal to the image's, the first block the
+// image's first j bytes (j < the block) and erased after them.
+func (s *Session) tornFirstBlock(image []byte) (int, bool, error) {
+	if len(image) > s.Chip.FlashBytes {
+		return 0, false, nil
+	}
+	f, err := s.cl.Read(jnbl.SpaceFlash, 0, len(image), nil)
+	if err != nil {
+		return 0, false, err
+	}
+	b := jnbl.MaxChunk
+	if !bytes.Equal(f[b:], image[b:]) {
+		return 0, false, nil
+	}
+	j := 0
+	for j < b && f[j] == image[j] {
+		j++
+	}
+	if j == b || !jnbl.Blank(f[j:b]) {
+		return j, false, nil
+	}
+	return j, true, nil
 }

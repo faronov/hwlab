@@ -828,9 +828,11 @@ func TestRetryAfterAnInterruptedHeaderOrACorruptImage(t *testing.T) {
 		state AppState
 		retry bool
 	}{
-		{"12 bytes of the header block", func(f []byte) { fill(f); copy(f, data[:12]); copy(f[128:], data[128:]) }, AppInvalid, true},
+		{"12 bytes of the header block", func(f []byte) { fill(f); copy(f, data[:12]); copy(f[128:], data[128:]) }, AppPartial, true},
 		{"56 bytes of the header block", func(f []byte) { fill(f); copy(f, data[:56]); copy(f[128:], data[128:]) }, AppPartial, true},
-		{"corrupt contents under a full header", func(f []byte) { fill(f); copy(f, data); f[0x3000] ^= 0x5A }, AppCorrupt, true},
+		// Another application with the same header and length, or a failed
+		// write: nothing tells which, so it is not overwritten.
+		{"corrupt contents under a full header", func(f []byte) { fill(f); copy(f, data); f[0x3000] ^= 0x5A }, AppCorrupt, false},
 		{"the intended image, complete", func(f []byte) { fill(f); copy(f, data) }, AppIntended, false},
 		{"an unrelated valid application", func(f []byte) { fill(f); copy(f, jnbl.SimImage(0x5000)[4:]) }, AppOther, false},
 	} {
@@ -849,6 +851,61 @@ func TestRetryAfterAnInterruptedHeaderOrACorruptImage(t *testing.T) {
 			t.Fatalf("%s: not completed", c.what)
 		}
 		r.close(t)
+	}
+}
+
+// A write torn in the image's first block (written last), after each of
+// its 0–128 bytes, every higher block written: an interrupted write that
+// --retry completes; all 128 bytes: the image. Both board images' layouts;
+// real image files too where JN516X_IMAGES lists them (colon-separated).
+func TestATornFirstBlockIsAnInterruptedWrite(t *testing.T) {
+	images := map[string][]byte{
+		"M00 (simulated)":      imageWith("JN5169-001-M00 ETSI"),
+		"ZHWG11LM (simulated)": imageWith("ZHWG11LM SKY66112"),
+	}
+	for _, path := range filepath.SplitList(os.Getenv("JN516X_IMAGES")) {
+		if path == "" {
+			continue
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		images[filepath.Base(path)] = b
+	}
+	for name, im := range images {
+		data := im[4:]
+		for j := 0; j <= jnbl.MaxChunk; j++ {
+			sim := jnbl.NewSim()
+			bk, _ := backupOf(t, sim)
+			fill(sim.Flash)
+			copy(sim.Flash[jnbl.MaxChunk:], data[jnbl.MaxChunk:])
+			copy(sim.Flash, data[:j])
+			r := newRig(t, sim, Options{})
+			st, why := r.s.ClassifyApplication(data)
+			want := map[bool]bool{true: st == AppIntended, false: st == AppAbsent || st == AppInvalid || st == AppPartial}[j == jnbl.MaxChunk]
+			if !want {
+				t.Fatalf("%s torn after %d bytes: %v (%s)", name, j, st, why)
+			}
+			// --retry over every prefix of the simulated layouts; a few of the
+			// real files' (their writes are long).
+			real := !strings.Contains(name, "simulated")
+			if j < jnbl.MaxChunk && real && j%27 != 0 && j != 54 && j != 55 {
+				// Not completed: the chip has no application to return to.
+				if err := r.s.Close(); err != nil {
+					t.Fatal(err)
+				}
+				continue
+			}
+			if j < jnbl.MaxChunk {
+				board := map[bool]string{true: "aqara,zhwg11lm", false: "xiaomi,dgnwg05lm"}[bytes.Contains(data, []byte("ZHWG11LM")) || strings.Contains(name, "ZHWG11LM")]
+				_, err := r.s.Flash(im, FlashOptions{Backup: bk, Board: board, SHA256: shaHex(im), Retry: true, SkipBoardCheck: real})
+				if err != nil || !bytes.Equal(sim.Flash[:len(data)], data) {
+					t.Fatalf("%s torn after %d bytes: --retry: %v", name, j, err)
+				}
+			}
+			r.close(t)
+		}
 	}
 }
 

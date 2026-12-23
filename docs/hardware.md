@@ -1302,6 +1302,15 @@ jn516x-tool info --image IMAGE.bin --sha256 HEX  # application: none / invalid /
 jn516x-tool flash --backup /tmp/jn-backup --retry --sha256 HEX IMAGE.bin  # after an interrupted flash of this image
 ```
 
+`--retry` goes on over no application, an invalid one, or this image
+interrupted: its first block (the boot header's, written last) torn after
+any of its 128 bytes with every higher block the image's, or bytes still
+erased under its complete header. It refuses the image already verified,
+another complete application, and this image's header over different
+programmed bytes (a failed write cannot be told from another application
+with the same header and length): restore the verified backup first, then
+flash.
+
 Defaults: `--port /dev/ttymxc1`, `--entry openlumi` (GPIO 40 MISO, GPIO 41
 RESET, as OpenLumi's `jnflash`; `manual` elsewhere), `--baud 1000000`
 (switched once after the chip answers at 38400 Bd), `--extension
