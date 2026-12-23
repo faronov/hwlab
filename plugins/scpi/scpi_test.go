@@ -41,11 +41,16 @@ func fakePlugin(t *testing.T, profile string) (*Plugin, *scpi.Fake, string) {
 
 func invoke(t *testing.T, p *Plugin, dev, capName, method string, args map[string]any) (map[string]any, error) {
 	t.Helper()
+	return invokeCtx(t, context.Background(), p, dev, capName, method, args)
+}
+
+func invokeCtx(t *testing.T, ctx context.Context, p *Plugin, dev, capName, method string, args map[string]any) (map[string]any, error) {
+	t.Helper()
 	s, err := structpb.NewStruct(args)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := p.Invoke(context.Background(), &pluginv1.InvokeRequest{DeviceId: dev, Capability: capName, Method: method, Args: s})
+	r, err := p.Invoke(ctx, &pluginv1.InvokeRequest{DeviceId: dev, Capability: capName, Method: method, Args: s})
 	if err != nil {
 		return nil, err
 	}
@@ -546,22 +551,93 @@ func TestCaptureBlocksInvoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := f.Log()
-	src1, src2, curve1 := -1, -1, -1
+	src1, src2 := -1, -1
+	var curves []int
 	for i, ln := range lines {
 		switch {
 		case strings.Contains(ln, ":DATa:SOUrce CH1"):
 			src1 = i
 		case strings.Contains(ln, ":DATa:SOUrce CH2"):
 			src2 = i
-		case strings.Contains(ln, ":CURVe?") && curve1 < 0:
-			curve1 = i
+		case strings.Contains(ln, ":CURVe?"):
+			curves = append(curves, i)
 		}
 	}
-	if src1 < 0 || src2 < 0 || curve1 < 0 {
+	if src1 < 0 || src2 < 0 || len(curves) < 2 {
 		t.Fatalf("unexpected commands: %q", lines)
 	}
-	if !(src1 < curve1 && curve1 < src2) {
-		t.Fatalf("capture and invoke interleaved (ch1 %d, curve %d, ch2 %d):\n%s", src1, curve1, src2, strings.Join(lines, "\n"))
+	// Either order is fine; each channel's multi-command sequence must be
+	// contiguous and not interleave with the other.
+	first, second := src1, src2
+	if src2 < src1 {
+		first, second = src2, src1
+	}
+	if !(first < curves[0] && curves[0] < second) {
+		t.Fatalf("capture and invoke interleaved (ch1 %d, ch2 %d, curves %v):\n%s", src1, src2, curves, strings.Join(lines, "\n"))
+	}
+}
+
+func TestInvokeDuringTriggerWait(t *testing.T) {
+	p, f, id := fakePlugin(t, "rigol")
+	f.NeverTrigger()
+	if err := p.OpenDevice(context.Background(), id, nil); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c, _, err := p.StartCapture(ctx, pluginsdk.CaptureRequest{
+		DeviceID: id, CaptureID: "c1",
+		Config:      map[string]any{"trigger": "single", "trigger_timeout_s": 30.0},
+		ArtifactDir: t.TempDir(), Clock: pluginsdk.NewClock(1_000),
+	}, pluginsdk.NewTestSink(8))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Let the capture reach the trigger wait.
+	time.Sleep(100 * time.Millisecond)
+	start := time.Now()
+	ictx, icancel := context.WithTimeout(context.Background(), time.Second)
+	defer icancel()
+	if _, err := invokeCtx(t, ictx, p, id, pluginv1.CapSCPI, "command", map[string]any{"command": ":RUN"}); err != nil {
+		t.Fatalf("invoke during trigger wait: %v", err)
+	}
+	if d := time.Since(start); d > 500*time.Millisecond {
+		t.Fatalf("invoke took %v during trigger wait", d)
+	}
+	ran := false
+	for _, ln := range f.Log() {
+		if ln == ":RUN" {
+			ran = true
+		}
+	}
+	if !ran {
+		t.Fatal("invoke did not reach the instrument during the trigger wait")
+	}
+	cancel()
+	_ = c.Wait()
+}
+
+func TestInvokeLockRespectsContext(t *testing.T) {
+	p, f, id := fakePlugin(t, "rigol")
+	if err := p.OpenDevice(context.Background(), id, nil); err != nil {
+		t.Fatal(err)
+	}
+	d := p.device(id)
+	if err := d.op.Lock(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	before := len(f.Log())
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := invokeCtx(t, ctx, p, id, pluginv1.CapSCPI, "command", map[string]any{"command": ":RUN"}); status.Code(err) != codes.DeadlineExceeded {
+		t.Fatalf("err = %v, want DeadlineExceeded", err)
+	}
+	d.op.Unlock()
+	time.Sleep(50 * time.Millisecond)
+	for _, ln := range f.Log()[before:] {
+		if strings.Contains(ln, ":RUN") {
+			t.Fatalf("timed-out command ran later: %q", f.Log()[before:])
+		}
 	}
 }
 

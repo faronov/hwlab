@@ -170,7 +170,9 @@ func (p *Plugin) Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (*plug
 		return nil, err
 	}
 	defer release()
-	d.op.Lock()
+	if err := d.op.Lock(ctx); err != nil {
+		return nil, status.FromContextError(err).Err()
+	}
 	defer d.op.Unlock()
 
 	var res map[string]any

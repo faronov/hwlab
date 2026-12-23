@@ -450,6 +450,25 @@ func (s *Scope) TriggerState() (state, raw string, err error) {
 	return "unknown", raw, nil
 }
 
+// PollDone performs one acquisition-status check: it returns the normalised
+// trigger state and whether the acquisition is complete. A profile completion
+// query (Tektronix ACQuire:STATE?) is authoritative when present.
+func (s *Scope) PollDone() (state string, done bool, err error) {
+	st, _, err := s.TriggerState()
+	if err != nil {
+		return "", false, err
+	}
+	done = st == "triggered" || st == "stopped"
+	if s.P.AcquireDone != "" {
+		raw, err := s.I.Query(s.P.AcquireDone)
+		if err != nil {
+			return st, false, err
+		}
+		done = s.P.AcquireDoneOK(raw)
+	}
+	return st, done, nil
+}
+
 // WaitDone polls until the acquisition has completed. Without a profile
 // completion query, a triggered or stopped trigger state counts as done. With
 // one (Tektronix), that query is authoritative: TRIGger:STATE? can report
@@ -458,19 +477,11 @@ func (s *Scope) WaitDone(ctx context.Context, timeout, poll time.Duration) (stri
 	deadline := time.Now().Add(timeout)
 	last := "unknown"
 	for {
-		st, _, err := s.TriggerState()
+		st, done, err := s.PollDone()
 		if err != nil {
 			return last, err
 		}
 		last = st
-		done := st == "triggered" || st == "stopped"
-		if s.P.AcquireDone != "" {
-			raw, err := s.I.Query(s.P.AcquireDone)
-			if err != nil {
-				return last, err
-			}
-			done = s.P.AcquireDoneOK(raw)
-		}
 		if done {
 			return st, nil
 		}

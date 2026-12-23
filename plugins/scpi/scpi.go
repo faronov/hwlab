@@ -64,13 +64,39 @@ type device struct {
 	scope *scpi.Scope
 	opts  options
 
-	// op serialises every instrument operation for this device, including
-	// whole multi-command waveform sequences and a running capture, so two
-	// invokes or a capture and an invoke cannot interleave commands.
-	op  sync.Mutex
+	// op serialises each instrument operation of this device so two invokes
+	// or a capture and an invoke cannot interleave commands of a multi-command
+	// sequence. It is context-aware: a waiter whose caller has gone away does
+	// not run its command later.
+	op  *opLock
 	mu  sync.Mutex // guards cap
 	cap *capture
 }
+
+// opLock is a context-aware mutex.
+type opLock struct{ ch chan struct{} }
+
+func newOpLock() *opLock { return &opLock{ch: make(chan struct{}, 1)} }
+
+// Lock waits for the lock or for ctx. It returns nil only while ctx is still
+// live: a caller that timed out while waiting never gets the lock.
+func (l *opLock) Lock(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case l.ch <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-l.ch
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (l *opLock) Unlock() { <-l.ch }
 
 // New returns the plugin for the host's instruments.
 func New() *Plugin {
@@ -268,11 +294,11 @@ func (p *Plugin) connect(e Entry, o options) (*device, error) {
 		_ = inst.Close()
 		return nil, status.Errorf(codes.InvalidArgument, "waveform_bits %d is not supported by the %s profile", o.waveformBits, prof.ID)
 	}
-	return &device{id: e.ID, entry: e, inst: inst, idn: idn, scope: scpi.NewScope(inst, prof, o.channels), opts: o}, nil
+	return &device{id: e.ID, entry: e, inst: inst, idn: idn, scope: scpi.NewScope(inst, prof, o.channels), opts: o, op: newOpLock()}, nil
 }
 
 // OpenDevice implements pluginsdk.Plugin.
-func (p *Plugin) OpenDevice(_ context.Context, id string, cfg map[string]any) error {
+func (p *Plugin) OpenDevice(ctx context.Context, id string, cfg map[string]any) error {
 	e, err := p.find(id)
 	if err != nil {
 		return err
@@ -290,7 +316,9 @@ func (p *Plugin) OpenDevice(_ context.Context, id string, cfg map[string]any) er
 	p.devs[id] = d
 	p.mu.Unlock()
 	if old != nil {
-		old.op.Lock()
+		if err := old.op.Lock(ctx); err != nil {
+			return status.FromContextError(err).Err()
+		}
 		_ = old.inst.Close()
 		old.op.Unlock()
 	}
@@ -298,13 +326,15 @@ func (p *Plugin) OpenDevice(_ context.Context, id string, cfg map[string]any) er
 }
 
 // CloseDevice implements pluginsdk.Plugin.
-func (p *Plugin) CloseDevice(_ context.Context, id string) error {
+func (p *Plugin) CloseDevice(ctx context.Context, id string) error {
 	p.mu.Lock()
 	d := p.devs[id]
 	delete(p.devs, id)
 	p.mu.Unlock()
 	if d != nil {
-		d.op.Lock()
+		if err := d.op.Lock(ctx); err != nil {
+			return status.FromContextError(err).Err()
+		}
 		defer d.op.Unlock()
 		return d.inst.Close()
 	}

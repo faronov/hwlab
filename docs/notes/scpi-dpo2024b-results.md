@@ -687,10 +687,12 @@ Record length and the session settings were restored to 125,000 points,
    launched as parallel CLI processes. Each opened `/dev/usbtmc0`; USBTMC is
    single-session. The kernel logged repeated
    `usbtmc ... Unable to send data, error -110`. The plugin now serialises
-   every instrument operation per device (each invoke method and the whole
-   capture run), and `OpenUSBTMC` takes an exclusive `flock` on the device
-   node; a second process gets `device is in use by another process` instead
-   of opening the same scope (verified on hardware against a lock holder).
+   each instrument operation per device (each invoke method and each
+   multi-command sequence of a capture; the trigger wait holds the lock only
+   for each poll, and lock waits respect the caller's context), and
+   `OpenUSBTMC` takes an exclusive `flock` on the device node; a second
+   process gets `device is in use by another process` instead of opening the
+   same scope (verified on hardware against a lock holder).
 2. **Short capture duration.** A 2 s capture cancels a 1.25 Mpoint transfer
    before it completes, leaving the USBTMC transfer broken. The duration must
    exceed the acquisition/export time.

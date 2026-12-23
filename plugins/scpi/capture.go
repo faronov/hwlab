@@ -30,6 +30,9 @@ const (
 	maxChunk       = 50_000 // samples per analog event
 	defaultTrigger = 10 * time.Second
 	emitTimeout    = 5 * time.Second
+	// restoreTimeout bounds how long the deferred acquisition-mode restore
+	// waits for the operation lock when the capture context is already done.
+	restoreTimeout = 10 * time.Second
 )
 
 // capSettings are the capture-level settings.
@@ -187,9 +190,6 @@ func (p *Plugin) StartCapture(ctx context.Context, req pluginsdk.CaptureRequest,
 	d.cap = c
 	d.mu.Unlock()
 
-	// Hold the operation lock for the whole capture so invokes cannot
-	// interleave with its multi-command waveform sequences.
-	d.op.Lock()
 	go c.run(ctx)
 
 	attrs := map[string]string{"profile": d.scope.P.ID, "profile_validated": fmt.Sprint(d.scope.P.Validated && !c.synth), "unit": "V"}
@@ -222,42 +222,61 @@ func (c *capture) run(ctx context.Context) {
 		}
 		c.dev.mu.Unlock()
 		c.release()
-		c.dev.op.Unlock()
 	}()
 	sc := c.dev.scope
 	ref := c.req.Clock.Now()
 	c.refMode = "read"
 	if c.cs.acquireMode != "" {
-		_, origRaw, origAvg, err := sc.Acquisition()
-		if err != nil {
-			c.fail(fmt.Errorf("acquisition: %w", err))
-			return
-		}
-		if !scpi.ValidSCPIKeyword(origRaw) {
-			c.fail(fmt.Errorf("acquisition: the scope's current mode %q cannot be restored; leave acquire_mode unset", origRaw))
-			return
-		}
-		restoreAvg := 0
-		if c.cs.acquireMode == "average" {
-			restoreAvg = origAvg
-		}
-		defer func() {
-			if err := sc.SetAcquisitionRaw(origRaw, restoreAvg); err != nil {
-				c.fail(fmt.Errorf("restore acquisition mode %q: %w", origRaw, err))
+		var (
+			origRaw    string
+			restoreAvg int
+			haveOrig   bool
+		)
+		err := c.withOp(ctx, func() error {
+			_, raw, origAvg, err := sc.Acquisition()
+			if err != nil {
+				return fmt.Errorf("acquisition: %w", err)
 			}
-		}()
-		if err := sc.SetAcquisition(c.cs.acquireMode, c.cs.averageCount); err != nil {
-			c.fail(fmt.Errorf("acquisition: %w", err))
+			if !scpi.ValidSCPIKeyword(raw) {
+				return fmt.Errorf("acquisition: the scope's current mode %q cannot be restored; leave acquire_mode unset", raw)
+			}
+			origRaw, haveOrig = raw, true
+			if c.cs.acquireMode == "average" {
+				restoreAvg = origAvg
+			}
+			if err := sc.SetAcquisition(c.cs.acquireMode, c.cs.averageCount); err != nil {
+				return fmt.Errorf("acquisition: %w", err)
+			}
+			return nil
+		})
+		if haveOrig {
+			defer func() {
+				// The capture context may already be cancelled; restoring the
+				// mode still runs, with a bounded wait for the operation lock.
+				rctx, cancel := context.WithTimeout(context.Background(), restoreTimeout)
+				defer cancel()
+				if err := c.withOp(rctx, func() error {
+					return sc.SetAcquisitionRaw(origRaw, restoreAvg)
+				}); err != nil {
+					c.fail(fmt.Errorf("restore acquisition mode %q: %w", origRaw, err))
+				}
+			}()
+		}
+		if err != nil {
+			c.fail(err)
 			return
 		}
 	}
 	if c.cs.trigger == "single" {
 		t0 := time.Now()
-		if _, err := sc.Acquire("single"); err != nil {
+		if err := c.withOp(ctx, func() error {
+			_, err := sc.Acquire("single")
+			return err
+		}); err != nil {
 			c.fail(fmt.Errorf("arm: %w", err))
 			return
 		}
-		if _, err := sc.WaitDone(ctx, c.cs.trigWait, pollEvery); err != nil {
+		if _, err := c.waitDone(ctx, c.cs.trigWait, pollEvery); err != nil {
 			c.fail(err)
 			return
 		}
@@ -277,16 +296,64 @@ func (c *capture) run(ctx context.Context) {
 		}
 	}
 	if c.cs.screenshot && ctx.Err() == nil {
-		if err := c.shot(); err != nil {
+		if err := c.shot(ctx); err != nil {
 			c.fail(fmt.Errorf("screenshot: %w", err))
+		}
+	}
+}
+
+// withOp runs f under the device operation lock, waiting for it or ctx.
+func (c *capture) withOp(ctx context.Context, f func() error) error {
+	if err := c.dev.op.Lock(ctx); err != nil {
+		return err
+	}
+	defer c.dev.op.Unlock()
+	return f()
+}
+
+// waitDone polls the acquisition status, holding the operation lock only for
+// each poll and releasing it between polls, so an invoke (acquire stop/force,
+// or a step that produces the trigger) can run while the capture waits.
+// Waiting for the lock respects ctx.
+func (c *capture) waitDone(ctx context.Context, timeout, poll time.Duration) (string, error) {
+	deadline := time.Now().Add(timeout)
+	last := "unknown"
+	for {
+		var (
+			st   string
+			done bool
+		)
+		err := c.withOp(ctx, func() error {
+			var err error
+			st, done, err = c.dev.scope.PollDone()
+			return err
+		})
+		if err != nil {
+			return last, err
+		}
+		last = st
+		if done {
+			return st, nil
+		}
+		if time.Now().After(deadline) {
+			return st, fmt.Errorf("acquisition did not complete within %s (state %s): check the trigger source, level, sweep and acquisition mode", timeout, st)
+		}
+		select {
+		case <-ctx.Done():
+			return st, ctx.Err()
+		case <-time.After(poll):
 		}
 	}
 }
 
 func (c *capture) oneChannel(ctx context.Context, ch int, ref int64) error {
 	start := time.Now()
-	w, err := c.dev.scope.Waveform(ch)
-	if err != nil {
+	var w *scpi.Waveform
+	if err := c.withOp(ctx, func() error {
+		var err error
+		w, err = c.dev.scope.Waveform(ch)
+		return err
+	}); err != nil {
 		return err
 	}
 	if rtt := time.Since(start); rtt > c.rttMax {
@@ -349,9 +416,16 @@ func (c *capture) oneChannel(ctx context.Context, ch int, ref int64) error {
 	return nil
 }
 
-func (c *capture) shot() error {
-	img, mime, err := c.dev.scope.Screenshot()
-	if err != nil {
+func (c *capture) shot(ctx context.Context) error {
+	var (
+		img  []byte
+		mime string
+	)
+	if err := c.withOp(ctx, func() error {
+		var err error
+		img, mime, err = c.dev.scope.Screenshot()
+		return err
+	}); err != nil {
 		return err
 	}
 	ext := map[string]string{"image/png": ".png", "image/bmp": ".bmp", "image/jpeg": ".jpg"}[mime]
