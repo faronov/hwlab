@@ -45,7 +45,7 @@ CONFIRM because `prime` writes memory and halts the core. Results:
 
 ### Flash safety
 
-Two layouts describe the TB-04 map from the zigbee-rs platform guide:
+Two of the layouts describe the TB-04 map from the zigbee-rs platform guide:
 `tb04-512k` (confirmed when the factory EUI-64 sector holds data) and
 `tb04-512k-nofactory` (confirmed only when every byte of both factory sectors
 reads 0xFF; zigbee-rs then derives the EUI-64 from the flash unique id). Both
@@ -58,6 +58,26 @@ keep the factory sectors unmodifiable:
 | 0x76000-0x77000 | factory EUI-64 | never modifiable, no override |
 | 0x77000-0x78000 | factory config + ADC calibration | never modifiable, no override |
 | 0x78000-0x80000 | undescribed | refused |
+
+`ts011f-tuya-1m` describes a TS011F plug (Tuya ZTU module, 1 MiB flash) with
+its stock firmware. It is **read-only**: erase, program and restore are refused
+even when the flash size, the pin configuration and the factory EUI-64 sector
+match, because the map comes from static analysis and no real board has been
+dumped. `info` and `read` name its regions; `backup` works with any layout.
+Once a dump confirms the map, removing `ReadOnly` activates these rules:
+
+| Range | Content | Rule |
+|---|---|---|
+| 0x00000-0x08000 | stock bootloader | erase/program allowed |
+| 0x08000-0x70000 | application | erase/program allowed |
+| 0x70000-0xD8000 | OTA staging | erase/program allowed |
+| 0xD8000-0xF7000 | stock network storage | never modifiable, no override |
+| 0xF7000-0xF8000 | bootloader update marker | needs `allow_journals` |
+| 0xF8000-0xF9000 | pin configuration | never modifiable, no override |
+| 0xF9000-0xFE000 | device records and credentials | never modifiable, no override |
+| 0xFE000-0x100000 | chip calibration, factory EUI-64 | never modifiable, no override |
+
+A dump of such a board contains credentials and must stay private.
 
 Ranges are expanded to 4 KiB sectors before checking. The layout is refused if
 the JEDEC capacity does not match. Programming reads back and verifies. Unlocking

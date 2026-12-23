@@ -24,6 +24,8 @@ type Layout struct {
 	Name    string
 	Size    uint32
 	Regions []Region
+	// ReadOnly, when set, says why no part of this layout may be modified.
+	ReadOnly string
 }
 
 // Policy is what the caller has explicitly allowed beyond the default.
@@ -43,6 +45,9 @@ func ExpandToSectors(addr, n uint32) (start, end uint32) {
 // CheckModify decides whether the sectors covering [addr, addr+n) may be
 // erased or programmed. Flash that the layout does not describe is refused.
 func (l Layout) CheckModify(addr, n uint32, pol Policy) error {
+	if l.ReadOnly != "" {
+		return fmt.Errorf("layout %s is read-only: %s", l.Name, l.ReadOnly)
+	}
 	if n == 0 {
 		return fmt.Errorf("empty flash range")
 	}

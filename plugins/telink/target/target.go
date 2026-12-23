@@ -60,6 +60,9 @@ type Identity struct {
 type Protection struct {
 	Layout   sws.Layout
 	Verified bool
+	// ReadOnly: the board matches Layout, but the map itself still has to be
+	// confirmed on hardware. The regions may be named; nothing may be modified.
+	ReadOnly bool
 	// Reason says why the map is not usable for modification, or what it rests on.
 	Reason string
 }
@@ -167,7 +170,11 @@ func (f *Family) Protection(name string, flashBytes uint32, read ReadFlash) Prot
 			}
 		}
 	}
-	return Protection{Layout: def.Layout, Verified: true, Reason: "layout " + def.Name + " (" + def.Source + ") matches flash size and factory evidence"}
+	reason := "layout " + def.Name + " (" + def.Source + ") matches flash size and factory evidence"
+	if def.ReadOnly != "" {
+		return Protection{Layout: def.Layout, ReadOnly: true, Reason: reason + ", but is read-only: " + def.ReadOnly}
+	}
+	return Protection{Layout: def.Layout, Verified: true, Reason: reason}
 }
 
 func blank(b []byte) bool {

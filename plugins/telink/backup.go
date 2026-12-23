@@ -344,6 +344,7 @@ func (d *device) flashInfo() (map[string]any, error) {
 		return res, nil
 	}
 	res["protection_verified"], res["protection_reason"], res["layout"] = prot.Verified, prot.Reason, prot.Layout.Name
+	res["layout_read_only"] = prot.ReadOnly
 	var regions []any
 	for _, r := range prot.Layout.Regions {
 		regions = append(regions, map[string]any{"name": r.Name, "start": hex24(r.Start), "end": hex24(r.End), "class": string(r.Class)})

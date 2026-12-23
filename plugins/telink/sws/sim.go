@@ -3,6 +3,7 @@ package sws
 import (
 	"encoding/binary"
 	"io"
+	"math/bits"
 	"sync"
 	"time"
 )
@@ -97,6 +98,10 @@ func NewSim() *Sim {
 	s.regs[13] = 0x84fff0
 	return s
 }
+
+// SetFlash replaces the simulated flash chip. The size must be a power of two:
+// the JEDEC id reports its logarithm.
+func (s *Sim) SetFlash(b []byte) { s.mu.Lock(); s.flash = b; s.mu.Unlock() }
 
 // Flash exposes the simulated flash contents to tests.
 func (s *Sim) Flash() []byte { s.mu.Lock(); defer s.mu.Unlock(); return s.flash }
@@ -245,7 +250,7 @@ func (s *Sim) handle(r []byte) []byte {
 		}
 		return s.ok(cmd, uint16(len(r)-4), nil)
 	case cmdFlashJEDEC:
-		return s.ok(cmd, 3, []byte{0xef, 0x40, 0x13})
+		return s.ok(cmd, 3, []byte{0xef, 0x40, byte(bits.TrailingZeros(uint(len(s.flash))))})
 	case cmdFlashStat:
 		sr := s.sr
 		if s.busy > 0 {

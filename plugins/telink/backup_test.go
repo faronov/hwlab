@@ -219,3 +219,48 @@ func TestChipInfo(t *testing.T) {
 		t.Fatalf("unattached: %v", err)
 	}
 }
+
+// The bench flow for a stock 1 MiB plug: identify, name regions, back up the
+// whole flash. Every modification is refused although the board matches.
+func TestStockPlugIsBackedUpButNeverModified(t *testing.T) {
+	p, sim := armed(t)
+	flash := bytes.Repeat([]byte{0xff}, 0x100000)
+	copy(flash[0xF8000:], []byte{0xde, 0xad, 0xbe, 0xef})
+	copy(flash[0xFF000:], []byte{1, 2, 3, 4, 5, 6, 7, 8})
+	sim.SetFlash(flash)
+	plug := func(args map[string]any) map[string]any {
+		out := map[string]any{"layout": "ts011f-tuya-1m"}
+		for k, v := range args {
+			out[k] = v
+		}
+		return out
+	}
+
+	must(t, p, D, "halt", nil)
+	info := must(t, p, F, "info", plug(nil))
+	if info["flash_kib"].(float64) != 1024 || info["protection_verified"] != false || info["layout_read_only"] != true || len(info["regions"].([]any)) != 9 {
+		t.Fatalf("%v", info)
+	}
+	bk := must(t, p, F, "backup", plug(map[string]any{"dir": t.TempDir()}))
+	if bk["identical_reads"] != true || bk["size_bytes"].(float64) != 0x100000 {
+		t.Fatalf("%v", bk)
+	}
+	b, err := os.ReadFile(bk["path"].(string))
+	if err != nil || !bytes.Equal(b, flash) {
+		t.Fatalf("backup content: %v", err)
+	}
+
+	for method, args := range map[string]map[string]any{
+		"erase":   {"address": "0x8000", "length": float64(4096)},
+		"program": {"address": "0xF7000", "data": "00"},
+		"restore": {},
+	} {
+		args["backup"], args["allow_journals"] = bk["path"], true
+		if _, err := inv(t, p, F, method, plug(args)); status.Code(err) != codes.PermissionDenied || !strings.Contains(err.Error(), "read-only") {
+			t.Errorf("%s: %v", method, err)
+		}
+	}
+	if len(sim.FlashOps) != 0 {
+		t.Fatalf("flash was modified: %+v", sim.FlashOps)
+	}
+}

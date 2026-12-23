@@ -808,6 +808,7 @@ Code, fixtures and passing tests are not hardware validation.
 - known gaps:
   - only the TLSR825x family driver exists (TLSR826x/8208 chip ids are recognised but have no target driver)
   - board layouts: tb04-512k (factory block programmed) and tb04-512k-nofactory (factory block blank); 0x78000-0x80000 stays undescribed and refused
+  - layout ts011f-tuya-1m (stock TS011F plug, 1 MiB) is read-only and has never been matched against a real board
   - optional TlsrPgm/probe-rs fallbacks are not wired
 
 ### tibsl — TI CC13xx/CC26xx/CC2538 ROM serial bootloader (UART)

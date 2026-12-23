@@ -966,10 +966,10 @@ func (d *device) writeMemory(a map[string]any) (map[string]any, error) {
 	return res, nil
 }
 
-// regionsTouched names the regions of the verified layout that a flash range
-// overlaps; with no verified map it says so instead of guessing.
+// regionsTouched names the regions of the matching layout that a flash range
+// overlaps; with no matching map it says so instead of guessing.
 func (d *device) regionsTouched(prot target.Protection, addr uint32, n int) []any {
-	if !prot.Verified {
+	if !prot.Verified && !prot.ReadOnly {
 		return []any{"unverified: no flash protection map for this target"}
 	}
 	var out []any

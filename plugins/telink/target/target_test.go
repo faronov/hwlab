@@ -88,3 +88,48 @@ func TestLayoutNames(t *testing.T) {
 		t.Fatal("ValidLayout")
 	}
 }
+
+func TestTuyaPlugLayoutIsReadOnly(t *testing.T) {
+	f := Lookup(0x5562)
+	p := f.Protection("ts011f-tuya-1m", 0x100000, flashWith(false))
+	if p.Verified || !p.ReadOnly || !strings.Contains(p.Reason, "read-only") {
+		t.Fatalf("%+v", p)
+	}
+	for a := uint32(0); a < p.Layout.Size; a += sws.FlashSector {
+		if err := p.Layout.CheckModify(a, 1, sws.Policy{Journals: true}); err == nil {
+			t.Fatalf("0x%05x may be modified", a)
+		}
+	}
+	for name, c := range map[string]struct {
+		size uint32
+		read ReadFlash
+	}{"another flash size": {0x80000, flashWith(false)}, "blank factory data": {0x100000, flashWith(true)}} {
+		if p := f.Protection("ts011f-tuya-1m", c.size, c.read); p.Verified || p.ReadOnly {
+			t.Errorf("%s: %+v", name, p)
+		}
+	}
+}
+
+// The rules that apply once a dump has confirmed the map.
+func TestTuyaPlugLayoutProtectsStockData(t *testing.T) {
+	l := Lookup(0x5562).Protection("ts011f-tuya-1m", 0x100000, flashWith(false)).Layout
+	l.ReadOnly = ""
+	next := uint32(0)
+	for _, r := range l.Regions {
+		if r.Start != next {
+			t.Fatalf("gap or overlap before %s", r.Name)
+		}
+		next = r.End
+	}
+	if next != l.Size {
+		t.Fatalf("map ends at 0x%05x", next)
+	}
+	for a := uint32(0); a < l.Size; a += sws.FlashSector {
+		marker := a == 0xF7000
+		plain := l.CheckModify(a, 1, sws.Policy{}) == nil
+		optIn := l.CheckModify(a, 1, sws.Policy{Journals: true}) == nil
+		if plain != (a < 0xD8000) || optIn != (a < 0xD8000 || marker) {
+			t.Errorf("0x%05x: plain %v, allow_journals %v", a, plain, optIn)
+		}
+	}
+}

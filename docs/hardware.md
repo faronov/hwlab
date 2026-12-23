@@ -534,7 +534,8 @@ baud) and a TLSR8258 target with a pure-Go stack and exposes `DebugProbe`,
   `HWLAB_TELINK_PORTS=pgm=/dev/ttyUSB0[@baud]` gives `telink/pgm`.
 - `HWLAB_TELINK_SIM=1` adds `telink/sim-telink`, a SYNTHETIC programmer and
   target used by CI and the fixture.
-- Device config: `baud`, `swdiv`, `timeout_ms`, `layout` (`tb04-512k` only).
+- Device config: `baud`, `swdiv`, `timeout_ms`, `layout` (`tb04-512k`, `tb04-512k-nofactory`,
+  or the read-only `ts011f-tuya-1m`).
 - `info`, `connect`, `status`, `read_registers`, memory read, flash read and
   verify are safe. `connect` never touches the target. `attach` pulses RST;
   halt, resume, step, reset, breakpoints, memory write, flash erase and program
