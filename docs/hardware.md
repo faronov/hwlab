@@ -1298,7 +1298,8 @@ jn516x-tool check /tmp/jn-backup      # offline, no root: the files against the 
 jn516x-tool verify /tmp/jn-backup     # optional: the chip again (may differ: the firmware ran)
 jn516x-tool restore --confirm-restore 00:15:8D:... /tmp/jn-backup   # not in the read-only build
 jn516x-tool flash --backup /tmp/jn-backup --sha256 HEX IMAGE.bin  # digest + header + board check, EEPROM erased, version probe; not read-only
-jn516x-tool flash --backup /tmp/jn-backup --retry --sha256 HEX IMAGE.bin  # after an interrupted flash (application none)
+jn516x-tool info --image IMAGE.bin --sha256 HEX  # application: none / invalid / the image verified, interrupted or corrupt / another one
+jn516x-tool flash --backup /tmp/jn-backup --retry --sha256 HEX IMAGE.bin  # after an interrupted flash of this image
 ```
 
 Defaults: `--port /dev/ttymxc1`, `--entry openlumi` (GPIO 40 MISO, GPIO 41

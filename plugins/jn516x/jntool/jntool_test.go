@@ -631,8 +631,8 @@ func TestAnInterruptedFlashLeavesNoBootableImage(t *testing.T) {
 		if !strings.HasPrefix(r.s.Info().Application, "present") {
 			t.Fatalf("0x%02X: info after: %q", at, r.s.Info().Application)
 		}
-		// A chip with a bootable image is no interrupted flash.
-		if _, err := r.s.Flash(im, FlashOptions{Backup: bk, Board: "aqara,zhwg11lm", SHA256: shaHex(im), Retry: true}); err == nil || !strings.Contains(err.Error(), "bootable") {
+		// A chip with the image complete is no interrupted flash.
+		if _, err := r.s.Flash(im, FlashOptions{Backup: bk, Board: "aqara,zhwg11lm", SHA256: shaHex(im), Retry: true}); err == nil || !strings.Contains(err.Error(), "nothing to repeat") {
 			t.Fatalf("0x%02X: --retry over a bootable image: %v", at, err)
 		}
 		r.close(t)
@@ -813,5 +813,47 @@ func TestFlashAndRestoreAgreeOnBackups(t *testing.T) {
 		if ferr == nil || rerr == nil || written(sim) != 0 || sim.ChipErases != 0 {
 			t.Fatalf("%s: flash %v, restore %v", c.what, ferr, rerr)
 		}
+	}
+}
+
+// A write interrupted in the boot header's own block (written last) or an
+// image corrupted under a complete header: --retry completes it; an
+// unrelated valid application is never overwritten by --retry.
+func TestRetryAfterAnInterruptedHeaderOrACorruptImage(t *testing.T) {
+	im := imageWith("ZHWG11LM SKY66112")
+	data := im[4:]
+	for _, c := range []struct {
+		what  string
+		flash func(f []byte)
+		state AppState
+		retry bool
+	}{
+		{"12 bytes of the header block", func(f []byte) { fill(f); copy(f, data[:12]); copy(f[128:], data[128:]) }, AppInvalid, true},
+		{"56 bytes of the header block", func(f []byte) { fill(f); copy(f, data[:56]); copy(f[128:], data[128:]) }, AppPartial, true},
+		{"corrupt contents under a full header", func(f []byte) { fill(f); copy(f, data); f[0x3000] ^= 0x5A }, AppCorrupt, true},
+		{"the intended image, complete", func(f []byte) { fill(f); copy(f, data) }, AppIntended, false},
+		{"an unrelated valid application", func(f []byte) { fill(f); copy(f, jnbl.SimImage(0x5000)[4:]) }, AppOther, false},
+	} {
+		sim := jnbl.NewSim()
+		bk, _ := backupOf(t, sim)
+		c.flash(sim.Flash)
+		r := newRig(t, sim, Options{})
+		if st, why := r.s.ClassifyApplication(data); st != c.state {
+			t.Fatalf("%s: %v (%s), want %v", c.what, st, why, c.state)
+		}
+		_, err := r.s.Flash(im, FlashOptions{Backup: bk, Board: "aqara,zhwg11lm", SHA256: shaHex(im), Retry: true})
+		if (err == nil) != c.retry {
+			t.Fatalf("%s: --retry: %v", c.what, err)
+		}
+		if c.retry && !bytes.Equal(sim.Flash[:len(data)], data) {
+			t.Fatalf("%s: not completed", c.what)
+		}
+		r.close(t)
+	}
+}
+
+func fill(f []byte) {
+	for i := range f {
+		f[i] = 0xFF
 	}
 }

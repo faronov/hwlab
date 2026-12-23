@@ -7,6 +7,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -38,9 +40,11 @@ flash replaces the firmware with IMAGE (an NXP .bin) and erases the EEPROM
 source than the file (--sha256, the guide's line for the board) and an
 image complete by its own header, and this chip's backup as restore would
 take it (with the EEPROM, the chip's flash still equal to it), or
---no-backup (no way back). After an interrupted flash (info: application
-none), --retry with the same backup checks it again but requires the
-flash to hold no boot header instead of being equal to it.
+--no-backup (no way back). After an interrupted flash, --retry with the
+same backup checks it again and goes on only when the flash holds no
+application, an incomplete one, or this image interrupted or corrupt
+(info --image IMAGE --sha256 HEX says which); never over the image already
+verified or another complete application.
 --board auto (default: /tmp/sysinfo/board_name) refuses an image whose RF
 settings are not the board's (xiaomi,dgnwg05lm: JN5169-001-M00;
 aqara,zhwg11lm: ZHWG11LM SKY66112); --any-image skips the check. Then the
@@ -174,6 +178,7 @@ func run(cmd string, args []string, stdout, stderr io.Writer) error {
 	fs.BoolVar(&fo.noProbe, "no-probe", false, "")
 	fs.StringVar(&fo.sha256, "sha256", "", "")
 	fs.BoolVar(&fo.retry, "retry", false, "")
+	infoImage := fs.String("image", "", "")
 	switch cmd {
 	case "info", "backup", "verify":
 	case "restore", "flash":
@@ -227,6 +232,16 @@ func run(cmd string, args []string, stdout, stderr io.Writer) error {
 			return err
 		}
 	}
+	var intended []byte
+	if *infoImage != "" {
+		if cmd != "info" {
+			return &exitErr{2, errors.New("--image is info's (flash takes the image as its argument)")}
+		}
+		var err error
+		if intended, err = intendedImage(*infoImage, fo.sha256); err != nil {
+			return err
+		}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	conn, entry, o, err := c.open(stderr)
@@ -234,6 +249,7 @@ func run(cmd string, args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	o.Log = stderr
+	o.Image = intended
 	s, err := jntool.Open(ctx, conn, entry, o)
 	if err == nil {
 		if cmd == "flash" {
@@ -304,6 +320,30 @@ func (c *common) command(cmd string, s *jntool.Session, fs *flag.FlagSet, bk *jn
 		return restore(s, bk, confirm, noEEP, stdout)
 	}
 	return nil
+}
+
+// intendedImage reads an image for info --image: its SHA-256 from
+// another source (--sha256) and complete by its own header.
+func intendedImage(path, sum string) ([]byte, error) {
+	if sum == "" {
+		return nil, &exitErr{2, errors.New("--image needs --sha256 HEX (the guide's line for the board)")}
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	h := sha256.Sum256(b)
+	if got := hex.EncodeToString(h[:]); got != strings.ToLower(strings.TrimSpace(sum)) {
+		return nil, fmt.Errorf("%s has SHA-256 %s, not %s", path, got, sum)
+	}
+	im, err := jnbl.ParseImage(b, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := jnbl.CheckApplication(im.Data); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return im.Data, nil
 }
 
 func printInfo(w io.Writer, in jntool.Info) {

@@ -41,7 +41,10 @@ type Options struct {
 	// AnyExtension runs an extension file of another SHA-256 than
 	// KnownExtensionSHA256 (never in the read-only build).
 	AnyExtension bool
-	Log          io.Writer
+	// Image is the intended flash image (without its .bin prefix) info
+	// compares the application with; nil: none.
+	Image []byte
+	Log   io.Writer
 }
 
 // DefaultExtension is where OpenLumi's jntools package installs NXP's

@@ -3,7 +3,6 @@ package jntool
 import (
 	"bytes"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -132,19 +131,12 @@ func (s *Session) Info() Info {
 // application describes the flash's first bytes: a boot header or none
 // (flash and restore write it last, so none after an interruption).
 func (s *Session) application() string {
-	if !s.Chip.Writable {
-		return "unknown (the flash cannot be read)"
-	}
-	b, err := s.cl.Read(jnbl.SpaceFlash, 0, 0x40, nil)
-	switch {
-	case err != nil:
-		return "unknown (" + err.Error() + ")"
-	case bytes.Equal(b[:12], jnbl.BootMagic):
-		return fmt.Sprintf("present (boot header; %d bytes by its header)", binary.BigEndian.Uint32(b[0x20:]))
-	case jnbl.Blank(b):
-		return "none: the flash starts blank (erased, or a flash or restore interrupted: run it again)"
-	}
-	return "none: no boot header (a flash or restore interrupted: run it again)"
+	st, why := s.ClassifyApplication(s.o.Image)
+	return map[AppState]string{
+		AppUnknown: "unknown", AppAbsent: "none", AppInvalid: "invalid", AppPresent: "present, unverified",
+		AppIntended: "the image, verified", AppPartial: "the image, interrupted", AppCorrupt: "the image, corrupt",
+		AppOther: "another application",
+	}[st] + ": " + why
 }
 
 // KnownExtensionSHA256 is NXP's FlashProgrammerExtension_JN5169.bin as

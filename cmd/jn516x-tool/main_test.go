@@ -254,3 +254,27 @@ func TestFlashOnTheSimulator(t *testing.T) {
 		t.Fatalf("board check: %v", err)
 	}
 }
+
+// info --image says whether the application is the intended image.
+func TestInfoComparesTheApplicationWithAnImage(t *testing.T) {
+	dir := t.TempDir()
+	same, other := filepath.Join(dir, "same.bin"), filepath.Join(dir, "other.bin")
+	_ = os.WriteFile(same, jnbl.SimImage(0x9000), 0o600)
+	_ = os.WriteFile(other, jnbl.SimImage(0x6000), 0o600)
+	sum := func(p string) string {
+		b, _ := os.ReadFile(p)
+		h := sha256.Sum256(b)
+		return hex.EncodeToString(h[:])
+	}
+	var out, errb bytes.Buffer
+	if err := run("info", []string{"--port", "sim", "--image", same, "--sha256", sum(same)}, &out, &errb); err != nil || !strings.Contains(out.String(), "the image, verified") {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	out.Reset()
+	if err := run("info", []string{"--port", "sim", "--image", other, "--sha256", sum(other)}, &out, &errb); err != nil || !strings.Contains(out.String(), "another application") {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if err := run("info", []string{"--port", "sim", "--image", other}, &out, &errb); code(err) != 2 {
+		t.Fatalf("without --sha256: %v", err)
+	}
+}

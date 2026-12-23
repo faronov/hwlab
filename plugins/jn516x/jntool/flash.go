@@ -2,6 +2,7 @@ package jntool
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -193,13 +194,15 @@ func (s *Session) Flash(imageBytes []byte, o FlashOptions) (*FlashResult, error)
 		return nil, err
 	}
 	if o.Retry && o.Backup != nil && !o.NoBackup {
-		s.logf("retry: checking that the flash holds no bootable image")
-		h, err := s.cl.Read(jnbl.SpaceFlash, 0, 16, nil)
-		if err != nil {
-			return nil, fmt.Errorf("flash: %w", err)
-		}
-		if bytes.Equal(h[:12], jnbl.BootMagic) {
-			return nil, errors.New("--retry: the chip's flash holds a bootable image (a boot header), so no flash was interrupted: run --probe; nothing was changed")
+		s.logf("retry: what the flash holds")
+		st, why := s.ClassifyApplication(im.Data)
+		switch st {
+		case AppAbsent, AppInvalid, AppPartial, AppCorrupt:
+			s.logf("retry: %s", why)
+		case AppIntended:
+			return nil, fmt.Errorf("--retry: %s: nothing to repeat; probe the firmware; nothing was changed", why)
+		default:
+			return nil, fmt.Errorf("--retry: %s: not an interrupted flash of this image; nothing was changed", why)
 		}
 	} else if o.Backup != nil && !o.NoBackup {
 		s.logf("comparing the flash with the backup")
@@ -271,4 +274,63 @@ func (s *Session) Flash(imageBytes []byte, o FlashOptions) (*FlashResult, error)
 	}
 	r.Verified = true
 	return r, nil
+}
+
+// AppState is what the flash holds as an application.
+type AppState int
+
+// The states of [Session.ClassifyApplication].
+const (
+	AppUnknown  AppState = iota
+	AppAbsent            // no boot header
+	AppInvalid           // a boot header, but not a complete application by its own structure
+	AppPresent           // a structurally complete application, not compared with an image
+	AppIntended          // the intended image, verified
+	AppPartial           // the intended image's header, other bytes still erased (an interrupted write)
+	AppCorrupt           // the intended image's header, other bytes different (a failed write)
+	AppOther             // another structurally complete application
+)
+
+// ClassifyApplication reads the flash and says what it holds (image: the
+// intended flash image without its .bin prefix; nil: none).
+func (s *Session) ClassifyApplication(image []byte) (AppState, string) {
+	if !s.Chip.Writable {
+		return AppUnknown, "the flash cannot be read"
+	}
+	h, err := s.cl.Read(jnbl.SpaceFlash, 0, 0x40, nil)
+	if err != nil {
+		return AppUnknown, err.Error()
+	}
+	if !bytes.Equal(h[:12], jnbl.BootMagic) {
+		if jnbl.Blank(h) {
+			return AppAbsent, "the flash starts blank (erased, or a flash or restore interrupted)"
+		}
+		return AppAbsent, "no boot header (a flash or restore interrupted)"
+	}
+	n := int(binary.BigEndian.Uint32(h[0x20:]))
+	if n < 0x40 || n > s.Chip.FlashBytes {
+		return AppInvalid, fmt.Sprintf("a boot header, but its image length %d is not a complete application (a write interrupted in the header's block?)", n)
+	}
+	f, err := s.cl.Read(jnbl.SpaceFlash, 0, n, nil)
+	if err != nil {
+		return AppUnknown, err.Error()
+	}
+	if err := jnbl.CheckApplication(f); err != nil {
+		return AppInvalid, err.Error()
+	}
+	if image == nil {
+		return AppPresent, fmt.Sprintf("%d bytes, complete by its header, not compared with an image (sha256 %s)", n, shaHex(f))
+	}
+	switch {
+	case n == len(image) && bytes.Equal(f, image):
+		return AppIntended, "the intended image, verified"
+	case n != len(image) || !bytes.Equal(f[:0x38], image[:0x38]):
+		return AppOther, fmt.Sprintf("another application (%d bytes, sha256 %s), not the intended image", n, shaHex(f))
+	}
+	for i := range f {
+		if f[i] != image[i] && f[i] != 0xFF {
+			return AppCorrupt, fmt.Sprintf("the intended image's header over different contents (first at 0x%X): a failed write", i)
+		}
+	}
+	return AppPartial, "the intended image's header, other bytes still erased: an interrupted write"
 }
