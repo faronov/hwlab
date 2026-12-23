@@ -142,6 +142,26 @@ func (t *tcpTransport) Read(p []byte, timeout time.Duration) (int, error) {
 func (t *tcpTransport) Close() error     { return t.c.Close() }
 func (t *tcpTransport) Describe() string { return t.desc }
 
+// Recover drains reply bytes left on the socket after an interrupted query so
+// the next command does not read them as its reply. It stops after a short idle
+// or a bounded number of bytes; any read error ends the drain.
+func (t *tcpTransport) Recover() error {
+	const (
+		idle = 50 * time.Millisecond
+		max  = 1 << 20
+	)
+	buf := make([]byte, 8<<10)
+	for drained := 0; drained < max; {
+		_ = t.c.SetReadDeadline(time.Now().Add(idle))
+		n, err := t.c.Read(buf)
+		drained += n
+		if err != nil {
+			return nil
+		}
+	}
+	return nil
+}
+
 type fileTransport struct {
 	f        *os.File
 	desc     string

@@ -182,11 +182,13 @@ func (i *Instrument) QueryRaw(cmd string, idle time.Duration, max int) ([]byte, 
 			if errors.Is(err, ErrTimeout) && !first {
 				return out, nil
 			}
+			i.recoverTransport()
 			return nil, fmt.Errorf("%s: %w", strings.TrimSpace(cmd), err)
 		}
 		first = false
 		out = append(out, b...)
 	}
+	i.recoverTransport()
 	return nil, fmt.Errorf("%s: reply exceeds %d bytes", strings.TrimSpace(cmd), max)
 }
 
@@ -217,9 +219,13 @@ func (i *Instrument) QueryRawUntilAccept(cmd string, end, accept func([]byte) in
 					if n > len(out) {
 						n = len(out)
 					}
+					// The reply was accepted without its optional terminator;
+					// track a late terminator so the next reply strips it.
+					i.pendingTerm = true
 					return out[:n], nil
 				}
 			}
+			i.recoverTransport()
 			return nil, fmt.Errorf("%s: %w", strings.TrimSpace(cmd), err)
 		}
 		out = append(out, b...)
@@ -230,17 +236,43 @@ func (i *Instrument) QueryRawUntilAccept(cmd string, end, accept func([]byte) in
 			return out[:n], nil
 		}
 	}
+	i.recoverTransport()
 	return nil, fmt.Errorf("%s: reply exceeds %d bytes", strings.TrimSpace(cmd), max)
 }
 
-// fill returns the next chunk, from the leftover buffer first.
+// recoverTransport calls a transport's reset hook after an interrupted reply.
+func (i *Instrument) recoverTransport() {
+	if r, ok := i.t.(Recoverer); ok {
+		_ = r.Recover()
+	}
+}
+
+// fill returns the next chunk, from the leftover buffer first, stripping a
+// pending terminator left by an earlier binary block whose terminator read
+// timed out.
 func (i *Instrument) fill(deadline time.Time) ([]byte, error) {
-	if len(i.buf) > 0 {
+	for {
 		b := i.buf
 		i.buf = nil
+		if len(b) == 0 {
+			var err error
+			b, err = i.pull(deadline)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if i.pendingTerm {
+			b = trimTermBytes(b)
+			if len(b) == 0 {
+				continue
+			}
+			i.pendingTerm = false
+		}
+		if len(b) == 0 {
+			continue
+		}
 		return b, nil
 	}
-	return i.pull(deadline)
 }
 
 // pull reads one chunk from the transport.
@@ -250,9 +282,7 @@ func (i *Instrument) pull(deadline time.Time) ([]byte, error) {
 		// The deadline expired between chunks, so no transport Read ran and
 		// its own timeout recovery could not either. Reset the transfer so
 		// the scope is not left mid-reply.
-		if r, ok := i.t.(Recoverer); ok {
-			_ = r.Recover()
-		}
+		i.recoverTransport()
 		return nil, ErrTimeout
 	}
 	tmp := make([]byte, 32<<10)
@@ -296,6 +326,14 @@ func (i *Instrument) needUntil(n int, deadline *time.Time) error {
 }
 
 func (i *Instrument) readLine(deadline time.Time) (string, error) {
+	return i.readLineWith(func() error { return i.more(deadline) })
+}
+
+func (i *Instrument) readLineProgress(deadline *time.Time) (string, error) {
+	return i.readLineWith(func() error { return i.moreUntil(deadline) })
+}
+
+func (i *Instrument) readLineWith(next func() error) (string, error) {
 	for {
 		if !i.skipStrayTerm() {
 			if k := bytes.IndexByte(i.buf, '\n'); k >= 0 {
@@ -307,7 +345,7 @@ func (i *Instrument) readLine(deadline time.Time) (string, error) {
 				return "", errors.New("reply line exceeds 1 MiB without a terminator")
 			}
 		}
-		if err := i.more(deadline); err != nil {
+		if err := next(); err != nil {
 			return "", err
 		}
 	}
@@ -339,7 +377,7 @@ func (i *Instrument) readBlock(deadline *time.Time) ([]byte, string, error) {
 	nd := i.buf[0]
 	i.buf = i.buf[1:]
 	if nd == '0' { // indefinite length: runs to the terminator
-		line, err := i.readLine(*deadline)
+		line, err := i.readLineProgress(deadline)
 		return []byte(line), prefix, err
 	}
 	if nd < '1' || nd > '9' {
@@ -366,11 +404,19 @@ func (i *Instrument) readBlock(deadline *time.Time) ([]byte, string, error) {
 	return data, prefix, nil
 }
 
-// trimTerm consumes leading CR/LF bytes of the read buffer.
-func (i *Instrument) trimTerm() {
-	for len(i.buf) > 0 && (i.buf[0] == '\r' || i.buf[0] == '\n') {
-		i.buf = i.buf[1:]
+// trimTerm consumes leading CR/LF bytes of the read buffer and reports
+// whether any were removed.
+func (i *Instrument) trimTerm() bool {
+	n := len(i.buf)
+	i.buf = trimTermBytes(i.buf)
+	return len(i.buf) != n
+}
+
+func trimTermBytes(b []byte) []byte {
+	for len(b) > 0 && (b[0] == '\r' || b[0] == '\n') {
+		b = b[1:]
 	}
+	return b
 }
 
 // skipStrayTerm discards a terminator left over from an earlier binary block
@@ -395,7 +441,9 @@ func (i *Instrument) skipStrayTerm() bool {
 // keeps it. If the terminator arrives later, pendingTerm makes the next reply
 // strip it instead of mistaking it for data.
 func (i *Instrument) consumeTerminator(deadline time.Time) {
-	i.trimTerm()
+	if i.trimTerm() {
+		return
+	}
 	if len(i.buf) > 0 {
 		return
 	}
@@ -404,8 +452,10 @@ func (i *Instrument) consumeTerminator(deadline time.Time) {
 		if short.After(deadline) {
 			short = deadline
 		}
-		if err := i.more(short); err == nil || len(i.buf) > 0 {
-			i.trimTerm()
+		if err := i.more(short); err == nil {
+			if i.trimTerm() {
+				return
+			}
 			if len(i.buf) > 0 {
 				return
 			}

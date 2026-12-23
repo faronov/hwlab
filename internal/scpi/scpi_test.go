@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -824,6 +825,39 @@ func TestQueryBinaryProgressDeadline(t *testing.T) {
 	}
 }
 
+// deadlineChunkTransport honours the read timeout, unlike slowChunkTransport.
+type deadlineChunkTransport struct {
+	chunks []string
+	delay  time.Duration
+}
+
+func (s *deadlineChunkTransport) Write([]byte) error { return nil }
+func (s *deadlineChunkTransport) Read(p []byte, timeout time.Duration) (int, error) {
+	if len(s.chunks) == 0 {
+		return 0, ErrTimeout
+	}
+	if s.delay >= timeout {
+		time.Sleep(timeout)
+		return 0, ErrTimeout
+	}
+	time.Sleep(s.delay)
+	n := copy(p, s.chunks[0])
+	s.chunks = s.chunks[1:]
+	return n, nil
+}
+func (s *deadlineChunkTransport) Close() error     { return nil }
+func (s *deadlineChunkTransport) Describe() string { return "deadlinechunks" }
+
+func TestIndefiniteBlockProgressDeadline(t *testing.T) {
+	tr := &deadlineChunkTransport{chunks: []string{"#0ab", "cd", "ef", "\n"}, delay: 25 * time.Millisecond}
+	i := NewInstrument(tr)
+	i.Timeout = 60 * time.Millisecond
+	got, prefix, err := i.QueryBinary(":CURVe?")
+	if err != nil || string(got) != "abcdef" || prefix != "" {
+		t.Fatalf("indefinite block: %q %q %v", got, prefix, err)
+	}
+}
+
 // slowLineTransport returns its data after a delay and counts Recover calls.
 type slowLineTransport struct {
 	data       string
@@ -865,7 +899,11 @@ func TestReadBlockTerminatorTimeoutAccepted(t *testing.T) {
 	block := "#3100" + data
 	// The block reply has no trailing newline; the short read times out and
 	// the block is still accepted. The next reply starts with the late newline.
-	tr := &seqTransport{replies: []string{block, "\n", "OK\n"}}
+	tr := &stepTransport{steps: []readStep{
+		{data: block},
+		{timeout: true},
+		{data: "\nOK\n"},
+	}}
 	i := NewInstrument(tr)
 	i.Timeout = 30 * time.Millisecond
 	got, _, err := i.QueryBinary(":CURVe?")
@@ -881,6 +919,142 @@ func TestReadBlockTerminatorTimeoutAccepted(t *testing.T) {
 	}
 	if i.pendingTerm {
 		t.Fatal("pendingTerm not cleared")
+	}
+}
+
+// timedTransport returns chunks immediately and sleeps out the requested
+// timeout when empty, so an unnecessary extra read is measurable.
+type timedTransport struct {
+	chunks []string
+	reads  int
+}
+
+func (s *timedTransport) Write([]byte) error { return nil }
+func (s *timedTransport) Read(p []byte, timeout time.Duration) (int, error) {
+	s.reads++
+	if len(s.chunks) == 0 {
+		time.Sleep(timeout)
+		return 0, ErrTimeout
+	}
+	n := copy(p, s.chunks[0])
+	s.chunks = s.chunks[1:]
+	return n, nil
+}
+func (s *timedTransport) Close() error     { return nil }
+func (s *timedTransport) Describe() string { return "timed" }
+
+func TestBlockTerminatorBufferedDoesNotWait(t *testing.T) {
+	data := strings.Repeat("x", 100)
+	block := "#3100" + data + "\r\n"
+	tr := &timedTransport{chunks: []string{block}}
+	i := NewInstrument(tr)
+	i.Timeout = 300 * time.Millisecond
+	start := time.Now()
+	got, _, err := i.QueryBinary(":CURVe?")
+	if err != nil || string(got) != data {
+		t.Fatalf("block: %d bytes %v", len(got), err)
+	}
+	if tr.reads != 1 {
+		t.Fatalf("reads = %d, want 1 (no extra terminator read)", tr.reads)
+	}
+	if i.pendingTerm {
+		t.Fatal("pendingTerm set after the terminator was already buffered")
+	}
+	if d := time.Since(start); d > 100*time.Millisecond {
+		t.Fatalf("binary query waited %v for an already buffered terminator", d)
+	}
+
+	// The terminator arriving in the short read is consumed there and also
+	// leaves no pending terminator.
+	tr = &timedTransport{chunks: []string{"#3100" + data, "\n"}}
+	i = NewInstrument(tr)
+	i.Timeout = 300 * time.Millisecond
+	start = time.Now()
+	if got, _, err := i.QueryBinary(":CURVe?"); err != nil || string(got) != data {
+		t.Fatalf("second block: %d bytes %v", len(got), err)
+	}
+	if tr.reads != 2 {
+		t.Fatalf("reads = %d, want 2", tr.reads)
+	}
+	if i.pendingTerm {
+		t.Fatal("pendingTerm set after the terminator arrived in the short read")
+	}
+	if d := time.Since(start); d > 100*time.Millisecond {
+		t.Fatalf("binary query waited %v with terminator arriving", d)
+	}
+}
+
+func TestRawQueryStripsLateTerminator(t *testing.T) {
+	tr := &stepTransport{steps: []readStep{
+		{data: "#13abc"},
+		{timeout: true}, // terminator times out
+		{data: "\n"},
+		{data: "RAW"},
+		{timeout: true},
+	}}
+	i := NewInstrument(tr)
+	i.Timeout = 30 * time.Millisecond
+	if g, _, err := i.QueryBinary("Q1?"); err != nil || string(g) != "abc" {
+		t.Fatalf("block: %q %v", g, err)
+	}
+	if !i.pendingTerm {
+		t.Fatal("pendingTerm not set")
+	}
+	got, err := i.QueryRaw("RAW?", time.Millisecond, 1<<10)
+	if err != nil || string(got) != "RAW" {
+		t.Fatalf("raw reply: %q %v", got, err)
+	}
+	if i.pendingTerm {
+		t.Fatal("pendingTerm not cleared after raw reply")
+	}
+}
+
+func TestRawUntilAcceptTracksLateTerminator(t *testing.T) {
+	tr := &stepTransport{steps: []readStep{
+		{data: "BODY"},
+		{timeout: true}, // no terminator before timeout: accepted at IEND-equivalent
+		{data: "\nNEXT\n"},
+	}}
+	i := NewInstrument(tr)
+	i.Timeout = 30 * time.Millisecond
+	end := func([]byte) int { return -1 }
+	accept := func(b []byte) int { return len(b) }
+	got, err := i.QueryRawUntilAccept("RAW?", end, accept, 1<<10)
+	if err != nil || string(got) != "BODY" {
+		t.Fatalf("accepted reply: %q %v", got, err)
+	}
+	if !i.pendingTerm {
+		t.Fatal("pendingTerm not set after accepting a reply without a terminator")
+	}
+	line, err := i.Query("NEXT?")
+	if err != nil || line != "NEXT" {
+		t.Fatalf("next reply after late terminator: %q %v", line, err)
+	}
+	if i.pendingTerm {
+		t.Fatal("pendingTerm not cleared")
+	}
+}
+
+func TestRawQueryErrorRecoversTransport(t *testing.T) {
+	tr := &slowLineTransport{}
+	i := NewInstrument(tr)
+	i.Timeout = 20 * time.Millisecond
+	if _, err := i.QueryRaw(":SCDP", 10*time.Millisecond, 1024); err == nil {
+		t.Fatal("empty raw reply accepted")
+	}
+	if tr.recoveries != 1 {
+		t.Fatalf("QueryRaw recoveries = %d, want 1", tr.recoveries)
+	}
+
+	tr = &slowLineTransport{}
+	i = NewInstrument(tr)
+	i.Timeout = 20 * time.Millisecond
+	no := func([]byte) int { return -1 }
+	if _, err := i.QueryRawUntilAccept(":HARDCOPY", func([]byte) int { return -1 }, no, 1024); err == nil {
+		t.Fatal("incomplete reply accepted")
+	}
+	if tr.recoveries != 1 {
+		t.Fatalf("QueryRawUntilAccept recoveries = %d, want 1", tr.recoveries)
 	}
 }
 
@@ -1252,5 +1426,34 @@ func TestTCPTransport(t *testing.T) {
 	}
 	if _, err := DialTCP("127.0.0.1:1", 200*time.Millisecond); err == nil {
 		t.Fatal("dial to a closed port succeeded")
+	}
+}
+
+func TestTCPRecoverDrainsStaleData(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	tr := &tcpTransport{c: client, desc: "pipe"}
+	wrote := make(chan error, 1)
+	go func() {
+		_, err := server.Write([]byte("stale reply\n"))
+		wrote <- err
+	}()
+	if err := tr.Recover(); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	select {
+	case err := <-wrote:
+		if err != nil {
+			t.Fatalf("server write: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Recover did not drain the stale reply")
+	}
+	_ = client.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
+	buf := make([]byte, 8)
+	n, err := client.Read(buf)
+	if n != 0 || !isReadTimeout(err) {
+		t.Fatalf("stale bytes remain after Recover: n=%d err=%v", n, err)
 	}
 }
