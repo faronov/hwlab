@@ -314,3 +314,26 @@ func TestIdentifyOtherRefusalsAreNotReadProtection(t *testing.T) {
 		}
 	}
 }
+
+// A real application (JN516X_IMAGE names an NXP .bin, e.g. a zigate-jn5169
+// hub image) is complete by its header; its first 4 KiB are not.
+func TestCheckApplicationOnARealImage(t *testing.T) {
+	path := os.Getenv("JN516X_IMAGE")
+	if path == "" {
+		t.Skip("JN516X_IMAGE not set")
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	im, err := ParseImage(b, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckApplication(im.Data); err != nil {
+		t.Fatalf("whole image: %v", err)
+	}
+	if err := CheckApplication(im.Data[:0x1000-4]); err == nil {
+		t.Fatal("the first 4 KiB pass")
+	}
+}

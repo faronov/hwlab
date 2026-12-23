@@ -504,7 +504,7 @@ func TestFlashEraseTheOldNetworkAndWritesTheImage(t *testing.T) {
 	bk, _ := backupOf(t, sim)
 	r := newRig(t, sim, Options{})
 	im := imageWith("JN5169-001-M00 ETSI")
-	res, err := r.s.Flash(im, FlashOptions{Backup: bk, Board: "xiaomi,dgnwg05lm"})
+	res, err := r.s.Flash(im, FlashOptions{Backup: bk, Board: "xiaomi,dgnwg05lm", SHA256: shaHex(im)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -527,6 +527,11 @@ func TestFlashChecksEverythingBeforeTheErase(t *testing.T) {
 	flashOnly.EEPROM = nil
 	other := *bk
 	other.M.FactoryMAC = "00:15:8D:00:09:09:09:09"
+	shortEEPROM := *bk
+	shortEEPROM.EEPROM = bk.EEPROM[:len(bk.EEPROM)-64]
+	noHeader := *bk
+	noHeader.Flash = append([]byte(nil), bk.Flash...)
+	noHeader.Flash[0] ^= 0xFF
 	m00, zh := imageWith("JN5169-001-M00 ETSI"), imageWith("ZHWG11LM SKY66112")
 	wrongPart := append([]byte(nil), m00...)
 	wrongPart[3] = 0x08
@@ -545,6 +550,12 @@ func TestFlashChecksEverythingBeforeTheErase(t *testing.T) {
 		{"an unknown board", m00, FlashOptions{Backup: bk, Board: "acme,box"}, ""},
 		{"an image for another part", wrongPart, FlashOptions{Backup: bk, SkipBoardCheck: true}, ""},
 		{"no extension", m00, FlashOptions{Backup: bk, Board: "xiaomi,dgnwg05lm"}, filepath.Join(dir, "none.bin")},
+		{"no SHA-256", m00, FlashOptions{Backup: bk, Board: "xiaomi,dgnwg05lm", SHA256: "-"}, ""},
+		{"another SHA-256", m00, FlashOptions{Backup: bk, Board: "xiaomi,dgnwg05lm", SHA256: shaHex(zh)}, ""},
+		{"a truncated image (its own SHA-256)", m00[:0x1000], FlashOptions{Backup: bk, SkipBoardCheck: true}, ""},
+		{"a padded image", append(append([]byte(nil), m00...), 0xFF, 0xFF, 0xFF, 0xFF), FlashOptions{Backup: bk, Board: "xiaomi,dgnwg05lm"}, ""},
+		{"a backup whose EEPROM restore refuses", m00, FlashOptions{Backup: &shortEEPROM, Board: "xiaomi,dgnwg05lm"}, ""},
+		{"a backup without a boot header", m00, FlashOptions{Backup: &noHeader, Board: "xiaomi,dgnwg05lm"}, ""},
 	} {
 		sim.Commands = map[byte]int{}
 		o := Options{}
@@ -552,6 +563,12 @@ func TestFlashChecksEverythingBeforeTheErase(t *testing.T) {
 			o.Extension = c.ext
 		}
 		r := newRig(t, sim, o)
+		if c.o.SHA256 == "" {
+			c.o.SHA256 = shaHex(c.image)
+		}
+		if c.o.SHA256 == "-" {
+			c.o.SHA256 = ""
+		}
 		if _, err := r.s.Flash(c.image, c.o); err == nil {
 			t.Fatalf("%s: flashed", c.what)
 		}
@@ -564,7 +581,7 @@ func TestFlashChecksEverythingBeforeTheErase(t *testing.T) {
 	sim.Flash[0x48001] ^= 1
 	sim.Commands = map[byte]int{}
 	r := newRig(t, sim, Options{})
-	if _, err := r.s.Flash(m00, FlashOptions{Backup: bk, Board: "xiaomi,dgnwg05lm"}); err == nil || written(sim) != 0 {
+	if _, err := r.s.Flash(m00, FlashOptions{Backup: bk, Board: "xiaomi,dgnwg05lm", SHA256: shaHex(m00)}); err == nil || written(sim) != 0 {
 		t.Fatalf("flashed over a flash that is not the backup's: %v", err)
 	}
 	r.close(t)
@@ -585,7 +602,7 @@ func TestAnInterruptedFlashLeavesNoBootableImage(t *testing.T) {
 			}
 		}
 		r := newRigCtx(t, ctx, sim, Options{})
-		if _, err := r.s.Flash(im, FlashOptions{Backup: bk, Board: "aqara,zhwg11lm"}); err == nil {
+		if _, err := r.s.Flash(im, FlashOptions{Backup: bk, Board: "aqara,zhwg11lm", SHA256: shaHex(im)}); err == nil {
 			t.Fatalf("0x%02X: not interrupted", at)
 		}
 		sim.OnCommand = nil
@@ -594,7 +611,7 @@ func TestAnInterruptedFlashLeavesNoBootableImage(t *testing.T) {
 			t.Fatalf("0x%02X: interrupted, the chip booted %q", at, sim.LastBoot())
 		}
 		r = newRig(t, sim, Options{})
-		if _, err := r.s.Flash(im, FlashOptions{NoBackup: true, Board: "aqara,zhwg11lm"}); err != nil {
+		if _, err := r.s.Flash(im, FlashOptions{NoBackup: true, Board: "aqara,zhwg11lm", SHA256: shaHex(im)}); err != nil {
 			t.Fatalf("0x%02X: again: %v", at, err)
 		}
 		r.close(t)
@@ -606,10 +623,10 @@ func TestAReadProtectedChipIsFlashedBlindOnlyWithoutABackup(t *testing.T) {
 	sim.IndexProtected = true
 	r := newRig(t, sim, Options{})
 	im := imageWith("JN5169-001-M00 ETSI")
-	if _, err := r.s.Flash(im, FlashOptions{Board: "xiaomi,dgnwg05lm"}); !errors.Is(err, ErrReadProtected) {
+	if _, err := r.s.Flash(im, FlashOptions{Board: "xiaomi,dgnwg05lm", SHA256: shaHex(im)}); !errors.Is(err, ErrReadProtected) {
 		t.Fatalf("got %v", err)
 	}
-	res, err := r.s.Flash(im, FlashOptions{NoBackup: true, Board: "xiaomi,dgnwg05lm"})
+	res, err := r.s.Flash(im, FlashOptions{NoBackup: true, Board: "xiaomi,dgnwg05lm", SHA256: shaHex(im)})
 	if err != nil || res.Verified || !res.EEPROMErased {
 		t.Fatalf("%+v %v", res, err)
 	}
@@ -748,5 +765,32 @@ func TestACancelledPublishLeavesNothing(t *testing.T) {
 	ents, _ := os.ReadDir(dir)
 	if len(ents) != 3 {
 		t.Fatalf("%v", ents)
+	}
+}
+
+// flash and restore take the same backups: one check (Restorable).
+func TestFlashAndRestoreAgreeOnBackups(t *testing.T) {
+	sim := jnbl.NewSim()
+	bk, _ := backupOf(t, sim)
+	shortEEPROM := *bk
+	shortEEPROM.EEPROM = bk.EEPROM[:len(bk.EEPROM)-64]
+	noHeader := *bk
+	noHeader.Flash = append([]byte(nil), bk.Flash...)
+	noHeader.Flash[0] ^= 0xFF
+	short := *bk
+	short.Flash = bk.Flash[:len(bk.Flash)-0x1000]
+	m00 := imageWith("JN5169-001-M00 ETSI")
+	for _, c := range []struct {
+		what string
+		b    *Backup
+	}{{"short EEPROM", &shortEEPROM}, {"no boot header", &noHeader}, {"short flash", &short}} {
+		sim.Commands = map[byte]int{}
+		r := newRig(t, sim, Options{})
+		_, ferr := r.s.Flash(m00, FlashOptions{Backup: c.b, Board: "xiaomi,dgnwg05lm", SHA256: shaHex(m00)})
+		rerr := r.s.Restore(c.b, RestoreOptions{Confirm: c.b.M.FactoryMAC})
+		r.close(t)
+		if ferr == nil || rerr == nil || written(sim) != 0 || sim.ChipErases != 0 {
+			t.Fatalf("%s: flash %v, restore %v", c.what, ferr, rerr)
+		}
 	}
 }

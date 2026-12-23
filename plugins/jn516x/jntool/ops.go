@@ -496,6 +496,29 @@ func LoadBackup(p string) (*Backup, error) {
 }
 
 // sameChip refuses a backup of another chip.
+// Restorable is the one check of a backup as a way back, for restore and
+// for flash (which needs one restore would take): this chip's, its whole
+// flash with a boot header, an EEPROM copy of the chip's size when present,
+// and required with needEEPROM.
+func (s *Session) Restorable(bk *Backup, needEEPROM bool) error {
+	if err := s.sameChip(bk); err != nil {
+		return err
+	}
+	if len(bk.Flash) != s.Chip.FlashBytes {
+		return fmt.Errorf("the backup's flash has %d bytes, the chip %d: nothing was changed", len(bk.Flash), s.Chip.FlashBytes)
+	}
+	if !bytes.Equal(bk.Flash[:12], jnbl.BootMagic) {
+		return errors.New("the backup's flash has no boot header (nothing bootable to go back to): nothing was changed")
+	}
+	switch {
+	case bk.EEPROM == nil && needEEPROM:
+		return errors.New("the backup has no EEPROM copy (the old network): no way back to it; take a backup with the EEPROM, or --no-backup")
+	case bk.EEPROM != nil && len(bk.EEPROM) != s.Chip.EEPROMBytes:
+		return fmt.Errorf("the backup's EEPROM has %d bytes, the chip %d: nothing was changed", len(bk.EEPROM), s.Chip.EEPROMBytes)
+	}
+	return nil
+}
+
 func (s *Session) sameChip(bk *Backup) error {
 	id, m := s.identity(), bk.M
 	if m.ChipID != id.ChipID || m.FactoryMAC != id.FactoryMAC || m.SizeBytes != id.SizeBytes || id.FactoryMAC == "" {
@@ -587,20 +610,14 @@ func (s *Session) Restore(bk *Backup, o RestoreOptions) error {
 	if !s.Chip.Writable {
 		return fmt.Errorf("the chip is not writable with a check: %s", s.Chip.ReadOnlyWhy)
 	}
-	if err := s.sameChip(bk); err != nil {
+	if err := s.Restorable(bk, false); err != nil {
 		return err
 	}
 	if !strings.EqualFold(strings.TrimSpace(o.Confirm), bk.M.FactoryMAC) {
 		return fmt.Errorf("restore overwrites the chip's flash and EEPROM with the backup's: pass --confirm-restore %s (the factory MAC of this chip and backup)", bk.M.FactoryMAC)
 	}
-	if len(bk.Flash) < 16 || !bytes.Equal(bk.Flash[:12], jnbl.BootMagic) {
-		return errors.New("the backup's flash has no boot header: nothing was changed")
-	}
 	withEEPROM := bk.EEPROM != nil && !o.NoEEPROM
 	if withEEPROM {
-		if len(bk.EEPROM) != s.Chip.EEPROMBytes {
-			return fmt.Errorf("the backup's EEPROM has %d bytes, the chip %d", len(bk.EEPROM), s.Chip.EEPROMBytes)
-		}
 		if access, ok := s.EEPROMAccess(); !ok {
 			return fmt.Errorf("the backup has an EEPROM copy but the EEPROM is %s (or pass --no-eeprom): nothing was changed", access)
 		}
@@ -659,7 +676,7 @@ func (s *Session) Restore(bk *Backup, o RestoreOptions) error {
 	}
 	got, err := s.cl.Read(jnbl.SpaceFlash, 0, len(bk.Flash), nil)
 	if err != nil {
-		return fmt.Errorf("flash read-back: %w (run restore again)", err)
+		return fmt.Errorf("flash read-back: %w (the flash was written completely, its boot header last, so the chip may start the restored firmware, but it is not verified: run restore again)", err)
 	}
 	if !bytes.Equal(got, bk.Flash) {
 		return errors.New("the flash reads back different bytes after writing: run restore again")

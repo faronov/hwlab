@@ -103,6 +103,16 @@ func SimImage(n int) []byte {
 	for i := 16 + 4; i < len(b); i++ {
 		b[i] = byte(i*13 + i>>9)
 	}
+	if n >= 0x40 {
+		// A complete application by its header (CheckApplication): the
+		// length, 8 bytes of data at the end, both entries after the header.
+		d := b[4:]
+		binary.BigEndian.PutUint32(d[0x20:], uint32(n))
+		binary.BigEndian.PutUint32(d[0x24:], FlashBase+uint32(n)-8)
+		binary.BigEndian.PutUint32(d[0x28:], 0x0200<<16|2)
+		binary.BigEndian.PutUint32(d[0x30:], FlashBase+0x38)
+		binary.BigEndian.PutUint32(d[0x34:], FlashBase+0x3C)
+	}
 	return b
 }
 

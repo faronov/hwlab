@@ -113,6 +113,9 @@ type FlashOptions struct {
 	// SkipBoardCheck).
 	Board          string
 	SkipBoardCheck bool
+	// SHA256 of the whole image file, from a source other than the file
+	// (the guide's per-board line): required.
+	SHA256 string
 }
 
 // FlashResult is what Flash did.
@@ -135,9 +138,19 @@ func (s *Session) Flash(imageBytes []byte, o FlashOptions) (*FlashResult, error)
 	if err := s.supported(); err != nil {
 		return nil, err
 	}
+	want := strings.ToLower(strings.TrimSpace(o.SHA256))
+	if want == "" {
+		return nil, errors.New("flash needs the image's SHA-256 (--sha256, from the guide's line for your board): nothing was changed")
+	}
+	if got := shaHex(imageBytes); got != want {
+		return nil, fmt.Errorf("the image's SHA-256 is %s, not %s: copy it again; nothing was changed", got, want)
+	}
 	im, err := jnbl.ParseImage(imageBytes, false)
 	if err != nil {
 		return nil, err
+	}
+	if err := jnbl.CheckApplication(im.Data); err != nil {
+		return nil, fmt.Errorf("%w: nothing was changed", err)
 	}
 	if !im.Prefixed || im.FirmwareID != s.Chip.FirmwareID {
 		return nil, fmt.Errorf("the image (firmware id %s) is not built for this %s (%s)", hex32(im.FirmwareID), s.Chip.Name, hex32(s.Chip.FirmwareID))
@@ -162,11 +175,8 @@ func (s *Session) Flash(imageBytes []byte, o FlashOptions) (*FlashResult, error)
 	case o.Backup == nil:
 		return nil, errors.New("flash needs this chip's backup (--backup DIR) or --no-backup")
 	default:
-		if err := s.sameChip(o.Backup); err != nil {
+		if err := s.Restorable(o.Backup, true); err != nil {
 			return nil, err
-		}
-		if o.Backup.EEPROM == nil {
-			return nil, errors.New("the backup has no EEPROM copy (the old network): no way back to it; take a backup with the EEPROM, or --no-backup")
 		}
 	}
 	native := s.Chip.NativeEEPROM()

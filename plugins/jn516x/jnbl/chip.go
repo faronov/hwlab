@@ -27,6 +27,7 @@ const (
 // RAM_READ at 0x01001000 + page<<8 + word<<4).
 const (
 	RAMBase              = 0x04000000
+	FlashBase            = 0x00080000 // where the application is linked
 	IndexSectorBase      = 0x01001000
 	AddrIP2111Config     = 0x01001400 // page 4 word 0
 	AddrATESettings      = 0x01001500 // page 5 word 0: flash/RAM size
@@ -306,6 +307,32 @@ func ParseHeader(d []byte) (Header, error) {
 	ds, bs := be(0x28), be(0x2C)
 	return Header{TextStart: RAMBase + (ds>>16)*4, TextLen: (ds & 0xFFFF) * 4, BSSStart: RAMBase + (bs>>16)*4, BSSLen: (bs & 0xFFFF) * 4,
 		Wake: be(0x30), Reset: be(0x34)}, nil
+}
+
+// CheckApplication checks a flash image (without the .bin prefix) against
+// its own header (JN5169 AppBuildStart.ld): the flash image length at 0x20
+// must be the image's length, the data section's initial values (flash
+// address at 0x24, length in words at 0x2A) must lie inside it, and so must
+// both entry points (0x30, 0x34). A truncated or padded image fails.
+func CheckApplication(d []byte) error {
+	if len(d) < 0x38 || !bytes.Equal(d[:12], BootMagic) {
+		return errors.New("no JN516x boot image header")
+	}
+	be := func(o int) uint32 { return binary.BigEndian.Uint32(d[o:]) }
+	n := uint32(len(d))
+	if l := be(0x20); l != n {
+		return fmt.Errorf("the image is incomplete or padded: %d bytes, its header says %d", n, l)
+	}
+	ds, dl := be(0x24), (be(0x28)&0xFFFF)*4
+	if ds < FlashBase+0x38 || ds-FlashBase > n || dl > n-(ds-FlashBase) {
+		return fmt.Errorf("the image's data section (0x%08X, %d bytes) is not inside its %d bytes", ds, dl, n)
+	}
+	for _, e := range []uint32{be(0x30), be(0x34)} {
+		if e < FlashBase+0x38 || e-FlashBase >= n {
+			return fmt.Errorf("the image's entry point 0x%08X is not inside its %d bytes", e, n)
+		}
+	}
+	return nil
 }
 
 // ParseImage recognises an NXP .bin (4-byte firmware id, then the boot image

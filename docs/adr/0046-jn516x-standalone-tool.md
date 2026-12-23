@@ -86,11 +86,22 @@ of the pure protocol package `jnbl`:
 - **Restore order**: the extension parsed and the EEPROM read before
   anything is erased; then the whole flash erased (nothing bootable), the
   EEPROM written, the flash written with the boot header last. Interrupted
-  at any step the chip boots only its bootloader; restore again completes
-  it.
+  at any step before the boot header the chip boots only its bootloader;
+  restore again completes it. Interrupted during the final read-back, the
+  flash is complete (boot header included) and the chip may start the
+  restored firmware unverified: restore again (`verify` may differ
+  legitimately once that firmware has run).
+- **One eligibility check of a backup** (`Session.Restorable`) for restore
+  and flash: this chip's, the whole flash with a boot header, an EEPROM copy
+  of the chip's size (required by flash). flash never accepts a backup that
+  restore would refuse.
 - **`flash IMAGE`** (`--backup DIR` or `--no-backup`): one program enforces
-  the order the gateways need. Checked first: the image (an NXP .bin of this
-  part), the board (`/tmp/sysinfo/board_name`, else the device tree) against
+  the order the gateways need. Checked first: the image's SHA-256 against
+  `--sha256` (from the guide's line for the board, not from beside the
+  file), the image complete by its own header (`jnbl.CheckApplication`: the
+  flash image length at 0x20 equal to the image's, the data section and both
+  entry points inside it; a truncated or padded image fails), the image (an
+  NXP .bin of this part), the board (`/tmp/sysinfo/board_name`, else the device tree) against
   the RF module name the image carries (`xiaomi,dgnwg05lm`: `JN5169-001-M00`;
   `aqara,zhwg11lm`: `ZHWG11LM SKY66112`; LEGACY images carry none and are
   refused on both; `--any-image` skips the check), the backup (this chip's,

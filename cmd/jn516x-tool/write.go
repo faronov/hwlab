@@ -3,11 +3,15 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
+	"github.com/faronov/hwlab/plugins/jn516x/jnbl"
 	"github.com/faronov/hwlab/plugins/jn516x/jntool"
 )
 
@@ -26,6 +30,7 @@ func restore(s *jntool.Session, bk *jntool.Backup, confirm string, noEEP bool, s
 
 type flashFlags struct {
 	backup, board      string
+	sha256             string
 	noBackup, anyImage bool
 	noProbe            bool
 }
@@ -43,11 +48,23 @@ func (f *flashFlags) plan(image string, sim bool) (*flashPlan, error) {
 	if (f.backup == "") == !f.noBackup {
 		return nil, &exitErr{2, errors.New("flash needs --backup DIR (this chip's backup) or --no-backup")}
 	}
+	if f.sha256 == "" {
+		return nil, &exitErr{2, errors.New("flash needs --sha256 HEX: the image's SHA-256 from the guide's line for your board")}
+	}
 	b, err := os.ReadFile(image)
 	if err != nil {
 		return nil, err
 	}
-	p := &flashPlan{image: b, path: image, opts: jntool.FlashOptions{NoBackup: f.noBackup}}
+	sum := sha256.Sum256(b)
+	if got := hex.EncodeToString(sum[:]); got != strings.ToLower(strings.TrimSpace(f.sha256)) {
+		return nil, fmt.Errorf("%s has SHA-256 %s, not %s: copy it again; nothing was done", image, got, f.sha256)
+	}
+	if im, err := jnbl.ParseImage(b, false); err != nil {
+		return nil, err
+	} else if err := jnbl.CheckApplication(im.Data); err != nil {
+		return nil, fmt.Errorf("%s: %w; nothing was done", image, err)
+	}
+	p := &flashPlan{image: b, path: image, opts: jntool.FlashOptions{NoBackup: f.noBackup, SHA256: f.sha256}}
 	if !f.noBackup {
 		if p.backup, err = jntool.LoadBackup(f.backup); err != nil {
 			return nil, fmt.Errorf("backup: %w", err)

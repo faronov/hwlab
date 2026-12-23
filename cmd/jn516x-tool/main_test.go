@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -225,19 +227,30 @@ func TestFlashOnTheSimulator(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, errb bytes.Buffer
-	if err := run("flash", []string{"--port", "sim", img}, &out, &errb); code(err) != 2 {
+	sum := sha256.Sum256(jnbl.SimImage(0x6000))
+	hexsum := hex.EncodeToString(sum[:])
+	if err := run("flash", []string{"--port", "sim", "--sha256", hexsum, img}, &out, &errb); code(err) != 2 {
 		t.Fatalf("without --backup or --no-backup: %v", err)
+	}
+	if err := run("flash", []string{"--port", "sim", "--no-backup", img}, &out, &errb); code(err) != 2 {
+		t.Fatalf("without --sha256: %v", err)
+	}
+	trunc := filepath.Join(t.TempDir(), "trunc.bin")
+	_ = os.WriteFile(trunc, jnbl.SimImage(0x6000)[:0x1000], 0o600)
+	ts := sha256.Sum256(jnbl.SimImage(0x6000)[:0x1000])
+	if err := run("flash", []string{"--port", "sim", "--no-backup", "--sha256", hex.EncodeToString(ts[:]), trunc}, &out, &errb); err == nil || !strings.Contains(err.Error(), "incomplete") {
+		t.Fatalf("truncated: %v", err)
 	}
 	dir := filepath.Join(t.TempDir(), "bk")
 	if err := run("backup", []string{"--port", "sim", dir}, &out, &errb); err != nil {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if err := run("flash", []string{"--port", "sim", "--backup", dir, img}, &out, &errb); err != nil || !strings.Contains(out.String(), "EEPROM erased") {
+	if err := run("flash", []string{"--port", "sim", "--backup", dir, "--sha256", hexsum, img}, &out, &errb); err != nil || !strings.Contains(out.String(), "EEPROM erased") {
 		t.Fatalf("flash: %v\n%s%s", err, out.String(), errb.String())
 	}
 	// A named board checks the image: this one has no RF module variant.
-	if err := run("flash", []string{"--port", "sim", "--no-backup", "--board", "aqara,zhwg11lm", img}, &out, &errb); err == nil || !strings.Contains(err.Error(), "ZHWG11LM SKY66112") {
+	if err := run("flash", []string{"--port", "sim", "--no-backup", "--sha256", hexsum, "--board", "aqara,zhwg11lm", img}, &out, &errb); err == nil || !strings.Contains(err.Error(), "ZHWG11LM SKY66112") {
 		t.Fatalf("board check: %v", err)
 	}
 }

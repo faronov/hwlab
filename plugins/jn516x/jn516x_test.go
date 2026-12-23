@@ -199,6 +199,8 @@ func TestBackupAndSectorProgramKeepData(t *testing.T) {
 	for i := 0x9000; i < len(img); i++ {
 		img[i] ^= 0x55
 	}
+	// The first sector as the chip's (only the later ones change).
+	copy(img[4+0x20:4+0x38], orig[0x20:0x38])
 	fw := writeFile(t, img)
 	_, err := call(t, p, "dut", "FlashProgramming.program", map[string]any{"path": fw, "backup": bk})
 	wantCode(t, err, codes.PermissionDenied, "program-flash")
