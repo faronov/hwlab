@@ -33,4 +33,4 @@ steps:
   - {name: registers,  at: 500ms, device: dbg, call: DebugProbe.read_registers}
   - {name: step,       at: 600ms, device: dbg, call: DebugProbe.step}
   - {name: reset-halt, at: 700ms, device: dbg, call: DebugProbe.reset, args: {halt: true}}
-  - {name: resume,     at: 800ms, device: dbg, call: DebugProbe.resume}
+  - {name: resume,     at: 800ms, device: dbg, call: DebugProbe.resume, always: true}

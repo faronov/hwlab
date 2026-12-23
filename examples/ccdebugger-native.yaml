@@ -26,4 +26,4 @@ steps:
   - {name: code, at: 500ms, device: dbg, call: MemoryAccess.read, args: {space: code, address: 0, length: 16}}
   - {name: flash, at: 600ms, device: dbg, call: MemoryAccess.read, args: {space: flash, address: 0x8000, length: 16}}
   - {name: dma, at: 700ms, device: dbg, call: DebugProbe.enable_dma}
-  - {name: run, at: 800ms, device: dbg, call: DebugProbe.resume}
+  - {name: run, at: 800ms, device: dbg, call: DebugProbe.resume, always: true}

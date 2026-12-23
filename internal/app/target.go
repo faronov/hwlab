@@ -8,6 +8,7 @@ import (
 
 	"github.com/faronov/hwlab/internal/apperr"
 	"github.com/faronov/hwlab/internal/device"
+	"github.com/faronov/hwlab/internal/plugin"
 	"github.com/faronov/hwlab/internal/policy"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 )
@@ -85,6 +86,8 @@ type TargetCall struct {
 	Capability string         `json:"capability"`
 	Method     string         `json:"method"`
 	Args       map[string]any `json:"args,omitempty"`
+
+	dangerous bool // set when the call is authorised
 }
 
 // TargetRequest runs one generic target operation inside an ephemeral device
@@ -203,7 +206,8 @@ func (a *App) Target(ctx context.Context, req TargetRequest) (*TargetResult, err
 		if err != nil {
 			return err
 		}
-		if spec.GetDanger() != pluginv1.Danger_DANGER_SAFE {
+		c.dangerous = spec.GetDanger() != pluginv1.Danger_DANGER_SAFE
+		if c.dangerous {
 			act := policy.Action{Kind: policy.KindInvoke, Plugin: d.PluginID, Device: d.LocalID, Capability: c.Capability, Method: c.Method}
 			if err := a.Policy.Authorize(act, req.Confirm); err != nil {
 				return err
@@ -224,7 +228,7 @@ func (a *App) Target(ctx context.Context, req TargetRequest) (*TargetResult, err
 			return nil, err
 		}
 	}
-	cfg, err := a.prepareConfig(ctx, b, d, req.Config, pluginv1.ConfigUse_CONFIG_USE_CONTROL, req.Confirm)
+	cfg, _, err := a.prepareConfig(ctx, b, d, req.Config, pluginv1.ConfigUse_CONFIG_USE_CONTROL, req.Confirm)
 	if err != nil {
 		return nil, err
 	}
@@ -245,7 +249,7 @@ func (a *App) Target(ctx context.Context, req TargetRequest) (*TargetResult, err
 				return nil, err
 			}
 		}
-		resp, err := b.Invoke(ctx, pb)
+		resp, err := plugin.Invoke(ctx, b, pb, c.dangerous)
 		if err != nil {
 			return nil, err
 		}

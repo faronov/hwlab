@@ -39,8 +39,8 @@ steps:
   - {name: step, at: 4500ms, device: jtag, call: DebugProbe.step, args: {count: 3}}
   - {name: breakpoint-hit, at: 5500ms, device: jtag, call: DebugProbe.set_breakpoint, args: {address: 0x40041a7c, run_wait_ms: 1000}}
   - {name: list-breakpoints, at: 7s, device: jtag, call: DebugProbe.list_breakpoints}
-  - {name: clear-breakpoints, at: 7500ms, device: jtag, call: DebugProbe.clear_breakpoint, args: {all: true}}
-  - {name: resume, at: 8s, device: jtag, call: DebugProbe.resume}
+  - {name: clear-breakpoints, at: 7500ms, device: jtag, call: DebugProbe.clear_breakpoint, args: {all: true}, always: true}
+  - {name: resume, at: 8s, device: jtag, call: DebugProbe.resume, always: true}
   - {name: flash-info, at: 9s, device: jtag, call: FlashProgramming.info}
   - {name: flash-read-bootloader-header, at: 11s, device: jtag, call: FlashProgramming.read, args: {address: 0x0, length: 32}}
   - {name: chip-info-after, at: 13s, device: jtag, call: DebugProbe.chip_info}

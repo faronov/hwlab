@@ -3,6 +3,7 @@ package plugin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -14,7 +15,9 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/faronov/hwlab/internal/apperr"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 
 	"github.com/faronov/hwlab/internal/testutil"
@@ -119,5 +122,55 @@ func TestPluginOfAnotherBuildIsRefused(t *testing.T) {
 	_, err := launch(context.Background(), exe, "test", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err == nil || !strings.Contains(err.Error(), "make build") {
 		t.Errorf("%v", err)
+	}
+}
+
+// However the loss of the plugin shows, a call that can change the hardware
+// has an unknown outcome; an orderly refusal and a safe call keep their error.
+func TestInterruptedDangerousCallHasAnUnknownOutcome(t *testing.T) {
+	m := newManager(t)
+	b, err := m.Get(context.Background(), "fake")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := b.(*process)
+	slow := &pluginv1.InvokeRequest{DeviceId: "debug0", Capability: pluginv1.CapFlashProgramming, Method: "read"}
+	if slow.Args, err = structpb.NewStruct(map[string]any{"delay_ms": 60000.0}); err != nil {
+		t.Fatal(err)
+	}
+	unknown := func(err error) bool { c, _ := apperr.CodeOf(err); return c == apperr.UnknownOutcome }
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := Invoke(ctx, b, slow, true); !unknown(err) {
+		t.Errorf("cut off: %v", err)
+	}
+	if _, err := Invoke(ctx, b, slow, true); unknown(err) || err == nil {
+		t.Errorf("never sent: %v", err)
+	}
+	bad := &pluginv1.InvokeRequest{DeviceId: "power0", Capability: pluginv1.CapPowerSource, Method: "set_voltage"}
+	if _, err := Invoke(context.Background(), b, bad, true); unknown(err) || err == nil {
+		t.Errorf("refused by the plugin: %v", err)
+	}
+	time.AfterFunc(200*time.Millisecond, func() { _ = p.cmd.Process.Kill() })
+	if _, err := Invoke(context.Background(), b, slow, true); !unknown(err) {
+		t.Errorf("killed during the call: %v", err)
+	}
+	if _, err := Invoke(context.Background(), b, slow, false); unknown(err) || !errors.Is(err, ErrCrashed) {
+		t.Errorf("safe call: %v", err)
+	}
+	soon, stop := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer stop()
+	if !unknown(Outcome(soon, true, "x", status.Error(codes.DeadlineExceeded, "stream terminated by RST_STREAM"))) {
+		t.Error("a deadline that the other side saw first is not an unknown outcome")
+	}
+	for name, err := range map[string]error{
+		"connection lost": fmt.Errorf("x: %w", ErrLost),
+		"handler panic":   status.Error(codes.Internal, "plugin panic: index out of range"),
+		"probe unplugged": status.Error(codes.Unavailable, "DEVICE_GONE: read: no such device"),
+	} {
+		if !unknown(Outcome(context.Background(), true, "x", err)) {
+			t.Errorf("%s is not an unknown outcome", name)
+		}
 	}
 }

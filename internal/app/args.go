@@ -302,19 +302,13 @@ func (a *App) confineFiles(args map[string]any) (map[string]any, error) {
 	return out, nil
 }
 
-// stepFiles prepares the file arguments of an experiment step before the
-// run starts. Confined (MCP), they are resolved inside the artifacts
-// directory exactly like invoke and target_op arguments (missing parent
-// directories are created there). Otherwise (CLI) a path keeps its meaning
-// (relative to the working directory) and a missing parent directory is
-// created when it lies inside the working directory or the artifacts
-// directory, with mode 0700; anything else, including a path that leaves
-// those through ".." or a symlink, is refused when its parent is missing,
-// before any device is touched.
-func (a *App) stepFiles(args map[string]any, confine bool) (map[string]any, error) {
-	if confine {
-		return a.confineFiles(args)
-	}
+// makeStepDirs creates the missing parent directories of the file arguments of
+// an experiment step from the command line, where a path keeps its meaning
+// (relative to the working directory). It does so, with mode 0700, only inside
+// the working directory or the artifacts directory; anything else, including a
+// path that leaves those through ".." or a symlink, is refused before any
+// device is touched. Over MCP prepareArgs confines the paths instead.
+func (a *App) makeStepDirs(args map[string]any) error {
 	var roots []string
 	if r, err := filepath.Abs(a.ArtifactsRoot()); err == nil {
 		roots = append(roots, r)
@@ -329,7 +323,7 @@ func (a *App) stepFiles(args map[string]any, confine bool) (map[string]any, erro
 		}
 		abs, err := filepath.Abs(s)
 		if err != nil {
-			return nil, apperr.Newf(apperr.InvalidArgument, "args.%s: %v", k, err)
+			return apperr.Newf(apperr.InvalidArgument, "args.%s: %v", k, err)
 		}
 		parent := filepath.Dir(abs)
 		if st, err := os.Stat(parent); err == nil && st.IsDir() {
@@ -337,7 +331,7 @@ func (a *App) stepFiles(args map[string]any, confine bool) (map[string]any, erro
 		}
 		real, err := evalExisting(parent)
 		if err != nil {
-			return nil, apperr.Newf(apperr.PathDenied, "args.%s: %q: no existing ancestor directory", k, s)
+			return apperr.Newf(apperr.PathDenied, "args.%s: %q: no existing ancestor directory", k, s)
 		}
 		inside := false
 		for _, r := range roots {
@@ -348,14 +342,14 @@ func (a *App) stepFiles(args map[string]any, confine bool) (map[string]any, erro
 			inside = inside || (within(r, parent) && within(rr, real))
 		}
 		if !inside {
-			return nil, apperr.Newf(apperr.PathDenied, "args.%s: the directory %s does not exist and is outside the directories hwlab creates "+
+			return apperr.Newf(apperr.PathDenied, "args.%s: the directory %s does not exist and is outside the directories hwlab creates "+
 				"(the working directory and %s); create it first", k, parent, a.ArtifactsRoot())
 		}
 		if err := os.MkdirAll(parent, 0o700); err != nil {
-			return nil, fmt.Errorf("args.%s: create %s: %w", k, parent, err)
+			return fmt.Errorf("args.%s: create %s: %w", k, parent, err)
 		}
 	}
-	return args, nil
+	return nil
 }
 
 func within(root, p string) bool {

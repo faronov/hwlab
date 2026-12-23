@@ -37,7 +37,10 @@ type globals struct {
 func Execute(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	root := NewRoot(stdout, stderr)
+	root, g := newRoot(stdout, stderr)
+	// Also after a failed command, which skips cobra's post-run hooks: runs
+	// must be finalised and plugins stopped.
+	defer g.close()
 	root.SetArgs(args)
 	if err := root.ExecuteContext(ctx); err != nil {
 		if _, writeErr := fmt.Fprintln(stderr, "hwlab:", err); writeErr != nil {
@@ -48,8 +51,8 @@ func Execute(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// NewRoot builds the command tree.
-func NewRoot(stdout, stderr io.Writer) *cobra.Command {
+// newRoot builds the command tree.
+func newRoot(stdout, stderr io.Writer) (*cobra.Command, *globals) {
 	g := &globals{out: stdout}
 	root := &cobra.Command{
 		Use:           "hwlab",
@@ -92,14 +95,12 @@ func NewRoot(stdout, stderr io.Writer) *cobra.Command {
 		g.app = app.New(cfg, log)
 		return nil
 	}
-	root.PersistentPostRun = func(*cobra.Command, []string) { g.close() }
-
 	root.AddCommand(
 		pluginsCmd(g), doctorCmd(g), devicesCmd(g), statusCmd(g), runCmd(g), replayCmd(g), analyzeCmd(g),
 		sessionCmd(g), timelineCmd(g), correlateCmd(g), explainCmd(g), calibrateCmd(g), calibrateClocksCmd(g), plotCmd(g), invokeCmd(g),
 		labCmd(g), ppk2Cmd(g), snifferCmd(g), modbusCmd(g), waveformCmd(g), usbCmd(g), targetCmd(g), mcpCmd(g),
 	)
-	return root
+	return root, g
 }
 
 func (g *globals) close() {

@@ -34,7 +34,29 @@ const (
 	StatusRunning  = "running"
 	StatusComplete = "complete"
 	StatusFailed   = "failed"
+	// StatusAborted: stopped on request before all steps had run.
+	StatusAborted = "aborted"
 )
+
+// Step outcomes.
+const (
+	StepOK             = "ok"
+	StepFailed         = "failed"
+	StepFailedExpected = "failed_as_expected"
+	StepSkipped        = "skipped"
+)
+
+// StepMeta is the outcome of one experiment step.
+type StepMeta struct {
+	Name   string `json:"name,omitempty"`
+	Device string `json:"device"`
+	Call   string `json:"call"`
+	Status string `json:"status"`
+	// Tolerated: the step failed and has continue_on_error.
+	Tolerated bool   `json:"tolerated,omitempty"`
+	Error     string `json:"error,omitempty"`
+	ErrorCode string `json:"error_code,omitempty"`
+}
 
 // Meta is the content of session.json.
 type Meta struct {
@@ -56,6 +78,13 @@ type Meta struct {
 	// timeline itself keeps the timestamps as recorded.
 	ClockCalibrations []ClockCalibration `json:"clock_calibrations,omitempty"`
 	Error             string             `json:"error,omitempty"`
+	// Steps lists what became of every experiment step, StopReason why the
+	// run ended early.
+	Steps      []StepMeta `json:"steps,omitempty"`
+	StopReason string     `json:"stop_reason,omitempty"`
+	// OverrunNs: how long the captures outlasted the requested duration
+	// because a step was still running.
+	OverrunNs int64 `json:"overrun_ns,omitempty"`
 }
 
 // ClockCalibration maps the session timestamps of one device onto those of a

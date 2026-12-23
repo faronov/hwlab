@@ -28,7 +28,7 @@ steps:
   - {name: pins,        at: 500ms, device: dbg, call: DebugProbe.pins}
   - {name: clock-probe, at: 1s,    device: dbg, call: DebugProbe.clock_probe, args: {rates_hz: [100000, 400000, 1000000, 2000000, 4000000]}}
   - {name: jtag-scan,   at: 2s,    device: dbg, call: DebugProbe.jtag_scan}
-  - {name: connect,     at: 3s,    device: dbg, call: DebugProbe.connect, args: {clock_hz: 100000}}
-  - {name: read,        at: 4s,    device: dbg, call: MemoryAccess.read, args: {address: "0x20000000", length: 16}}
-  - {name: status,      at: 5s,    device: dbg, call: DebugProbe.status}
+  - {name: connect,     at: 3s,    device: dbg, call: DebugProbe.connect, args: {clock_hz: 100000}, expect_failure: true}
+  - {name: read,        at: 4s,    device: dbg, call: MemoryAccess.read, args: {address: "0x20000000", length: 16}, expect_failure: true}
+  - {name: status,      at: 5s,    device: dbg, call: DebugProbe.status, expect_failure: true}
   - {name: info-final,  at: 6s,    device: dbg, call: DebugProbe.info}

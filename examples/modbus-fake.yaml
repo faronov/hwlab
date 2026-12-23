@@ -31,4 +31,4 @@ devices:
 steps:
   - {name: read-coils, at: 200ms,  device: plc, call: Modbus.read_coils, args: {address: 0, quantity: 4}}
   - {name: write-reg,  at: 1200ms, device: plc, call: Modbus.write_register, args: {address: 4, value: 777}}
-  - {name: bad-addr,   at: 1700ms, device: plc, call: Modbus.read_holding_registers, args: {address: 9000, quantity: 1}}   # exception: recorded as a failed step, not fatal
+  - {name: bad-addr,   at: 1700ms, device: plc, call: Modbus.read_holding_registers, args: {address: 9000, quantity: 1}, expect_failure: true}   # answered with an exception; success would fail the run

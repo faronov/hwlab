@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 
@@ -17,17 +18,20 @@ type stub struct {
 	info    *pluginv1.PluginInfo
 	devs    []*pluginv1.Device
 	prepare func(cfg map[string]any) (*pluginv1.PrepareConfigResponse, error)
+	open    func(ctx context.Context) error
 	start   func(ctx context.Context, req *pluginv1.StartCaptureRequest) error
 	stop    func(id string, abandon bool) (*pluginv1.StopCaptureResponse, error)
+	invoke  func(ctx context.Context, req *pluginv1.InvokeRequest) error
 	stream  func(ctx context.Context) // nil: the stream ends at once
+	planned []int64                   // duration_ns of every start
 
 	mu      sync.Mutex
 	opened  []map[string]any
 	started []map[string]any
 	uses    []pluginv1.ConfigUse
 	closed  []string
-	open    func(id string)
 	calls   []*pluginv1.InvokeRequest
+	log     []string // what happened, in order
 	done    chan struct{}
 }
 
@@ -67,16 +71,27 @@ func (s *stub) PrepareConfig(_ context.Context, _ string, cfg map[string]any, us
 	c, err := structpb.NewStruct(cfg)
 	return &pluginv1.PrepareConfigResponse{Config: c}, err
 }
-func (s *stub) OpenDevice(_ context.Context, id string, cfg map[string]any) error {
-	if s.open != nil {
-		s.open(id)
-	}
+func (s *stub) note(what string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.log = append(s.log, what)
+}
+func (s *stub) history() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.Join(s.log, " ")
+}
+func (s *stub) OpenDevice(ctx context.Context, _ string, cfg map[string]any) error {
+	s.mu.Lock()
 	s.opened = append(s.opened, cfg)
+	s.mu.Unlock()
+	if s.open != nil {
+		return s.open(ctx)
+	}
 	return nil
 }
 func (s *stub) CloseDevice(_ context.Context, id string) error {
+	s.note("close:" + id)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closed = append(s.closed, id)
@@ -85,15 +100,16 @@ func (s *stub) CloseDevice(_ context.Context, id string) error {
 func (s *stub) StartCapture(ctx context.Context, req *pluginv1.StartCaptureRequest) (*pluginv1.StartCaptureResponse, error) {
 	s.mu.Lock()
 	s.started = append(s.started, req.GetConfig().AsMap())
+	s.planned = append(s.planned, req.GetDurationNs())
 	s.mu.Unlock()
 	if s.start != nil {
-		if err := s.start(ctx, req); err != nil {
-			return nil, err
-		}
+		return &pluginv1.StartCaptureResponse{}, s.start(ctx, req)
 	}
 	return &pluginv1.StartCaptureResponse{}, nil
 }
 func (s *stub) StopCapture(_ context.Context, id string, abandon bool) (*pluginv1.StopCaptureResponse, error) {
+	_, alias, _ := strings.Cut(id, "/")
+	s.note("stop:" + alias)
 	if s.stop != nil {
 		return s.stop(id, abandon)
 	}
@@ -105,10 +121,15 @@ func (s *stub) StreamEvents(ctx context.Context, _ string, _ func(*pluginv1.Even
 	}
 	return nil
 }
-func (s *stub) Invoke(_ context.Context, req *pluginv1.InvokeRequest) (*pluginv1.InvokeResponse, error) {
+func (s *stub) Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (*pluginv1.InvokeResponse, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.calls = append(s.calls, req)
+	s.mu.Unlock()
+	if s.invoke != nil {
+		err := s.invoke(ctx, req)
+		s.note("done:" + req.GetMethod())
+		return &pluginv1.InvokeResponse{}, err
+	}
 	return &pluginv1.InvokeResponse{}, nil
 }
 func (s *stub) Done() <-chan struct{}       { return s.done }

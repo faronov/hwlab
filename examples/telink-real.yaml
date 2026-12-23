@@ -10,7 +10,7 @@
 # a captured CPU) and `resume` releases it. The write call asks for a
 # modification that must be REFUSED: no flash protection map is verified for
 # this board, so program and erase fail closed before any flash command reaches
-# the chip. (Selecting the tb04-512k layout does not help on this board: its
+# the chip, and before the (missing) backup is looked at. (Selecting the tb04-512k layout does not help on this board: its
 # factory block reads blank, so that map is not confirmed either.)
 name: telink-real
 duration: 6s
@@ -28,5 +28,5 @@ steps:
   - {name: peripheral-read, at: 2000ms, device: pgm, call: MemoryAccess.read, args: {address: "0x800000", length: 16}}
   - {name: flash-head, at: 2500ms, device: pgm, call: FlashProgramming.read, args: {address: "0x0", length: 16}}
   - {name: flash-factory-block, at: 3000ms, device: pgm, call: FlashProgramming.read, args: {address: "0x76000", length: 8}}
-  - {name: program-refused-unverified, at: 3500ms, device: pgm, call: FlashProgramming.program, args: {address: "0x76000", data: "ff"}}
-  - {name: resume, at: 4000ms, device: pgm, call: DebugProbe.resume}
+  - {name: program-refused-unverified, at: 3500ms, device: pgm, call: FlashProgramming.program, args: {address: "0x76000", data: "ff", backup: none.bin}, expect_failure: true}
+  - {name: resume, at: 4000ms, device: pgm, call: DebugProbe.resume, always: true}

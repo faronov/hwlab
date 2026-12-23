@@ -29,5 +29,5 @@ steps:
   - {name: read-rom, at: 3500ms, device: jtag, call: MemoryAccess.read, args: {address: 0x40000000, length: 16}}
   - {name: read-sram, at: 4000ms, device: jtag, call: MemoryAccess.read, args: {address: 0x40800000, length: 16}}
   - {name: read-flash, at: 4500ms, device: jtag, call: MemoryAccess.read, args: {address: 0x42000000, length: 16}}
-  - {name: resume, at: 5000ms, device: jtag, call: DebugProbe.resume}
+  - {name: resume, at: 5000ms, device: jtag, call: DebugProbe.resume, always: true}
   - {name: scan-again, at: 5500ms, device: jtag, call: JTAGScan.scan, args: {measure_ir: true}}

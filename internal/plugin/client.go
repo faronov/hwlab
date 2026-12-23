@@ -17,6 +17,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -77,6 +78,7 @@ func launch(ctx context.Context, path, coreVersion string, log *slog.Logger) (*p
 	sock := filepath.Join(dir, "p.sock")
 	cmd := exec.Command(path)
 	cmd.Env = append(os.Environ(), pluginv1.EnvSocket+"="+sock, pluginv1.EnvWatchStdin+"=1")
+	ownProcessGroup(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, cleanupStartup(err)
@@ -211,6 +213,10 @@ func (p *process) wrap(op string, err error) error {
 		case <-p.done:
 			return fmt.Errorf("%s %s: %w: %w", p.info.GetId(), op, ErrCrashed, err)
 		case <-time.After(crashGrace):
+		}
+		// An answer of the plugin leaves the connection up.
+		if p.conn != nil && p.conn.GetState() != connectivity.Ready {
+			return fmt.Errorf("%s %s: %w: %w", p.info.GetId(), op, ErrLost, err)
 		}
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {

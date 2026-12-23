@@ -328,6 +328,10 @@ func TestExperimentRunCancelAbortsTheRun(t *testing.T) {
 		t.Fatal("a cancelled call returned a result")
 	}
 	waitFor("finished")
+	_, st := call(t, cs, "capture_status", map[string]any{"session": run["session_id"]})
+	if b, _ := json.Marshal(st); !strings.Contains(string(b), `"status":"skipped"`) {
+		t.Errorf("the step was not skipped: %s", b)
+	}
 	_, q := call(t, cs, "timeline_query", map[string]any{"session": run["session_id"], "types": []string{"invoke"}})
 	if evs, _ := q["events"].([]any); len(evs) != 0 {
 		t.Fatalf("a step ran after the cancel: %v", evs)
@@ -544,5 +548,50 @@ func TestCaptureRefusesADeviceAJobUses(t *testing.T) {
 	res, out = call(t, cs, "experiment_run", map[string]any{"yaml": "name: after\nduration: 200ms\ndevices:\n  dbg:\n    plugin: fake\n    device: debug0\n  ctl:\n    plugin: fake\n    device: ctl0\n"})
 	if res.IsError || out["state"] != "finished" {
 		t.Fatalf("the devices stayed busy after the jobs: %v", out)
+	}
+}
+
+// A failed experiment is an error result that carries the partial result.
+func TestFailedExperimentIsAnErrorResult(t *testing.T) {
+	cs := connect(t)
+	yaml := "name: bad\nduration: 1s\ndevices:\n  ctl:\n    plugin: fake\n    device: ctl0\n" +
+		"steps:\n  - {name: bad, at: 10ms, device: ctl, call: PowerSource.set_voltage, args: {volts: 9}}\n" +
+		"  - {name: next, at: 20ms, device: ctl, call: DebugProbe.echo}\n"
+	res, out := call(t, cs, "experiment_run", map[string]any{"yaml": yaml, "confirm": true})
+	info, _ := out["error"].(map[string]any)
+	partial, _ := out["partial"].(map[string]any)
+	if !res.IsError || info["code"] != "STEP_FAILED" || info["retryable"] != false || partial["status"] != "failed" || len(partial["steps"].([]any)) != 2 {
+		t.Fatalf("isError=%v %v", res.IsError, out)
+	}
+	res, out = call(t, cs, "capture_stop", map[string]any{"session": out["session_id"]})
+	if !res.IsError || out["partial"] == nil {
+		t.Errorf("capture_stop of a failed run: isError=%v %v", res.IsError, out)
+	}
+}
+
+// When the client goes away the server waits for its background job. The
+// pending step of an experiment must not run in that time.
+func TestDisconnectDropsStepsBeforeDrainingJobs(t *testing.T) {
+	home := t.TempDir()
+	r := startRaw(t, serverOpts{Plugins: []string{"fake"}, Home: home})
+	r.initialize(t)
+	yaml := "name: orphan\\nduration: 20s\\ndevices:\\n  ctl:\\n    plugin: fake\\n    device: ctl0\\n" +
+		"steps:\\n  - {name: late, at: 3s, device: ctl, call: DebugProbe.echo}\\n"
+	r.send(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"experiment_run","arguments":{"wait":"0s","yaml":"` + yaml + `"}}}`)
+	r.recv(t)
+	r.send(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"target_op","arguments":{"wait":"0s","plugin":"fake","device":"debug0","op":"flash-read","args":{"delay_ms":5000}}}}`)
+	r.recv(t)
+	t0 := time.Now()
+	_ = r.in.Close()
+	_ = r.exited(t, 30*time.Second)
+	if time.Since(t0) < 3*time.Second {
+		t.Fatal("the server did not wait for its job: the test shows nothing")
+	}
+	found, err := filepath.Glob(filepath.Join(home, "sessions", "*", "timeline.jsonl"))
+	if err != nil || len(found) != 1 {
+		t.Fatalf("sessions: %v %v", found, err)
+	}
+	if b, err := os.ReadFile(found[0]); err != nil || strings.Contains(string(b), "late") {
+		t.Errorf("the step ran without a client (%v): %s", err, b)
 	}
 }

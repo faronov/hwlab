@@ -150,7 +150,21 @@ a `.pcap` artifact, derived events (power rises/falls, digital edges) and the
 plots listed in the file. Device keys other than `plugin`, `device` and
 `requires` are passed to the plugin as its configuration.
 
-Timed `steps` call device methods during the run. File arguments of steps
+Timed `steps` call device methods during the run. When a step fails, the normal
+steps after it do not run and the experiment is `failed` (exit code 1). A step
+can say otherwise:
+
+```yaml
+steps:
+  - {name: optional, at: 1s, device: dbg, call: DebugProbe.info, continue_on_error: true}  # a failure is only a warning
+  - {name: refused,  at: 2s, device: dbg, call: FlashProgramming.erase, expect_failure: true}  # negative test: has to fail
+  - {name: resume,   at: 3s, device: dbg, call: DebugProbe.resume, always: true}  # cleanup: also after a failure or a stop
+```
+
+Ctrl-C or a stop never interrupts a running step, it drops the ones after it. A
+step that takes longer than `duration` also keeps the captures running until it is
+done, so a PPK2 does not cut the power during a flash write
+([ADR 0050](docs/adr/0050-experiment-run-semantics.md)). File arguments of steps
 (`path`, `backup`, …) are host paths relative to the working directory; a
 missing parent directory is created (mode 0700) when it lies inside the working
 directory or `<HWLAB_HOME>/artifacts`, and refused before the run starts

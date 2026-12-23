@@ -40,7 +40,7 @@ steps:
   - {name: reset-halt-again, at: 5s, device: jtag, call: DebugProbe.reset, args: {kind: system, halt: true, allow_usj_wedge: true}}
   - {name: breakpoint-hit, at: 6s, device: jtag, call: DebugProbe.set_breakpoint, args: {address: 0x40001688, run_wait_ms: 1000}}
   - {name: list-breakpoints, at: 7s, device: jtag, call: DebugProbe.list_breakpoints}
-  - {name: clear-breakpoints, at: 7500ms, device: jtag, call: DebugProbe.clear_breakpoint, args: {all: true}}
+  - {name: clear-breakpoints, at: 7500ms, device: jtag, call: DebugProbe.clear_breakpoint, args: {all: true}, always: true}
   - {name: registers, at: 8s, device: jtag, call: DebugProbe.read_registers, args: {keep_halted: true}}
   - {name: sram-before, at: 9s, device: jtag, call: MemoryAccess.read, args: {address: 0x4086d3b8, length: 16}}
   - {name: sram-write, at: 9500ms, device: jtag, call: MemoryAccess.write, args: {address: 0x4086d3b8, data: a55a1234deadbeef0102030405060708}}

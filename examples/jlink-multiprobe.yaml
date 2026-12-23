@@ -40,8 +40,8 @@ steps:
   - {name: nrf-halt,        at: 8s,    device: nrf, call: DebugProbe.halt}
   - {name: efr-registers,   at: 9s,    device: efr, call: DebugProbe.read_registers}
   - {name: nrf-registers,   at: 9s,    device: nrf, call: DebugProbe.read_registers}
-  - {name: efr-resume,      at: 10s,   device: efr, call: DebugProbe.resume}
-  - {name: nrf-resume,      at: 10s,   device: nrf, call: DebugProbe.resume}
+  - {name: efr-resume,      at: 10s,   device: efr, call: DebugProbe.resume, always: true}
+  - {name: nrf-resume,      at: 10s,   device: nrf, call: DebugProbe.resume, always: true}
   - {name: efr-reset,       at: 11s,   device: efr, call: DebugProbe.reset}
   - {name: nrf-reset,       at: 11s,   device: nrf, call: DebugProbe.reset}
   - {name: efr-reconnect,   at: 12s,   device: efr, call: DebugProbe.connect}

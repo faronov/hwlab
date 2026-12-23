@@ -107,6 +107,15 @@ type Step struct {
 	Device string         `yaml:"device"`
 	Call   string         `yaml:"call"`
 	Args   map[string]any `yaml:"args"`
+	// ContinueOnError lets the run go on, and succeed, although this step
+	// failed. Without it a failure ends the normal steps and fails the run.
+	ContinueOnError bool `yaml:"continue_on_error"`
+	// ExpectFailure is for negative tests: the step has to fail, and success
+	// counts as its failure.
+	ExpectFailure bool `yaml:"expect_failure"`
+	// Always marks cleanup: the step also runs, at once, after a failure or a
+	// stop.
+	Always bool `yaml:"always"`
 }
 
 // Capability and Method split Call ("DebugProbe.info").

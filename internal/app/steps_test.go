@@ -81,28 +81,83 @@ func TestDangerousStepNeedsConfirmation(t *testing.T) {
 	}
 }
 
-func TestStepErrorsAreRecordedNotFatal(t *testing.T) {
+func at(ms int, name, call string, mod func(*experiment.Step)) experiment.Step {
+	s := experiment.Step{Name: name, At: experiment.Duration(time.Duration(ms) * time.Millisecond), Device: "ctl", Call: call}
+	if call == "PowerSource.set_voltage" {
+		s.Args = map[string]any{"volts": 9.0} // out of range: refused by the plugin
+	}
+	if mod != nil {
+		mod(&s)
+	}
+	return s
+}
+
+func statuses(res *app.RunResult) string {
+	var out []string
+	for _, s := range res.Steps {
+		out = append(out, s.Name+"="+s.Status)
+	}
+	return strings.Join(out, " ")
+}
+
+// A failed erase or verification must not be followed by a boot: the normal
+// steps end, cleanup runs, and the run and its session are failed.
+func TestFailedStepEndsTheRun(t *testing.T) {
 	ctx := context.Background()
 	a := newApp(t)
+	always := func(s *experiment.Step) { s.Always = true }
 	res, err := a.RunExperiment(ctx, stepExperiment(
-		experiment.Step{Name: "bad", At: experiment.Duration(10 * time.Millisecond), Device: "ctl", Call: "PowerSource.set_voltage", Args: map[string]any{"volts": 9.0}},
-		experiment.Step{Name: "ok", At: experiment.Duration(20 * time.Millisecond), Device: "ctl", Call: "DebugProbe.echo"},
+		at(10, "first", "DebugProbe.echo", nil),
+		at(20, "bad", "PowerSource.set_voltage", nil),
+		at(30, "boot", "DebugProbe.echo", nil),
+		at(290, "cleanup", "DebugProbe.echo", always),
+		at(295, "cleanup-fails-too", "PowerSource.set_voltage", always),
+		at(300, "last-cleanup", "DebugProbe.echo", always),
 	), true)
-	if err != nil || res.Status != "complete" {
-		t.Fatalf("a failing step must not abort the run: %+v %v", res, err)
+	if app.Classify(err).Code != apperr.StepFailed || !strings.Contains(err.Error(), `"bad"`) || app.Classify(err).Retryable {
+		t.Fatalf("error %v", err)
 	}
-	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "step(s) failed") {
-		t.Fatalf("want a failed-step warning: %v", res.Warnings)
+	want := "first=ok bad=failed boot=skipped cleanup=ok cleanup-fails-too=failed last-cleanup=ok"
+	if res.Status != "failed" || statuses(res) != want {
+		t.Fatalf("status %s, steps %s, want %s", res.Status, statuses(res), want)
+	}
+	info, err := a.SessionInfo(res.SessionID)
+	if err != nil || info.Meta.Status != "failed" || len(info.Meta.Steps) != 6 || info.Meta.Steps[1].Error == "" {
+		t.Errorf("session: %+v %v", info.Meta, err)
 	}
 	evs, _ := a.QueryTimeline(app.TimelineQuery{Session: res.SessionID})
 	inv := invokes(evs)
-	if len(inv) != 2 || inv[0].Data["ok"] != false || inv[1].Data["ok"] != true || inv[0].Data["error"] == "" {
-		t.Fatalf("failed step not recorded: %+v", inv)
+	if len(inv) != 5 || inv[1].Data["ok"] != false || inv[1].Data["error"] == "" {
+		t.Fatalf("invoke events: %+v", inv)
+	}
+	if d := time.Duration(inv[2].TimestampNs); d > 250*time.Millisecond {
+		t.Errorf("cleanup waited for its time (%v) after the failure", d)
 	}
 	// An undeclared method is refused before anything runs.
 	_, err = a.RunExperiment(ctx, stepExperiment(experiment.Step{Name: "x", Device: "ctl", Call: "DebugProbe.nope"}), false)
 	if err == nil || !strings.Contains(err.Error(), "does not declare") {
 		t.Fatalf("undeclared method: %v", err)
+	}
+}
+
+func TestToleratedAndExpectedFailures(t *testing.T) {
+	ctx := context.Background()
+	a := newApp(t)
+	expect := func(s *experiment.Step) { s.ExpectFailure = true }
+	res, err := a.RunExperiment(ctx, stepExperiment(
+		at(10, "optional", "PowerSource.set_voltage", func(s *experiment.Step) { s.ContinueOnError = true }),
+		at(20, "refused", "PowerSource.set_voltage", expect),
+		at(30, "next", "DebugProbe.echo", nil),
+	), true)
+	if err != nil || res.Status != "complete" || statuses(res) != "optional=failed refused=failed_as_expected next=ok" {
+		t.Fatalf("%v: %s %s", err, res.Status, statuses(res))
+	}
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "optional") {
+		t.Errorf("want a warning about the tolerated failure only: %v", res.Warnings)
+	}
+	res, err = a.RunExperiment(ctx, stepExperiment(at(10, "refused", "DebugProbe.echo", expect), at(20, "next", "DebugProbe.echo", nil)), true)
+	if app.Classify(err).Code != apperr.StepFailed || statuses(res) != "refused=failed next=skipped" {
+		t.Errorf("a negative test that succeeds must fail the run: %v %s", err, statuses(res))
 	}
 }
 
@@ -205,7 +260,7 @@ func TestCancelledExperimentSkipsPendingSteps(t *testing.T) {
 	defer cancel()
 	t0 := time.Now()
 	res, err := a.RunExperiment(ctx, e, false)
-	if err != nil || res == nil {
+	if app.Classify(err).Code != apperr.Cancelled || res == nil || res.Status != "aborted" || res.StopReason == "" || statuses(res) != "early=ok late=skipped" {
 		t.Fatalf("aborted run: %+v %v", res, err)
 	}
 	if d := time.Since(t0); d > 1200*time.Millisecond {
@@ -226,7 +281,7 @@ func TestCancelledExperimentSkipsPendingSteps(t *testing.T) {
 // pending steps fire.
 func TestCloseSkipsPendingSteps(t *testing.T) {
 	a := newApp(t)
-	e := stepExperiment(experiment.Step{Name: "late", At: experiment.Duration(2 * time.Second), Device: "ctl", Call: "DebugProbe.echo"})
+	e := stepExperiment(experiment.Step{Name: "late", At: experiment.Duration(4 * time.Second), Device: "ctl", Call: "DebugProbe.echo"})
 	e.Duration = experiment.Duration(10 * time.Second)
 	e.Devices = append(e.Devices, experiment.DeviceSpec{Alias: "power", Plugin: "fake", Device: "power0", Config: map[string]any{}})
 	r, err := a.StartCapture(context.Background(), app.ExperimentSpec(e, false))
@@ -236,11 +291,11 @@ func TestCloseSkipsPendingSteps(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	t0 := time.Now()
 	a.Close(context.Background())
-	if d := time.Since(t0); d > 1500*time.Millisecond {
+	if d := time.Since(t0); d > 3500*time.Millisecond {
 		t.Errorf("Close took %v: it waited for the pending step", d)
 	}
 	res, _ := r.Result()
-	time.Sleep(2 * time.Second)
+	time.Sleep(time.Until(t0.Add(4 * time.Second)))
 	evs, err := a.QueryTimeline(app.TimelineQuery{Session: res.SessionID})
 	if err != nil {
 		t.Fatal(err)

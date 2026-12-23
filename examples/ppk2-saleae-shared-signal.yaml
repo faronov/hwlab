@@ -47,9 +47,9 @@ steps:
   # transition edges are a signature both devices see, which anchors the edge
   # matching of `hwlab calibrate-clocks`.
   - {name: stretch, at: 2s, device: dbg, call: MemoryAccess.write, args: {address: "0x4001B540", data: "401f0000"}}
-  - {name: restore, at: 5s, device: dbg, call: MemoryAccess.write, args: {address: "0x4001B540", data: "88130000"}}
+  - {name: restore, at: 5s, device: dbg, call: MemoryAccess.write, args: {address: "0x4001B540", data: "88130000"}, always: true}
   # Shortening CC0 below the running counter would stall the wave: clear TIMER4.
-  - {name: clear, at: 5500ms, device: dbg, call: MemoryAccess.write, args: {address: "0x4001B00C", data: "01000000"}}
+  - {name: clear, at: 5500ms, device: dbg, call: MemoryAccess.write, args: {address: "0x4001B00C", data: "01000000"}, always: true}
 
 plots:
   - name: overview

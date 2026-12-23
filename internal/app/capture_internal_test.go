@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -154,9 +155,10 @@ func TestCancelledStartIsAnnounced(t *testing.T) {
 	a.Log = slog.New(noticeLog{slog.NewTextHandler(io.Discard, nil), said})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	addStub(t, a, &stub{devs: streaming("a", "b"), open: func(id string) {
-		if id != "a" {
-			return
+	var first atomic.Bool
+	addStub(t, a, &stub{devs: streaming("a", "b"), open: func(context.Context) error {
+		if !first.CompareAndSwap(false, true) {
+			return nil
 		}
 		cancel()
 		select {
@@ -167,6 +169,7 @@ func TestCancelledStartIsAnnounced(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Error("nothing was said while the device was opening")
 		}
+		return nil
 	}})
 	if _, err := a.StartCapture(ctx, ExperimentSpec(twoDevices("a", "b"), false)); !errors.Is(err, context.Canceled) {
 		t.Errorf("got %v", err)
@@ -184,7 +187,7 @@ func TestCancelDuringStartup(t *testing.T) {
 			a1, b := stubDevice("a", pluginv1.CapTimedCapture, pluginv1.CapDebugProbe), stubDevice("b", pluginv1.CapTimedCapture)
 			s := &stub{info: infoMethod(), devs: []*pluginv1.Device{a1, b}, stream: func(ctx context.Context) { <-ctx.Done() }}
 			if stage == "open" {
-				s.open = func(string) { cancel() }
+				s.open = func(context.Context) error { cancel(); return nil }
 			} else {
 				s.start = func(context.Context, *pluginv1.StartCaptureRequest) error { cancel(); return nil }
 			}

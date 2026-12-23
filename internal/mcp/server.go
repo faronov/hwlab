@@ -56,6 +56,9 @@ func newServer(a *app.App) (*sdk.Server, *tools) {
 func ServeStdio(ctx context.Context, a *app.App) error {
 	s, t := newServer(a)
 	err := s.Run(ctx, &sdk.StdioTransport{})
+	// Nobody watches any more: pending steps are dropped before a long job
+	// gives them time to run.
+	a.StopSteps()
 	t.jobs.drain(ctx)
 	return err
 }
@@ -265,14 +268,27 @@ type sessionIn struct {
 }
 
 func (t *tools) captureStop(ctx context.Context, _ *sdk.CallToolRequest, in sessionIn) (*sdk.CallToolResult, obj, error) {
-	res, err := t.app.StopCapture(ctx, in.Session)
-	if err != nil {
-		if res == nil {
-			return nil, nil, err
-		}
-		return nil, obj{"partial": res}, err
+	type answer struct {
+		res *app.RunResult
+		err error
 	}
-	return nil, obj{"result": res}, nil
+	done := make(chan answer, 1)
+	go func() {
+		res, err := t.app.StopCapture(context.WithoutCancel(ctx), in.Session)
+		done <- answer{res, err}
+	}()
+	select {
+	case a := <-done:
+		switch {
+		case a.err == nil:
+			return nil, obj{"result": a.res}, nil
+		case a.res == nil:
+			return nil, nil, a.err
+		}
+		return nil, obj{"partial": a.res}, a.err
+	case <-time.After(defaultWait):
+		return nil, obj{"state": "stopping", "next": "a step in progress is not interrupted: poll capture_status until state is finished (its result is included)"}, nil
+	}
 }
 
 type captureStatusIn struct {
@@ -340,13 +356,14 @@ func (t *tools) experimentRun(ctx context.Context, req *sdk.CallToolRequest, in 
 	spec := app.ExperimentSpec(e, in.Confirm)
 	spec.ConfineFiles = true
 	// The run is detached from the request only when `wait` expires; a
-	// cancelled request aborts it, as Ctrl-C aborts `hwlab run`.
+	// cancelled request aborts it, as Ctrl-C aborts `hwlab run`. The start
+	// counts towards `wait`.
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
 	r, err := t.app.StartCapture(ctx, spec)
 	if err != nil {
 		return nil, nil, err
 	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
 	tick, token, stop := progress(req)
 	defer stop()
 	for {

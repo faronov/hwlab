@@ -12,6 +12,7 @@ import (
 	"github.com/faronov/hwlab/internal/app"
 	"github.com/faronov/hwlab/internal/experiment"
 	"github.com/faronov/hwlab/internal/replay"
+	"github.com/faronov/hwlab/internal/session"
 )
 
 func printRun(g *globals, res *app.RunResult) (retErr error) {
@@ -29,6 +30,18 @@ func printRun(g *globals, res *app.RunResult) (retErr error) {
 		}
 		sortStrings(parts)
 		out.printf(g.out, "timeline:  %s\n", strings.Join(parts, " "))
+	}
+	for _, s := range res.Steps {
+		if s.Status != session.StepOK {
+			name := s.Name
+			if name == "" {
+				name = s.Call
+			}
+			out.printf(g.out, "step:      %s: %s\n", name, strings.ReplaceAll(s.Status, "_", " "))
+		}
+	}
+	if res.StopReason != "" {
+		out.printf(g.out, "stopped:   %s\n", res.StopReason)
 	}
 	if res.Spikes > 0 {
 		out.printf(g.out, "power spikes annotated: %d\n", res.Spikes)

@@ -35,8 +35,10 @@ type App struct {
 
 	mu   sync.Mutex
 	runs map[string]*Run
-	// inUse maps a device id to the Target/Invoke call using it.
-	inUse map[string]string
+	// inUse maps a device id to the call or run that owns it.
+	inUse map[string]*lease
+	// closing: no run may start its steps any more.
+	closing bool
 }
 
 // New creates the services and discovers plugins.
@@ -48,67 +50,35 @@ func New(cfg config.Config, log *slog.Logger) *App {
 	return &App{
 		Cfg: cfg, Log: log, Policy: policy.RequireConfirmation{},
 		Plugins: plugin.NewManager(plugin.Options{Paths: cfg.PluginPaths, CoreVersion: config.Version, Logger: log}),
-		baseCtx: ctx, cancel: cancel, runs: map[string]*Run{}, inUse: map[string]string{},
+		baseCtx: ctx, cancel: cancel, runs: map[string]*Run{}, inUse: map[string]*lease{},
 	}
 }
 
-// useDevice marks a device as used by one Target or Invoke call of this
-// process until release is called. Plugins keep one session per device and
-// a second open replaces the first, so an overlapping call (an MCP call that
-// went on in the background meanwhile) is refused as BUSY instead of taking
-// over or closing the first call's session.
-func (a *App) useDevice(id, holder string) (release func(), err error) {
-	if holder == "" {
-		holder = "another call"
-	}
+// StopSteps drops the pending steps of every run, now and for runs that are
+// still starting; cleanup steps run. It does not wait. A server calls it as
+// soon as its client is gone, before it waits for anything.
+func (a *App) StopSteps() []*Run {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	if h, ok := a.inUse[id]; ok {
-		return nil, busyErr(id, h)
-	}
-	a.inUse[id] = holder
-	return func() {
-		a.mu.Lock()
-		delete(a.inUse, id)
-		a.mu.Unlock()
-	}, nil
-}
-
-// checkDeviceFree refuses a device that a Target or Invoke call of this
-// process is using, without claiming it: a capture opens its devices for the
-// whole run, and a call during the capture (a reset step, the wstk reset over
-// device_invoke) must still reach them.
-func (a *App) checkDeviceFree(id string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if h, ok := a.inUse[id]; ok {
-		return busyErr(id, h)
-	}
-	return nil
-}
-
-func busyErr(id, holder string) error {
-	return apperr.Newf(apperr.Busy, "%s is in use by %s in this process; retry when it has finished", id, holder)
-}
-
-// Close finalises running captures and shuts plugins down.
-func (a *App) Close(ctx context.Context) {
-	a.mu.Lock()
+	a.closing = true
 	runs := make([]*Run, 0, len(a.runs))
 	for _, r := range a.runs {
 		runs = append(runs, r)
 	}
 	a.mu.Unlock()
-	// Stop every run's pending steps first: finalising one run must not
-	// leave the others time to fire theirs.
 	for _, r := range runs {
-		r.cap.SkipSteps()
+		r.stop(stopShutdown)
 	}
-	for _, r := range runs {
+	return runs
+}
+
+// Close finalises running captures and shuts plugins down. A step in progress
+// and cleanup steps complete.
+func (a *App) Close(ctx context.Context) {
+	for _, r := range a.StopSteps() {
 		_, _ = r.Finalize(ctx)
 	}
 	a.cancel()
-	a.Plugins.Close(ctx)
+	a.Plugins.Close(context.WithoutCancel(ctx)) // bounded by itself; finalising may have used up ctx
 }
 
 // UseReplay registers the replay backend for a recorded session under the
@@ -304,12 +274,12 @@ func (a *App) Invoke(ctx context.Context, req InvokeRequest) (map[string]any, er
 			return nil, err
 		}
 	}
-	release, err := a.useDevice(dev.ID, req.Holder)
+	release, err := a.useSharedDevice(dev.ID, req.Holder)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	resp, err := b.Invoke(ctx, pb)
+	resp, err := plugin.Invoke(ctx, b, pb, spec.GetDanger() != pluginv1.Danger_DANGER_SAFE)
 	if err != nil {
 		return nil, err
 	}

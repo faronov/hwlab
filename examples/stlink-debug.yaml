@@ -42,13 +42,13 @@ steps:
   - {name: reset-halt-again, at: 8s, device: stlink, call: DebugProbe.reset, args: {kind: system, halt: true}}
   - {name: breakpoint-hit, at: 9s, device: stlink, call: DebugProbe.set_breakpoint, args: {address: 0x0002aecc, run_wait_ms: 1000}}
   - {name: list-breakpoints, at: 10s, device: stlink, call: DebugProbe.list_breakpoints}
-  - {name: clear-breakpoints, at: 10500ms, device: stlink, call: DebugProbe.clear_breakpoint, args: {all: true}}
+  - {name: clear-breakpoints, at: 10500ms, device: stlink, call: DebugProbe.clear_breakpoint, args: {all: true}, always: true}
   - {name: reset-halt-watch, at: 11s, device: stlink, call: DebugProbe.reset, args: {kind: system, halt: true}}
   - {name: watchpoint-set, at: 12s, device: stlink, call: DebugProbe.set_watchpoint, args: {address: 0x20000000, kind: write, mask_bits: 4}}
   - {name: watch-resume, at: 12500ms, device: stlink, call: DebugProbe.resume}
   - {name: watch-hit, at: 13s, device: stlink, call: DebugProbe.wait_halt, args: {wait_ms: 1500}}
-  - {name: watchpoint-clear, at: 15s, device: stlink, call: DebugProbe.clear_watchpoint, args: {all: true}}
-  - {name: resume-after-watch, at: 15500ms, device: stlink, call: DebugProbe.resume}
+  - {name: watchpoint-clear, at: 15s, device: stlink, call: DebugProbe.clear_watchpoint, args: {all: true}, always: true}
+  - {name: resume-after-watch, at: 15500ms, device: stlink, call: DebugProbe.resume, always: true}
   - {name: core-reset, at: 16s, device: stlink, call: DebugProbe.reset, args: {kind: core}}
   - {name: speed-950, at: 17s, device: stlink, call: DebugProbe.set_speed, args: {khz: 950}}
   - {name: read-at-950, at: 17500ms, device: stlink, call: MemoryAccess.read, args: {address: 0x20000000, length: 16}}

@@ -35,8 +35,9 @@ Two real device classes did not fit the capture-only model:
    call duration.
 3. **Safety.** Methods are checked against the plugin's declared methods, and any
    non-SAFE call needs the run's confirmation, before the session is created.
-4. **Failure.** A failing step is recorded and counted, produces a finalisation
-   warning, and does not abort the run. A control-only run ends when its steps
+4. **Failure.** A failing step ends the normal steps and fails the run
+   (changed by [ADR 0050](0050-experiment-run-semantics.md); it used to be a
+   warning only). A control-only run ends when its steps
    finish; a run with no capture device and no steps is refused.
 5. **Replay.** `invoke` events are ordinary timeline events, so replay reproduces
    them without the plugin. `replay --rerun` does not re-fire steps.

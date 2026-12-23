@@ -12,6 +12,7 @@ import (
 	"github.com/faronov/hwlab/internal/adiv5"
 	"github.com/faronov/hwlab/internal/apperr"
 	"github.com/faronov/hwlab/internal/cortexm"
+	"github.com/faronov/hwlab/internal/plugin"
 	"github.com/faronov/hwlab/internal/policy"
 	"github.com/faronov/hwlab/internal/usb"
 )
@@ -48,6 +49,9 @@ var ErrorCodes = map[string]string{
 	apperr.TargetNotHalted:         "halt the core first",
 	apperr.VerifyFailed:            "read-back differs from what was written",
 	apperr.PreconditionFailed:      "a required precondition (such as a readable verified backup or a halted core) is not met",
+	apperr.UnknownOutcome:          "a dangerous call got no answer and may have changed the hardware in part: do not repeat it; list the devices, read the state back (flash-info, flash-verify, supply voltage) and decide with the user",
+	apperr.StepFailed:              "a step failed and the steps after it did not run; see steps in the result and check the state of the devices before running the experiment again",
+	apperr.PluginCrashed:           "the plugin process died during a call that changes nothing; the next call starts it again",
 	apperr.Internal:                "unexpected failure; see the message",
 }
 
@@ -65,7 +69,7 @@ func Classify(err error) ErrorInfo {
 
 func retryable(code string) bool {
 	switch code {
-	case apperr.Busy, apperr.Timeout, apperr.SWDWait, apperr.SWDProtocol, apperr.DeviceGone:
+	case apperr.Busy, apperr.Timeout, apperr.SWDWait, apperr.SWDProtocol, apperr.DeviceGone, apperr.PluginCrashed:
 		return true
 	}
 	return false
@@ -78,6 +82,10 @@ func classifyCode(err error) string {
 	switch {
 	case policy.IsConfirmationRequired(err):
 		return apperr.ConfirmationRequired
+	// Before the transport errors these wrap: how fast the process was seen to
+	// exit must not change the advice.
+	case errors.Is(err, plugin.ErrCrashed), errors.Is(err, plugin.ErrLost):
+		return apperr.PluginCrashed
 	case errors.Is(err, context.Canceled):
 		return apperr.Cancelled
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, usb.ErrTimeout), errors.Is(err, cortexm.ErrTimeout):

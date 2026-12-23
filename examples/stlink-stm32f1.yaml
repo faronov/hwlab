@@ -28,6 +28,9 @@ devices:
     allow_flash: true
     allow_erase: true
 
+# A step that fails ends the run: after a failed erase, program or verify nothing
+# boots the incomplete image, and the core stays halted. Write the backup back
+# then with `hwlab target flash restore`.
 steps:
   # --- identification and the original firmware ---
   - {name: info, at: 100ms, device: stlink, call: DebugProbe.info}

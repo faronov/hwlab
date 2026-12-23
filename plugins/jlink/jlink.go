@@ -125,7 +125,7 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 		DangerousConfigKeys: []string{"allow_flash", "allow_erase", "allow_chip_erase", "reset"},
 		Methods: []*pluginv1.MethodSpec{
 			safe(pluginv1.CapDebugProbe, "info", "probe firmware, hardware version and measured target voltage (VTref); needs no target", `{"type":"object"}`),
-			safe(pluginv1.CapDebugProbe, "connect", "connect to the target and report the core; args: "+"target, interface, speed_khz", `{"type":"object","required":["target"],"properties":{`+targetProps+`}}`),
+			safe(pluginv1.CapDebugProbe, "connect", "connect to the target and report the core; args: target (unless the device config has it), interface, speed_khz", `{"type":"object","properties":{`+targetProps+`}}`),
 			confirm(pluginv1.CapDebugProbe, "halt", "halt the target CPU and confirm it with IsHalted; every call is its own commander session and the target runs again when it ends", `{"type":"object","properties":{`+targetProps+`}}`),
 			confirm(pluginv1.CapDebugProbe, "resume", "resume the target CPU and confirm it is running; was_halted tells whether it was halted before (Commander lets the core run again when a session ends, so after halt or read_registers it usually already runs)", `{"type":"object","properties":{`+targetProps+`}}`),
 			confirm(pluginv1.CapDebugProbe, "reset", "reset the target; resumes it unless run=false", `{"type":"object","properties":{`+targetProps+`,"run":{"type":"boolean"}}}`),

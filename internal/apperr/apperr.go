@@ -32,6 +32,9 @@ const (
 	TargetNotHalted         = "TARGET_NOT_HALTED"
 	VerifyFailed            = "VERIFY_FAILED"
 	PreconditionFailed      = "PRECONDITION_FAILED"
+	UnknownOutcome          = "UNKNOWN_OUTCOME"
+	StepFailed              = "STEP_FAILED"
+	PluginCrashed           = "PLUGIN_CRASHED"
 	Internal                = "INTERNAL"
 )
 

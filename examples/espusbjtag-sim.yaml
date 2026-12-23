@@ -21,5 +21,5 @@ steps:
   - {name: registers, at: 1500ms, device: jtag, call: DebugProbe.read_registers, args: {keep_halted: true}}
   - {name: read-sram, at: 2000ms, device: jtag, call: MemoryAccess.read, args: {address: 0x40800000, length: 16}}
   - {name: read-flash, at: 2300ms, device: jtag, call: MemoryAccess.read, args: {address: 0x42000000, length: 16}}
-  - {name: resume, at: 2600ms, device: jtag, call: DebugProbe.resume}
+  - {name: resume, at: 2600ms, device: jtag, call: DebugProbe.resume, always: true}
   - {name: scan-again, at: 2900ms, device: jtag, call: JTAGScan.scan, args: {measure_ir: true}}

@@ -28,4 +28,4 @@ steps:
   - {name: ieee, at: 500ms, device: dbg, call: DebugProbe.read_ieee}
   - {name: registers, at: 600ms, device: dbg, call: DebugProbe.read_registers}
   - {name: xdata, at: 700ms, device: dbg, call: MemoryAccess.read, args: {space: xdata, address: 0x1C00, length: 16}}
-  - {name: run, at: 1s, device: dbg, call: DebugProbe.resume}
+  - {name: run, at: 1s, device: dbg, call: DebugProbe.resume, always: true}

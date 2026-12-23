@@ -447,11 +447,13 @@ func (a *App) usbPowerCycle(ctx context.Context, req TargetRequest) (*TargetResu
 	if err != nil {
 		return nil, err
 	}
+	var busy []string
 	for _, d := range pp.affected {
 		if err := a.checkDeviceFree(d.ID); err != nil {
-			pp.refusals = append(pp.refusals, err.Error())
+			busy = append(busy, err.Error())
 		}
 	}
+	pp.refusals = append(pp.refusals, busy...)
 	pp.checkOpenNodes(unchecked)
 	res := &TargetResult{Plugin: pp.hub.PluginID, Device: pp.hub.LocalID, Result: pp.view}
 	pp.refusals = append(pp.refusals, checkExpected(args, pp.usbDev)...)
@@ -476,7 +478,7 @@ func (a *App) usbPowerCycle(ctx context.Context, req TargetRequest) (*TargetResu
 				planArgs[k] = v
 			}
 		}
-		hp, err := a.invokeOn(ctx, b, pp.hub.LocalID, pluginv1.CapPowerSwitch, "plan", planArgs)
+		hp, err := a.invokeOn(ctx, b, pp.hub.LocalID, pluginv1.CapPowerSwitch, "plan", planArgs, false)
 		if err != nil {
 			pp.refusals = append(pp.refusals, "hub plan: "+err.Error())
 		} else {
@@ -497,13 +499,17 @@ func (a *App) usbPowerCycle(ctx context.Context, req TargetRequest) (*TargetResu
 		return res, nil
 	}
 	if len(refusals) > 0 {
-		return res, apperr.Newf(apperr.PreconditionFailed, "%s of %s refused: %s", OpUSBPowerCycle, target.ID, strings.Join(pp.refusals, "; "))
+		code := apperr.PreconditionFailed
+		if len(busy) == len(refusals) {
+			code = apperr.Busy // nothing else is wrong: waiting helps
+		}
+		return res, apperr.Newf(code, "%s of %s refused: %s", OpUSBPowerCycle, target.ID, strings.Join(pp.refusals, "; "))
 	}
 	act := policy.Action{Kind: policy.KindInvoke, Plugin: pp.hub.PluginID, Device: pp.hub.LocalID, Capability: pluginv1.CapPowerSwitch, Method: "power_cycle"}
 	if err := a.Policy.Authorize(act, req.Confirm); err != nil {
 		return res, err
 	}
-	cfg, err := a.prepareConfig(ctx, b, pp.hub, req.Config, pluginv1.ConfigUse_CONFIG_USE_CONTROL, req.Confirm)
+	cfg, _, err := a.prepareConfig(ctx, b, pp.hub, req.Config, pluginv1.ConfigUse_CONFIG_USE_CONTROL, req.Confirm)
 	if err != nil {
 		return res, err
 	}
@@ -527,7 +533,7 @@ func (a *App) usbPowerCycle(ctx context.Context, req TargetRequest) (*TargetResu
 		return res, fmt.Errorf("open %s: %w", pp.hub.ID, err)
 	}
 	defer func() { _ = b.CloseDevice(context.WithoutCancel(ctx), pp.hub.LocalID) }()
-	out, err := a.invokeOn(ctx, b, pp.hub.LocalID, pluginv1.CapPowerSwitch, "power_cycle", args)
+	out, err := a.invokeOn(ctx, b, pp.hub.LocalID, pluginv1.CapPowerSwitch, "power_cycle", args, true)
 	if err != nil {
 		return res, err
 	}
@@ -552,7 +558,7 @@ func (a *App) usbPowerCycle(ctx context.Context, req TargetRequest) (*TargetResu
 	return res, nil
 }
 
-func (a *App) invokeOn(ctx context.Context, b plugin.Backend, dev, capName, method string, args map[string]any) (map[string]any, error) {
+func (a *App) invokeOn(ctx context.Context, b plugin.Backend, dev, capName, method string, args map[string]any, dangerous bool) (map[string]any, error) {
 	pb := &pluginv1.InvokeRequest{DeviceId: dev, Capability: capName, Method: method}
 	if len(args) > 0 {
 		var err error
@@ -560,7 +566,7 @@ func (a *App) invokeOn(ctx context.Context, b plugin.Backend, dev, capName, meth
 			return nil, err
 		}
 	}
-	resp, err := b.Invoke(ctx, pb)
+	resp, err := plugin.Invoke(ctx, b, pb, dangerous)
 	if err != nil {
 		return nil, err
 	}

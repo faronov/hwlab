@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/faronov/hwlab/internal/apperr"
 	"github.com/faronov/hwlab/internal/artifact"
 	"github.com/faronov/hwlab/internal/plugin"
 	"github.com/faronov/hwlab/internal/session"
@@ -46,6 +47,12 @@ type Target struct {
 	Control bool
 	// ExpectIdentity is passed with every step (InvokeRequest.expect_identity).
 	ExpectIdentity string
+	// Dangerous: the configuration was confirmed as dangerous, so a start that
+	// gets no answer has an unknown outcome.
+	Dangerous bool
+	// Lock, when set, keeps other calls off the device while a step runs. It
+	// gives up (ok=false) when giveUp is closed first.
+	Lock func(giveUp <-chan struct{}) (unlock func(), ok bool)
 }
 
 // Step is a scheduled method call executed during the run. Danger approval
@@ -57,12 +64,29 @@ type Step struct {
 	Capability string
 	Method     string
 	Args       map[string]any
+	// Dangerous: the method is not SAFE.
+	Dangerous bool
+	// See experiment.Step.
+	ContinueOnError, ExpectFailure, Always bool
+}
+
+func (s Step) call() string { return s.Capability + "." + s.Method }
+
+// StepResult is what became of a step. Err is set for every failed call.
+type StepResult struct {
+	session.StepMeta
+	Err error
 }
 
 // Options tunes a run.
 type Options struct {
-	Duration time.Duration // 0 = until Stop
-	Logger   *slog.Logger
+	// Duration is how long the captures run; 0 = until Stop. With Steps they
+	// never end while a step still runs or is due: one of them may power or
+	// hold the target.
+	Duration time.Duration
+	// StepTimeout bounds one step call; 0 = 10 min.
+	StepTimeout time.Duration
+	Logger      *slog.Logger
 	// MaxEdgeEvents bounds derived digital edge events per run (default 1e6).
 	MaxEdgeEvents int64
 	// Steps are executed at their offsets and recorded as invoke events.
@@ -72,11 +96,15 @@ type Options struct {
 // maxStepResultBytes bounds the result stored in one invoke event.
 const maxStepResultBytes = 64 << 10
 
-// stepTimeout bounds one step call (flash programming can take minutes).
-const stepTimeout = 10 * time.Minute
-
-// startTimeout bounds opening and starting all devices.
-const startTimeout = 5 * time.Minute
+const (
+	// stepTimeout bounds one step call (flash programming can take minutes).
+	stepTimeout = 10 * time.Minute
+	// startTimeout bounds opening and starting all devices.
+	startTimeout = 5 * time.Minute
+	// stopTimeout bounds stopping captures (some export their data then) and
+	// closing devices.
+	stopTimeout = time.Minute
+)
 
 // Run is a running multi-device capture bound to one session.
 type Run struct {
@@ -87,11 +115,20 @@ type Run struct {
 	targets  []*runTarget
 	controls []Target
 
-	cancel context.CancelFunc
-	done   chan struct{} // closed when every event stream has ended
+	cancel      context.CancelFunc // ends the event streams, never a step
+	streamsDone chan struct{}
+	done        chan struct{} // see Done
 
+	stepsOnce sync.Once
 	stepsDone chan struct{}
-	stepFails atomic.Int64
+	stepsMu   sync.Mutex
+	steps     []StepResult
+	running   string // name of the step in progress
+	lastStep  string
+	// held: the core ends the captures, at captureEnd or after the last step.
+	held       bool
+	captureEnd time.Time
+	overrun    time.Duration
 	// skipSteps, closed by SkipSteps, keeps steps that have not started from
 	// running; a step in progress completes.
 	skipSteps chan struct{}
@@ -134,10 +171,14 @@ type streamState struct {
 
 // Start opens devices, starts captures simultaneously and begins ingesting.
 // startup covers only that: cancelled before every device started, it undoes
-// the start, and no step runs. life bounds the run afterwards.
+// the start. life bounds the event streams of the run afterwards. The caller
+// releases the steps with StartSteps.
 func Start(startup, life context.Context, sess *session.Session, targets []Target, opts Options) (*Run, error) {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
+	}
+	if opts.StepTimeout == 0 {
+		opts.StepTimeout = stepTimeout
 	}
 	if opts.MaxEdgeEvents == 0 {
 		opts.MaxEdgeEvents = 1_000_000
@@ -147,13 +188,19 @@ func Start(startup, life context.Context, sess *session.Session, targets []Targe
 	defer scancel()
 	defer context.AfterFunc(life, scancel)()
 	r := &Run{Session: sess, log: opts.Logger, epoch: time.Now(), opts: opts, cancel: cancel,
-		done: make(chan struct{}), stopped: make(chan struct{}), stepsDone: make(chan struct{}), skipSteps: make(chan struct{})}
+		streamsDone: make(chan struct{}), done: make(chan struct{}), stopped: make(chan struct{}), stepsDone: make(chan struct{}), skipSteps: make(chan struct{})}
 	for _, t := range targets {
 		if t.Control {
 			r.controls = append(r.controls, t)
 			continue
 		}
 		r.targets = append(r.targets, &runTarget{id: rand.Text() + "/" + t.Alias, Target: t, writers: map[string]*streamState{}, edgeOnly: map[string]*streamState{}})
+	}
+
+	r.held = opts.Duration > 0 && len(opts.Steps) > 0 && len(r.targets) > 0
+	pluginDuration := opts.Duration
+	if r.held {
+		pluginDuration = 0 // a plugin would end on time, whatever a step does
 	}
 
 	sess.Update(func(m *session.Meta) {
@@ -168,7 +215,7 @@ func Start(startup, life context.Context, sess *session.Session, targets []Targe
 	for _, t := range r.targets {
 		g.Go(func() error {
 			if err := t.Backend.OpenDevice(gctx, t.DeviceID, t.Config); err != nil {
-				return fmt.Errorf("open %s: %w", t.Alias, err)
+				return fmt.Errorf("open %s: %w", t.Alias, plugin.Outcome(gctx, t.Dangerous, "opening "+t.DeviceID, err))
 			}
 			t.opened = true
 			return nil
@@ -178,7 +225,7 @@ func Start(startup, life context.Context, sess *session.Session, targets []Targe
 	for i, t := range r.controls {
 		g.Go(func() error {
 			if err := t.Backend.OpenDevice(gctx, t.DeviceID, t.Config); err != nil {
-				return fmt.Errorf("open %s: %w", t.Alias, err)
+				return fmt.Errorf("open %s: %w", t.Alias, plugin.Outcome(gctx, t.Dangerous, "opening "+t.DeviceID, err))
 			}
 			opened[i].Store(true)
 			return nil
@@ -213,7 +260,7 @@ func Start(startup, life context.Context, sess *session.Session, targets []Targe
 			reqNs := r.now()
 			req := &pluginv1.StartCaptureRequest{
 				DeviceId: t.DeviceID, CaptureId: t.id, SessionTimeNs: reqNs,
-				DurationNs: int64(opts.Duration), ArtifactDir: dir,
+				DurationNs: int64(pluginDuration), ArtifactDir: dir,
 			}
 			if cfg, err := structFromMap(t.Config); err != nil {
 				return err
@@ -223,7 +270,7 @@ func Start(startup, life context.Context, sess *session.Session, targets []Targe
 			t.requested = true
 			resp, err := t.Backend.StartCapture(gctx, req)
 			if err != nil {
-				t.startErr = fmt.Errorf("start capture %s: %w", t.Alias, err)
+				t.startErr = fmt.Errorf("start capture %s: %w", t.Alias, plugin.Outcome(gctx, t.Dangerous, "starting "+t.DeviceID, err))
 				return t.startErr
 			}
 			t.startedNs = resp.GetStartedSessionNs() + t.ClockOffsetNs
@@ -249,6 +296,8 @@ func Start(startup, life context.Context, sess *session.Session, targets []Targe
 		}
 	})
 	_ = sess.Save()
+
+	r.captureEnd = time.Now().Add(opts.Duration)
 
 	// 3. ingest
 	var wg sync.WaitGroup
@@ -276,10 +325,20 @@ func Start(startup, life context.Context, sess *session.Session, targets []Targe
 	}
 	go func() {
 		wg.Wait()
+		close(r.streamsDone)
+	}()
+	go func() {
 		<-r.stepsDone
+		var end <-chan time.Time
+		if r.held {
+			end = time.After(time.Until(r.captureEnd))
+		}
+		select {
+		case <-r.streamsDone:
+		case <-end:
+		}
 		close(r.done)
 	}()
-	go r.runSteps(ctx, opts.Steps)
 	return r, nil
 }
 
@@ -295,13 +354,65 @@ func waitStart(ctx context.Context, g *errgroup.Group) error {
 	return nil
 }
 
+// StartSteps releases the steps; without it (or DropSteps) the run never ends.
+func (r *Run) StartSteps() { r.stepsOnce.Do(func() { go r.runSteps() }) }
+
+// DropSteps gives up on all steps, cleanup included, for a run that is undone
+// before it did anything.
+func (r *Run) DropSteps() {
+	r.stepsOnce.Do(func() {
+		for _, s := range r.opts.Steps {
+			r.record(s, session.StepSkipped, nil)
+		}
+		close(r.stepsDone)
+	})
+}
+
 // SkipSteps stops the steps that have not started yet (an aborted run must
-// not go on to reset, flash or power anything). A step already in progress
-// completes; interrupting a device call half way is worse than finishing it.
+// not go on to reset, flash or power anything), except cleanup (Step.Always),
+// which runs at once. A step already in progress completes; interrupting a
+// device call half way is worse than finishing it.
 func (r *Run) SkipSteps() { r.skipOnce.Do(func() { close(r.skipSteps) }) }
 
-// StepFailures counts steps whose call returned an error.
-func (r *Run) StepFailures() int { return int(r.stepFails.Load()) }
+// Steps returns the outcome of the steps that ran or were skipped so far.
+func (r *Run) Steps() []StepResult {
+	r.stepsMu.Lock()
+	defer r.stepsMu.Unlock()
+	return append([]StepResult(nil), r.steps...)
+}
+
+// Overrun says how long the captures went on past their duration for the steps,
+// and the step that ended last. Valid after WaitSteps.
+func (r *Run) Overrun() (time.Duration, string) {
+	r.stepsMu.Lock()
+	defer r.stepsMu.Unlock()
+	return r.overrun, r.lastStep
+}
+
+func (r *Run) noteOverrun() {
+	d := time.Since(r.captureEnd)
+	select {
+	case <-r.streamsDone: // they ended by themselves
+		return
+	default:
+	}
+	if r.held && d > 0 {
+		r.stepsMu.Lock()
+		r.overrun = d
+		r.stepsMu.Unlock()
+	}
+}
+
+// RunningStep names the step in progress, or is empty.
+func (r *Run) RunningStep() string {
+	r.stepsMu.Lock()
+	defer r.stepsMu.Unlock()
+	return r.running
+}
+
+// WaitSteps blocks until no step runs or will run any more. Every call is
+// bounded by Options.StepTimeout.
+func (r *Run) WaitSteps() { <-r.stepsDone }
 
 func (r *Run) closeControls(ctx context.Context) {
 	for _, t := range r.controls {
@@ -325,33 +436,86 @@ func (r *Run) findDevice(alias string) (Target, bool) {
 	return Target{}, false
 }
 
-// runSteps executes the steps in time order and records each call.
-func (r *Run) runSteps(ctx context.Context, steps []Step) {
+// runSteps executes the steps in time order and records each call. The first
+// failure and SkipSteps end the normal steps; cleanup steps still run then,
+// without waiting for their time. Nothing cancels a step but its timeout.
+func (r *Run) runSteps() {
 	defer close(r.stepsDone)
-	steps = append([]Step(nil), steps...)
+	defer r.noteOverrun()
+	steps := append([]Step(nil), r.opts.Steps...)
 	sort.SliceStable(steps, func(i, j int) bool { return steps[i].At < steps[j].At })
+	halted := false
 	for _, s := range steps {
-		timer := time.NewTimer(time.Until(r.epoch.Add(s.At)))
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-r.skipSteps:
-			timer.Stop()
-			return
-		case <-timer.C:
+		if !halted {
+			halted = !r.waitUntil(s.At)
 		}
-		select {
-		case <-r.skipSteps:
-			return
-		default:
+		if halted && !s.Always {
+			r.record(s, session.StepSkipped, nil)
+			continue
 		}
-		r.runStep(ctx, s)
+		giveUp := r.skipSteps
+		if s.Always {
+			giveUp = nil
+		}
+		ran, ok := r.runStep(s, giveUp)
+		halted = halted || !ran || (!ok && !s.ContinueOnError)
 	}
 }
 
-func (r *Run) runStep(ctx context.Context, s Step) {
-	t, ok := r.findDevice(s.Alias)
+// waitUntil waits for a session time; false means that SkipSteps came first.
+func (r *Run) waitUntil(at time.Duration) bool {
+	timer := time.NewTimer(time.Until(r.epoch.Add(at)))
+	defer timer.Stop()
+	select {
+	case <-r.skipSteps:
+		return false
+	case <-timer.C:
+	}
+	select {
+	case <-r.skipSteps:
+		return false
+	default:
+		return true
+	}
+}
+
+func (r *Run) record(s Step, status string, err error) {
+	m := session.StepMeta{Name: s.Name, Device: s.Alias, Call: s.call(), Status: status, Tolerated: status == session.StepFailed && s.ContinueOnError}
+	if err != nil {
+		m.Error = err.Error()
+	}
+	r.stepsMu.Lock()
+	defer r.stepsMu.Unlock()
+	r.steps = append(r.steps, StepResult{StepMeta: m, Err: err})
+}
+
+func (r *Run) setRunning(name string) {
+	r.stepsMu.Lock()
+	defer r.stepsMu.Unlock()
+	r.running = name
+	if name != "" {
+		r.lastStep = name
+	}
+}
+
+// runStep runs one step. ran is false when giveUp came before the device was
+// free; ok says that the step did what it should (with ExpectFailure: failed).
+func (r *Run) runStep(s Step, giveUp <-chan struct{}) (ran, ok bool) {
+	t, found := r.findDevice(s.Alias)
+	if found && t.Lock != nil {
+		unlock, free := t.Lock(giveUp)
+		if !free {
+			r.record(s, session.StepSkipped, nil)
+			return false, false
+		}
+		defer unlock()
+	}
+	name := s.Name
+	if name == "" {
+		name = s.call()
+	}
+	r.setRunning(name)
+	defer r.setRunning("")
 	ev := timeline.Event{TimestampNs: r.now(), SourceID: s.Alias, Type: timeline.TypeInvoke}
 	data := map[string]any{"capability": s.Capability, "method": s.Method, "step": s.Name}
 	if len(s.Args) > 0 {
@@ -359,7 +523,7 @@ func (r *Run) runStep(ctx context.Context, s Step) {
 	}
 	var callErr error
 	t0 := time.Now()
-	if !ok {
+	if !found {
 		callErr = fmt.Errorf("device %q is not part of this run", s.Alias)
 	} else {
 		ev.DeviceID = t.DeviceID
@@ -368,9 +532,9 @@ func (r *Run) runStep(ctx context.Context, s Step) {
 			pb.Args, callErr = structFromMap(s.Args)
 		}
 		if callErr == nil {
-			ictx, cancel := context.WithTimeout(ctx, stepTimeout)
+			ictx, cancel := context.WithTimeout(context.Background(), r.opts.StepTimeout)
 			var resp *pluginv1.InvokeResponse
-			resp, callErr = t.Backend.Invoke(ictx, pb)
+			resp, callErr = plugin.Invoke(ictx, t.Backend, pb, s.Dangerous)
 			cancel()
 			if callErr == nil && resp.GetResult() != nil {
 				data["result"] = boundedResult(resp.GetResult().AsMap())
@@ -378,17 +542,29 @@ func (r *Run) runStep(ctx context.Context, s Step) {
 		}
 	}
 	ev.DurationNs = int64(time.Since(t0))
-	call := s.Capability + "." + s.Method
+	status, err := session.StepOK, callErr
+	code, _ := apperr.CodeOf(callErr)
+	switch {
+	case callErr != nil && s.ExpectFailure && code != apperr.UnknownOutcome:
+		status = session.StepFailedExpected
+		data["expected_failure"] = true
+	case callErr != nil:
+		status = session.StepFailed
+	case s.ExpectFailure:
+		status, err = session.StepFailed, errors.New("the call succeeded, but expect_failure is set")
+		data["expected_failure"] = false
+	}
 	if callErr != nil {
-		r.stepFails.Add(1)
 		data["ok"], data["error"] = false, callErr.Error()
-		ev.Summary = fmt.Sprintf("%s failed: %v", call, callErr)
+		ev.Summary = fmt.Sprintf("%s failed: %v", s.call(), callErr)
 	} else {
 		data["ok"] = true
-		ev.Summary = call + " ok"
+		ev.Summary = s.call() + " ok"
 	}
 	ev.Data = data
 	r.addEvent(ev)
+	r.record(s, status, err)
+	return true, status != session.StepFailed
 }
 
 func boundedResult(m map[string]any) any {
@@ -404,8 +580,8 @@ func (r *Run) now() int64 { return int64(time.Since(r.epoch)) }
 // Now returns the current session timeline time.
 func (r *Run) Now() int64 { return r.now() }
 
-// Done is closed when all event streams have ended (duration elapsed, plugin
-// failure or Stop).
+// Done is closed when the run is over and Stop is due: no step is left, and the
+// event streams have ended or their duration has passed.
 func (r *Run) Done() <-chan struct{} { return r.done }
 
 // Counters returns ingest statistics.
@@ -476,8 +652,9 @@ func unconfirmed(alias string, err error) error {
 	return fmt.Errorf("stop %s: %w; whether its device is still active or powered is unknown", alias, err)
 }
 
-// Stop ends all captures, collects artifacts, closes devices and finalises
-// the session metadata. It is idempotent.
+// Stop skips the pending steps, waits for the one in progress and for cleanup
+// steps, then ends all captures, collects artifacts, closes devices and
+// finalises the session metadata. It is idempotent.
 func (r *Run) Stop(ctx context.Context) error {
 	r.stopOnce.Do(func() {
 		r.stopErr = r.stop(ctx)
@@ -493,6 +670,13 @@ func (r *Run) stop(ctx context.Context) error {
 		errs []error
 	)
 	addErr := func(err error) { mu.Lock(); errs = append(errs, err); mu.Unlock() }
+
+	// A step in progress completes first, with its device open and its supply
+	// on; then the time for the rest starts.
+	r.SkipSteps()
+	r.WaitSteps()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
+	defer cancel()
 
 	results := make([]*pluginv1.StopCaptureResponse, len(r.targets))
 	var wg sync.WaitGroup
@@ -516,14 +700,14 @@ func (r *Run) stop(ctx context.Context) error {
 	// The plugin closes its stream after StopCapture; wait for ingestion to
 	// drain (bounded) before closing writers.
 	select {
-	case <-r.done:
+	case <-r.streamsDone:
 	case <-time.After(10 * time.Second):
 		r.log.Warn("event streams did not drain in time")
 		r.cancel()
-		<-r.done
+		<-r.streamsDone
 	case <-ctx.Done():
 		r.cancel()
-		<-r.done
+		<-r.streamsDone
 	}
 	r.cancel()
 
@@ -531,7 +715,7 @@ func (r *Run) stop(ctx context.Context) error {
 	for i, t := range r.targets {
 		t.mu.Lock()
 		if t.streamErr != nil {
-			addErr(fmt.Errorf("capture %s: %w", t.Alias, t.streamErr))
+			addErr(fmt.Errorf("capture %s: %w", t.Alias, plugin.Outcome(context.Background(), t.Dangerous, "capturing from "+t.DeviceID, t.streamErr)))
 		}
 		t.mu.Unlock()
 		for _, ss := range t.writers {

@@ -48,8 +48,15 @@ errors. Codes: `INVALID_ARGUMENT`, `BAD_ADDRESS`, `NOT_FOUND`,
 `CONFIRMATION_REQUIRED`, `PERMISSION_DENIED`, `PATH_DENIED`,
 `PROTECTED_TARGET`, `UNSUPPORTED`, `UNSUPPORTED_BY_ATTACHED_HW`,
 `SWD_NO_ACK`, `SWD_WAIT`, `SWD_FAULT`, `SWD_PROTOCOL`, `TARGET_NOT_HALTED`,
-`VERIFY_FAILED`, `PRECONDITION_FAILED`, `INTERNAL`. Classification lives in
-`app.Classify`, shared by CLI and MCP.
+`VERIFY_FAILED`, `PRECONDITION_FAILED`, `UNKNOWN_OUTCOME`, `STEP_FAILED`,
+`PLUGIN_CRASHED`, `INTERNAL`. Classification lives in `app.Classify`, shared by
+CLI and MCP.
+
+`UNKNOWN_OUTCOME` means that a dangerous call got no answer: the plugin crashed,
+the connection or the device was lost, or the call was cut off. The hardware may
+be changed in part. It is never retryable: list the devices, read the state back
+(`flash-info`, `flash-verify`, the supply) and decide with the user. A plugin
+that dies during a safe call is `PLUGIN_CRASHED`; the next call starts it again.
 
 ## Selecting a device
 
@@ -93,9 +100,13 @@ then is answered with its summary (`state: finished`, `result`). Otherwise the
 answer is `state: running` with the `session_id`, and the run continues in the
 background: poll `capture_status` with `{"session": "<id>"}`; once `state` is
 `finished` the same `result` is included (and `error`/`error_info` for a failed
-run). `experiment_run` and `capture_stop` answer a failed run with `isError` and
-its summary in `partial`. `capture_stop` ends a run early; like every early end (a cancelled request,
-server shutdown) it skips the steps that have not started. Only an expired
+run). A failed run is an error result (`isError`) of `experiment_run` and
+`capture_stop` with the summary in `partial`: `partial.steps` lists what became
+of every step ([ADR 0050](adr/0050-experiment-run-semantics.md)). `capture_stop` ends a run early; like every early end (a cancelled request,
+server shutdown) it skips the steps that have not started, never interrupts the
+step in progress, and runs the cleanup steps (`always: true`). While it waits for
+a step, `capture_status` says `stopping` and names the `step`, and `capture_stop`
+answers `state: stopping` after 45 s. Only an expired
 `wait` detaches the run:
 cancelling the `experiment_run` request while it waits aborts the run (steps
 that have not started are skipped, a step in progress completes) and
@@ -117,16 +128,19 @@ until it ends: another `target_op` or `device_invoke` on the same device in
 this server process returns `BUSY` naming the job, and so do `capture_start`
 and `experiment_run` when one of their devices (streaming or control) is that
 device (plugins keep one session per device, so it is never re-opened under a
-running call); other devices, also of the same plugin, are not held. A
-capture checks this when it starts but does not hold its devices this way, so
-calls into a running capture (the wstk reset below) keep working. Cancelling the
+running call); other devices, also of the same plugin, are not held. A capture
+or experiment holds its devices from the start until they are closed:
+`target_op`, `usb-power-cycle` and another run on them return `BUSY`. Only
+`device_invoke` still reaches a device that streams into the run (the wstk reset
+below, a radio transmission), while no step uses it. Cancelling the
 request while it waits cancels the call, as before; there is no cancel once
 it runs in the background (an interrupted flash write would be worse than a
 finished one). Progress notifications (elapsed seconds) go out every 5 s while
 waiting when the client sends a progress token. Without `job`, `job_status`
 lists the jobs of this server process without results; the last 64 finished
 jobs are kept. Job ids carry a random per-process prefix (`job-<8 hex>-<n>`),
-so an id from an earlier server process is `NOT_FOUND`. When the client disconnects, the server waits for running jobs
+so an id from an earlier server process is `NOT_FOUND`. When the client disconnects, the server drops the pending
+steps of all experiments at once, then waits for running jobs
 before it exits (they are cancelled on SIGINT/SIGTERM).
 
 Step file arguments of an MCP experiment (`path`, `backup`, …) are confined to

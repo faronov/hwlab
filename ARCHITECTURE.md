@@ -148,6 +148,8 @@ independent of capture length.
 - **Experiment engine**: YAML → `experiment.Experiment` → `app.RunExperiment`
   (resolve devices by plugin/device/required capabilities, policy check, open,
   synchronized start, ingest, derive events, stop, analyse, plot, finalize).
+  The devices stay reserved from opening to closing; step failures, stops and
+  cleanup steps follow [ADR 0050](docs/adr/0050-experiment-run-semantics.md).
 
 ## 9. MVP scope (Milestone 1)
 
