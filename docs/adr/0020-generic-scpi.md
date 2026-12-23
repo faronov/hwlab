@@ -63,11 +63,14 @@ docs/notes/scpi-dpo2024b-results.md).
   `Invoke`; the `waveform` method returns statistics and a min/max envelope of
   at most 1000 buckets.
 - **Honest clocks.** The instrument reports no acquisition timestamp. For
-  `single` the event time is the host time the trigger was first seen plus the
-  trace time axis; the lower error bound is the poll interval plus a measured
-  transfer round trip and the upper bound is not claimed. For `none` the
-  acquisition happened at an unknown earlier time. The instrument's time base
-  accuracy was not checked.
+  `single` the event time is the host time the trigger state was first seen
+  plus the trace time axis; the stamp is not early, and the late-side bound is
+  not claimed because the trigger may have fired between two status polls and
+  the instrument's reporting latency was not measured. If the trigger state is
+  never observed (a fast sequence already complete at the first poll), the
+  anchor falls back to the completion time and the clock source and note say
+  so. For `none` the acquisition happened at an unknown earlier time. The
+  instrument's time base accuracy was not checked.
 - **Synthetic fake.** `HWLAB_SCPI_FAKE=rigol|siglent` offers the in-process
   `internal/scpi.Fake` as device `fake-<profile>`. It speaks each profile's
   commands (1 kHz sine, 1200 points, trigger state machine, screenshots, an

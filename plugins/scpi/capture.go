@@ -145,8 +145,6 @@ type capture struct {
 	events    uint64
 	samples   uint64
 	refMode   string
-	waited    time.Duration
-	rttMax    time.Duration
 }
 
 func (c *capture) fail(err error) {
@@ -266,7 +264,6 @@ func (c *capture) run(ctx context.Context) {
 		}
 	}
 	if c.cs.trigger == "single" {
-		t0 := time.Now()
 		if err := c.withOp(ctx, func() error {
 			_, err := sc.Acquire("single")
 			return err
@@ -279,14 +276,15 @@ func (c *capture) run(ctx context.Context) {
 			return
 		} else if sawTrigger {
 			ref = triggerAt
+			c.refMode = "trigger"
 		} else {
 			// The trigger state was never observed as triggered (for example
 			// a fast acquisition that was already stopped at the first poll):
-			// completion time is the best available anchor.
+			// completion time is the best available anchor, and the clock note
+			// must say so rather than claiming a trigger-state time.
 			ref = c.req.Clock.Now()
+			c.refMode = "trigger-completion"
 		}
-		c.waited = time.Since(t0)
-		c.refMode = "trigger"
 	}
 	if c.cs.waveform {
 		for _, ch := range c.cs.channels {
@@ -361,7 +359,6 @@ func (c *capture) waitDone(ctx context.Context, timeout, poll time.Duration) (st
 }
 
 func (c *capture) oneChannel(ctx context.Context, ch int, ref int64) error {
-	start := time.Now()
 	var w *scpi.Waveform
 	if err := c.withOp(ctx, func() error {
 		var err error
@@ -369,9 +366,6 @@ func (c *capture) oneChannel(ctx context.Context, ch int, ref int64) error {
 		return err
 	}); err != nil {
 		return err
-	}
-	if rtt := time.Since(start); rtt > c.rttMax {
-		c.rttMax = rtt
 	}
 	periodNs := int64(math.Round(w.DT * 1e9))
 	if periodNs < 1 {
@@ -490,10 +484,10 @@ func (c *capture) clockInfo() *pluginv1.ClockInfo {
 		ci.Note = "SYNTHETIC oscilloscope; times only order the events"
 	case c.refMode == "trigger":
 		ci.Source = "host clock when the trigger state was first seen, plus the trace time axis (relative to the trigger point)"
-		ci.ErrorMaxNs = (pollEvery + c.rttMax).Nanoseconds()
-		ci.Note = fmt.Sprintf("the trigger fired between two %s status polls, so the stamp is late by at least the poll interval plus a reply round trip (%s seen for a transfer); "+
-			"the instrument's own latency to report the trigger was not measured, so the upper bound is not claimed. Sample spacing is the instrument's time base, not verified against a reference",
-			pollEvery, c.rttMax.Round(time.Millisecond))
+		ci.Note = fmt.Sprintf("the trigger state was first seen as triggered at the end of a status poll (%s apart), so the stamp is not early; the trigger fired between the previous status check and this poll, and the instrument's own latency to report it was not measured, so the late-side bound is not claimed. Sample spacing is the instrument's time base, not verified against a reference", pollEvery)
+	case c.refMode == "trigger-completion":
+		ci.Source = "host clock when the single-sequence completion was first seen, plus the trace time axis (relative to the trigger point)"
+		ci.Note = "the trigger state was never observed as triggered (for example the acquisition had already completed at the first status poll), so the event time is anchored at completion, not at the trigger; it is late by the unmeasured acquisition and reporting time. Sample spacing is the instrument's time base, not verified against a reference"
 	default:
 		ci.Source = "host clock at waveform transfer, plus the trace time axis"
 		ci.Note = "the instrument acquired earlier, at an unknown time; the stamp is only an upper bound on the acquisition time. Sample spacing is the instrument's time base, not verified against a reference"

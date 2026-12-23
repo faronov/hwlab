@@ -40,6 +40,27 @@ func fakePlugin(t *testing.T, profile string) (*Plugin, *scpi.Fake, string) {
 	return NewWith(list, open), f, id
 }
 
+// nonSynthFakePlugin serves a fake over a transport but does not mark the
+// entry as synthetic, so capture clock metadata takes the real-instrument
+// path while the instrument itself is still the in-process fake.
+func nonSynthFakePlugin(t *testing.T, profile string) (*Plugin, *scpi.Fake, string) {
+	t.Helper()
+	pr, ok := scpi.ProfileByID(profile)
+	if !ok {
+		t.Fatalf("no profile %s", profile)
+	}
+	f := scpi.NewFake(pr)
+	t.Cleanup(f.Close)
+	id := "fake-real-clock"
+	list := func() ([]Entry, error) {
+		return []Entry{{ID: id, Source: "env", Addr: scpi.Addr{Kind: scpi.KindTCP, Target: "192.0.2.1:5025"}}}, nil
+	}
+	open := func(Entry, time.Duration) (scpi.Transport, error) {
+		return f.Dial(), nil
+	}
+	return NewWith(list, open), f, id
+}
+
 func invoke(t *testing.T, p *Plugin, dev, capName, method string, args map[string]any) (map[string]any, error) {
 	t.Helper()
 	return invokeCtx(t, context.Background(), p, dev, capName, method, args)
@@ -259,7 +280,8 @@ func TestCaptureRestoresRawAcquireMode(t *testing.T) {
 	if err := c.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	log := strings.Join(f.Log(), "\n")
+	// The fake's net.Pipe may process the last restore command after Wait returns.
+	log := waitLog(t, f, ":ACQuire:NUMAVg 16")
 	for _, want := range []string{
 		":ACQuire:MODe AVE", ":ACQuire:NUMAVg 32",
 		":ACQuire:MODe PEAK", ":ACQuire:NUMAVg 16",
@@ -909,7 +931,7 @@ func TestInvokeLockRespectsContext(t *testing.T) {
 }
 
 func TestCaptureAnchorsEventsAtTriggerTime(t *testing.T) {
-	p, f, id := fakePlugin(t, "tektronix")
+	p, f, id := nonSynthFakePlugin(t, "tektronix")
 	f.CompletionDelay(20) // ~1 s between TRIGGER and the completion (SAVE)
 	if err := p.OpenDevice(context.Background(), id, nil); err != nil {
 		t.Fatal(err)
@@ -936,6 +958,53 @@ func TestCaptureAnchorsEventsAtTriggerTime(t *testing.T) {
 	// The event anchor must be the first TRIGGER poll, not completion ~1 s later.
 	if elapsed-ts < 500*time.Millisecond {
 		t.Fatalf("event timestamp %v is near completion %v: not anchored at the trigger", ts, elapsed)
+	}
+	ci := c.Result().Clock
+	if ci == nil || !strings.Contains(ci.Source, "trigger state was first seen") {
+		t.Fatalf("clock source = %+v, want trigger-state anchor", ci)
+	}
+	if ci.ErrorMinNs != 0 || !ci.ErrorMinBounded {
+		t.Fatalf("clock lower bound = [%d bounded=%v], want [0 bounded]", ci.ErrorMinNs, ci.ErrorMinBounded)
+	}
+	if ci.ErrorMaxBounded || ci.ErrorMaxNs != 0 {
+		t.Fatalf("clock late side = [%d bounded=%v], want unbounded with no numeric bound", ci.ErrorMaxNs, ci.ErrorMaxBounded)
+	}
+	if strings.Contains(ci.Note, "at least") || strings.Contains(ci.Note, "reply round trip") ||
+		!strings.Contains(ci.Note, "late-side bound is not claimed") {
+		t.Fatalf("clock note is misleading: %q", ci.Note)
+	}
+}
+
+func TestCaptureClockFallbackWhenTriggerNotObserved(t *testing.T) {
+	p, f, id := nonSynthFakePlugin(t, "tektronix")
+	f.CompleteImmediately()
+	if err := p.OpenDevice(context.Background(), id, nil); err != nil {
+		t.Fatal(err)
+	}
+	sink := pluginsdk.NewTestSink(16)
+	c, _, err := p.StartCapture(context.Background(), pluginsdk.CaptureRequest{
+		DeviceID: id, CaptureID: "c1",
+		Config:      map[string]any{"channels": []any{1.0}, "trigger": "single", "trigger_timeout_s": 5.0},
+		ArtifactDir: t.TempDir(), Clock: pluginsdk.NewClock(0),
+	}, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	ci := c.Result().Clock
+	if ci == nil {
+		t.Fatal("missing clock info")
+	}
+	if !strings.Contains(ci.Source, "completion") || strings.Contains(ci.Source, "trigger state was first seen") {
+		t.Fatalf("fallback clock source = %q", ci.Source)
+	}
+	if !strings.Contains(ci.Note, "never observed") || !strings.Contains(ci.Note, "anchored at completion") {
+		t.Fatalf("fallback clock note = %q", ci.Note)
+	}
+	if ci.ErrorMinNs != 0 || !ci.ErrorMinBounded || ci.ErrorMaxBounded || ci.ErrorMaxNs != 0 {
+		t.Fatalf("fallback clock bounds = [%d, %d] bounded=(%v,%v)", ci.ErrorMinNs, ci.ErrorMaxNs, ci.ErrorMinBounded, ci.ErrorMaxBounded)
 	}
 }
 

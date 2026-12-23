@@ -21,19 +21,20 @@ import (
 // is 0.5 V times the channel number. It proves the code paths, not any real
 // instrument's behaviour.
 type Fake struct {
-	p         *Profile
-	idn       string
-	mu        sync.Mutex
-	vals      map[string]string // upper-case node -> value
-	log       []string
-	errs      []string
-	src       string
-	state     string
-	polls     int
-	never     bool // a single trigger never fires
-	saveAfter int  // polls before TRIGGER becomes SAVE (default 4)
-	conns     []net.Conn
-	lis       net.Listener
+	p          *Profile
+	idn        string
+	mu         sync.Mutex
+	vals       map[string]string // upper-case node -> value
+	log        []string
+	errs       []string
+	src        string
+	state      string
+	polls      int
+	never      bool // a single trigger never fires
+	fastSingle bool // a Tektronix single sequence is already complete at the first poll
+	saveAfter  int  // polls before TRIGGER becomes SAVE (default 4)
+	conns      []net.Conn
+	lis        net.Listener
 }
 
 // FakeFreq is the frequency of the fake's test signal.
@@ -114,6 +115,15 @@ func (f *Fake) CompletionDelay(n int) {
 func (f *Fake) NeverTrigger() {
 	f.mu.Lock()
 	f.never = true
+	f.mu.Unlock()
+}
+
+// CompleteImmediately makes a Tektronix single sequence already complete
+// (SAVE) at the first status poll, so tests can exercise the fallback anchor
+// used when the trigger state is never observed.
+func (f *Fake) CompleteImmediately() {
+	f.mu.Lock()
+	f.fastSingle = true
 	f.mu.Unlock()
 }
 
@@ -411,6 +421,11 @@ func (f *Fake) tekStatus() string {
 	switch f.state {
 	case "READY":
 		f.polls++
+		if f.fastSingle {
+			f.state = "SAVE"
+			f.set(":ACQUIRE:STATE", "0")
+			return "SAVE"
+		}
 		if f.polls >= 2 && !f.never {
 			f.state = "TRIGGER"
 			return "TRIGGER"

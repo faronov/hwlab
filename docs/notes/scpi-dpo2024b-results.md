@@ -641,10 +641,16 @@ observed as `triggered`, not at the later time the completion wait returned.
 At 100 ms/div a centred trigger this removes the ~500 ms post-trigger shift
 (and the whole post-trigger wait in average mode). If the trigger state was
 never observed (a fast acquisition already stopped at the first poll), it
-falls back to the completion time. Verified on hardware with a 200 us/div
-single: the stream spans 61.47-63.47 ms, i.e. T0 -1.136 ms around a trigger
-seen at about 62.6 ms; unit test with the fake delaying SAVE by 1 s confirms
-the event timestamp stays near the first trigger poll.
+falls back to the completion time, and the clock source, note and error bounds
+identify that fallback rather than claiming a trigger-state anchor. The
+trigger-state clock has `ErrorMinNs = 0` bounded and the late side unbounded
+(`ErrorMaxBounded = false`, no numeric `ErrorMaxNs`), since the instrument's
+reporting latency was not measured and the transfer duration is not a status
+query round trip. Verified on hardware with a 200 us/div single: the stream
+spans 61.47-63.47 ms, i.e. T0 -1.136 ms around a trigger seen at about
+62.6 ms; unit tests with the fake delaying SAVE by 1 s and with an
+already-complete sequence confirm the anchor, the fallback note and the
+one-sided bounds.
 
 ### Full-record limit and timebase dependence
 
