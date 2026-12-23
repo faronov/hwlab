@@ -120,11 +120,11 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 				`{"type":"object","properties":{`+optionProps+`,"max_frames":{"type":"number"},"timeout_ms":{"type":"number"}}}`),
 			method(pluginv1.Danger_DANGER_CONFIRM, "send",
 				"transmit ONE frame onto the bus (can disturb or actuate every node on it); id in hex, data as hex, optional extended, fd, brs, esi, rtr and dlc",
-				`{"type":"object","required":["id"],"properties":{`+optionProps+`,"id":{"anyOf":[{"type":"string"},{"type":"number"}]},"extended":{"type":"boolean"},`+
+				`{"type":"object","required":["id"],"properties":{`+optionProps+`,"id":{"type":"string","description":"identifier in hex as text, with or without 0x: \"123\" and \"0x123\" are both 0x123"},"extended":{"type":"boolean"},`+
 					`"fd":{"type":"boolean"},"brs":{"type":"boolean"},"esi":{"type":"boolean"},"rtr":{"type":"boolean"},"dlc":{"type":"number"},"data":{"type":"string"}}}`),
 			method(pluginv1.Danger_DANGER_SAFE, "inject",
 				"virtual bus only (HWLAB_CAN_VIRTUAL=1): deliver a frame as if another node had sent it, for demos and fixtures; same arguments as send",
-				`{"type":"object","required":["id"]}`),
+				`{"type":"object","required":["id"],"properties":{"id":{"type":"string","description":"identifier in hex as text"}}}`),
 		},
 	}
 }
@@ -450,10 +450,8 @@ func (p *Plugin) recv(ctx context.Context, id string, args map[string]any) (map[
 func parseID(v any) (uint32, error) {
 	switch t := v.(type) {
 	case float64:
-		if t != math.Trunc(t) || t < 0 || t > 0x1FFFFFFF {
-			return 0, fmt.Errorf("id %v: want 0..0x1FFFFFFF", t)
-		}
-		return uint32(t), nil
+		// 123 typed as a number is 0x07B, "123" is 0x123: not guessed.
+		return 0, fmt.Errorf("id %v: a bare number is ambiguous, pass the identifier as hex text such as \"0x%X\"", t, uint64(math.Abs(t)))
 	case string:
 		s := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(t), "0x"), "0X")
 		n, err := strconv.ParseUint(s, 16, 32)
@@ -462,7 +460,7 @@ func parseID(v any) (uint32, error) {
 		}
 		return uint32(n), nil
 	}
-	return 0, fmt.Errorf("id %v: want a hex string or number", v)
+	return 0, fmt.Errorf("id %v: want a hex string", v)
 }
 
 func boolArg(args map[string]any, key string) (bool, bool, error) {

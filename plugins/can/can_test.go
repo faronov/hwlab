@@ -136,7 +136,7 @@ func TestBuildFrame(t *testing.T) {
 	if f, err = buildFrame("c", map[string]any{"id": "123", "extended": true}); err != nil || !f.Extended {
 		t.Errorf("explicit extended: %+v %v", f, err)
 	}
-	if f, err = buildFrame("c", map[string]any{"id": 16.0, "rtr": true, "dlc": 4.0}); err != nil || !f.RTR || f.DLC != 4 || len(f.Data) != 0 {
+	if f, err = buildFrame("c", map[string]any{"id": "10", "rtr": true, "dlc": 4.0}); err != nil || !f.RTR || f.DLC != 4 || len(f.Data) != 0 {
 		t.Errorf("rtr: %+v %v", f, err)
 	}
 	if f, err = buildFrame("c", map[string]any{"id": "10", "fd": true, "brs": true, "data": strings.Repeat("ab", 12)}); err != nil || !f.FD || !f.BRS {
@@ -146,6 +146,7 @@ func TestBuildFrame(t *testing.T) {
 		"no id":         {},
 		"id too big":    {"id": "20000000"},
 		"id not hex":    {"id": "xyz"},
+		"bare number":   {"id": 123.0},
 		"classic >8":    {"id": "1", "data": strings.Repeat("00", 9)},
 		"fd bad length": {"id": "1", "fd": true, "data": strings.Repeat("00", 9)},
 		"brs w/o fd":    {"id": "1", "brs": true},
