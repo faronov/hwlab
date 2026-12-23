@@ -61,7 +61,7 @@ func recoverUSBTMC(f *os.File) error {
 	cerr := clearUSBTMC(f)
 	if cerr != nil {
 		if aerr != nil {
-			return fmt.Errorf("abort bulk-in: %v; clear: %w", aerr, cerr)
+			return fmt.Errorf("abort bulk-in: %w; clear: %w", aerr, cerr)
 		}
 		return fmt.Errorf("clear: %w", cerr)
 	}

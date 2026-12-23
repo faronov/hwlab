@@ -1375,8 +1375,8 @@ func TestFileTransportReadChunkCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
-	defer w.Close()
+	defer func() { _ = r.Close() }()
+	defer func() { _ = w.Close() }()
 	payload := make([]byte, 3*usbtmcReadChunk)
 	for i := range payload {
 		payload[i] = byte(i)
@@ -1431,7 +1431,7 @@ func TestUSBTMCRecoveryIoctlOnRegularFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	if err := recoverUSBTMC(f); err == nil {
 		t.Fatal("recoverUSBTMC on a regular file returned nil error")
 	}
@@ -1466,8 +1466,8 @@ func TestTCPTransport(t *testing.T) {
 
 func TestTCPRecoverDrainsStaleData(t *testing.T) {
 	client, server := net.Pipe()
-	defer client.Close()
-	defer server.Close()
+	defer func() { _ = client.Close() }()
+	defer func() { _ = server.Close() }()
 	tr := &tcpTransport{c: client, desc: "pipe"}
 	wrote := make(chan error, 1)
 	go func() {

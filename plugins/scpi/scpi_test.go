@@ -548,7 +548,7 @@ func TestCaptureWaveformBits16(t *testing.T) {
 	if len(samples) != 1200 {
 		t.Fatalf("samples = %d, want 1200", len(samples))
 	}
-	var minV, maxV float32 = samples[0], samples[0]
+	minV, maxV := samples[0], samples[0]
 	for _, v := range samples {
 		if v < minV {
 			minV = v
@@ -907,7 +907,7 @@ func TestCaptureBlocksInvoke(t *testing.T) {
 	if src2 < src1 {
 		first, second = src2, src1
 	}
-	if !(first < curves[0] && curves[0] < second) {
+	if first >= curves[0] || curves[0] >= second {
 		t.Fatalf("capture and invoke interleaved (ch1 %d, ch2 %d, curves %v):\n%s", src1, src2, curves, strings.Join(lines, "\n"))
 	}
 }
