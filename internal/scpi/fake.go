@@ -85,7 +85,11 @@ func NewFake(p *Profile) *Fake {
 		f.set(":DATA:RESOLUTION", "REDU")
 		f.set(":DATA:COMPOSITION", "COMPOSITE_YT")
 		f.set(":DATA:ENCDG", "SRI")
-		f.set(":DATA:WIDTH", "1")
+		width := "1"
+		if p.WaveformBits == 16 {
+			width = "2"
+		}
+		f.set(":DATA:WIDTH", width)
 		f.set(":DATA:START", "1")
 		f.set(":DATA:STOP", "125000")
 		f.set(":HORIZONTAL:RECORDLENGTH", "1250000")
@@ -446,6 +450,14 @@ func (f *Fake) tekStatus() string {
 	return f.state
 }
 
+// tekBits returns the waveform width selected by :DATA:WIDTH (1 or 2 bytes).
+func (f *Fake) tekBits() int {
+	if f.num(":DATA:WIDTH") == 2 {
+		return 16
+	}
+	return 8
+}
+
 // tekPreamble answers WFMOutpre? in the positional form the real instrument
 // uses with HEADer OFF.
 func (f *Fake) tekPreamble() string {
@@ -454,10 +466,7 @@ func (f *Fake) tekPreamble() string {
 	if scale == 0 {
 		scale = 1
 	}
-	bits := f.p.WaveformBits
-	if bits == 0 {
-		bits = 8
-	}
+	bits := f.tekBits()
 	width := bits / 8
 	ymul, yoff := scale/25, 127.0
 	if bits == 16 {
@@ -476,10 +485,7 @@ func (f *Fake) tekWaveform() []byte {
 		scale = 1
 	}
 	step := scale / 25
-	bits := f.p.WaveformBits
-	if bits == 0 {
-		bits = 8
-	}
+	bits := f.tekBits()
 	if bits == 16 {
 		out := make([]byte, fakePoints*2)
 		for i := 0; i < fakePoints; i++ {

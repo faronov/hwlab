@@ -516,6 +516,52 @@ func TestCaptureDefaultWaveformBits(t *testing.T) {
 	}
 }
 
+func TestCaptureWaveformBits16(t *testing.T) {
+	p, f, id := fakePlugin(t, "tektronix")
+	if err := p.OpenDevice(context.Background(), id, map[string]any{"waveform_bits": 16.0}); err != nil {
+		t.Fatal(err)
+	}
+	sink := pluginsdk.NewTestSink(16)
+	c, start, err := p.StartCapture(context.Background(), pluginsdk.CaptureRequest{
+		DeviceID: id, CaptureID: "c1",
+		Config:      map[string]any{"channels": []any{1.0}, "trigger": "none"},
+		ArtifactDir: t.TempDir(), Clock: pluginsdk.NewClock(1_000),
+	}, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if len(start.Streams) != 1 || start.Streams[0].Attributes["waveform_bits"] != "16" {
+		t.Fatalf("stream attributes: %+v", start.Streams)
+	}
+	log := strings.Join(f.Log(), "\n")
+	if !strings.Contains(log, ":DATa:WIDth 2") {
+		t.Fatalf("16-bit capture did not request 2-byte data:\n%s", log)
+	}
+	evs := sink.Drain()
+	if len(evs) == 0 {
+		t.Fatal("no analog events")
+	}
+	samples := evs[0].GetAnalog().GetSamples()
+	if len(samples) != 1200 {
+		t.Fatalf("samples = %d, want 1200", len(samples))
+	}
+	var minV, maxV float32 = samples[0], samples[0]
+	for _, v := range samples {
+		if v < minV {
+			minV = v
+		}
+		if v > maxV {
+			maxV = v
+		}
+	}
+	if maxV < 0.45 || maxV > 0.55 || minV > -0.45 || minV < -0.55 {
+		t.Fatalf("16-bit amplitude range [%v, %v], want about [-0.5, 0.5]", minV, maxV)
+	}
+}
+
 type slowTransport struct {
 	t scpi.Transport
 	d time.Duration
