@@ -54,7 +54,7 @@ var (
 var usbLocRe = regexp.MustCompile(`^\d+-\d+(\.\d+)*$`)
 
 // ttyProps are the device properties that name a serial node.
-var ttyProps = []string{"path", "port", "identified_port", "companion_cdc_tty", "companion_tty", "alt_ports"}
+var ttyProps = []string{"path", "port", "companion_cdc_tty", "companion_tty", "alt_ports"}
 
 // serialProps are the device properties that carry a USB serial number.
 var serialProps = []string{"usb_serial", "usb_serial_canonical", "jlink_serial"}
@@ -400,23 +400,7 @@ func (a *App) findAnyDevice(all []device.Device, plug, sel string) (device.Devic
 	if plug != "" {
 		return device.Select(all, plug, sel)
 	}
-	var cands []device.Device
-	for _, d := range all {
-		if d.ID == sel || d.LocalID == sel || (d.Serial != "" && d.Serial == sel) {
-			cands = append(cands, d)
-		}
-	}
-	switch len(cands) {
-	case 1:
-		return cands[0], nil
-	case 0:
-		return device.Device{}, apperr.Newf(apperr.NotFound, "no device %q", sel)
-	}
-	ids := make([]string, len(cands))
-	for i, c := range cands {
-		ids[i] = c.ID
-	}
-	return device.Device{}, apperr.Newf(apperr.Ambiguous, "%q matches %s: name the plugin or the full id", sel, strings.Join(ids, ", "))
+	return device.Find(all, sel)
 }
 
 // usbPowerCycle implements OpUSBPowerCycle. args.dry_run=true only plans
@@ -454,6 +438,9 @@ func (a *App) usbPowerCycle(ctx context.Context, req TargetRequest) (*TargetResu
 	all, _ := a.ListDevices(ctx)
 	target, err := a.findAnyDevice(all, req.Plugin, req.Device)
 	if err != nil {
+		return nil, err
+	}
+	if err := target.RequireLive(OpUSBPowerCycle); err != nil {
 		return nil, err
 	}
 	pp, err := planUSBPort(target, all, readUSBTopology())

@@ -298,7 +298,7 @@ func (a *App) Invoke(ctx context.Context, req InvokeRequest) (map[string]any, er
 	if err := a.prepareArgs(spec, &req.Args, req.ConfineFiles); err != nil {
 		return nil, err
 	}
-	pb := &pluginv1.InvokeRequest{DeviceId: dev.LocalID, Capability: req.Capability, Method: req.Method}
+	pb := &pluginv1.InvokeRequest{DeviceId: dev.LocalID, Capability: req.Capability, Method: req.Method, ExpectIdentity: dev.Expect}
 	if len(req.Args) > 0 {
 		if pb.Args, err = toStruct(req.Args); err != nil {
 			return nil, err

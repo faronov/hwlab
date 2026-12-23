@@ -146,9 +146,12 @@ func (a *App) pickTarget(ctx context.Context, plug, dev, capName string) (device
 	all, _ := a.ListDevices(ctx)
 	var cands []device.Device
 	for _, d := range all {
-		if d.Has(capName) && (dev == "" || d.ID == dev || d.LocalID == dev || d.Serial == dev || d.Name == dev) {
+		if d.Has(capName) {
 			cands = append(cands, d)
 		}
+	}
+	if dev != "" && len(cands) > 0 {
+		return device.Find(cands, dev)
 	}
 	switch len(cands) {
 	case 1:
@@ -236,7 +239,7 @@ func (a *App) Target(ctx context.Context, req TargetRequest) (*TargetResult, err
 	defer func() { _ = b.CloseDevice(context.WithoutCancel(ctx), d.LocalID) }()
 
 	run := func(c TargetCall) (map[string]any, error) {
-		pb := &pluginv1.InvokeRequest{DeviceId: d.LocalID, Capability: c.Capability, Method: c.Method}
+		pb := &pluginv1.InvokeRequest{DeviceId: d.LocalID, Capability: c.Capability, Method: c.Method, ExpectIdentity: d.Expect}
 		if len(c.Args) > 0 {
 			if pb.Args, err = toStruct(c.Args); err != nil {
 				return nil, err

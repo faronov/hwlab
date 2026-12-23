@@ -322,6 +322,11 @@ func (a *App) resolveTargets(ctx context.Context, spec RunSpec) ([]capture.Targe
 			// A command/response device: opened for the run and driven by steps.
 			control = true
 		}
+		if !control {
+			if err := d.RequireLive("a capture"); err != nil {
+				return nil, fmt.Errorf("device %q: %w", ds.Alias, err)
+			}
+		}
 		for _, req := range ds.Requires {
 			if !d.Has(req) {
 				return nil, fmt.Errorf("device %q (%s, %q) lacks required capability %s (has: %v)", ds.Alias, d.ID, d.Name, req, d.Capabilities)
@@ -336,7 +341,7 @@ func (a *App) resolveTargets(ctx context.Context, spec RunSpec) ([]capture.Targe
 			return nil, fmt.Errorf("device %q: %w", ds.Alias, err)
 		}
 		targets = append(targets, capture.Target{Alias: ds.Alias, PluginID: ds.Plugin, DeviceID: d.LocalID, DeviceName: d.Name,
-			Capabilities: d.Capabilities, Backend: b, Config: cfg, ClockOffsetNs: ds.ClockOffsetNs, Control: control})
+			Capabilities: d.Capabilities, Backend: b, Config: cfg, ClockOffsetNs: ds.ClockOffsetNs, Control: control, ExpectIdentity: d.Expect})
 	}
 	return targets, nil
 }

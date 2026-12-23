@@ -160,8 +160,11 @@ func TestIdentifyESP32ListingAndCache(t *testing.T) {
 		t.Fatalf("%v", r)
 	}
 	devs, _ = p.ListDevices(context.Background())
-	if devs[0].Properties["mac"] != "24:dc:c3:12:34:56" || devs[0].Serial != "24dcc3123456" || devs[0].Properties["chip"] != "ESP32" {
-		t.Fatalf("%v", devs[0].Properties)
+	if l := devs[0].GetLastSeen(); l.GetIdentity() != "24:dc:c3:12:34:56" || l.GetChip() != "ESP32" || l.GetTime() == "" || l.GetPort() != "/dev/cu.usbserial-1" {
+		t.Fatalf("%v", l)
+	}
+	if devs[0].Serial != "" || devs[0].Properties["mac"] != "" || devs[0].Properties["identified_port"] != "" {
+		t.Fatalf("history is presented as the current state: %v", devs[0])
 	}
 	if s.Commands[rom.CmdFlashData]+s.Commands[rom.CmdEraseRegion]+s.Commands[rom.CmdEraseFlash]+s.Commands[rom.CmdFlashBegin] != 0 {
 		t.Fatalf("identify sent modifying commands: %v", s.Commands)
@@ -675,5 +678,47 @@ func TestRestoreRangeRejectsBadPartitionEntries(t *testing.T) {
 	} {
 		_, _, _, err := restoreRange(map[string]any{"partition": p.Label}, b, []esp.Partition{p}, nil)
 		wantCode(t, err, codes.FailedPrecondition, "outside")
+	}
+}
+
+// expecting calls a method the way the core does for a device that was
+// selected by a chip seen there earlier.
+func expecting(t *testing.T, p *Plugin, dev, identity, method string, args map[string]any) error {
+	t.Helper()
+	c, m, _ := strings.Cut(method, ".")
+	st, err := structpb.NewStruct(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = p.Invoke(context.Background(), &pluginv1.InvokeRequest{DeviceId: dev, Capability: c, Method: m, Args: st, ExpectIdentity: identity})
+	return err
+}
+
+// Another board behind the same bridge is not touched beyond the reset that
+// reading its MAC takes; also the line-only reset identifies it first.
+func TestExpectedChipIsComparedLive(t *testing.T) {
+	e, a := simEntry("dut", rom.ESP32, rom.EntryClassic, KindUART)
+	p := newPlugin(t)
+	p.list = func() []Entry { return []Entry{e} }
+	mac := must(t, p, "dut", "TargetIdentify.identify", nil)["mac"].(string)
+	if err := expecting(t, p, "dut", mac, "FlashProgramming.reset", map[string]any{"mode": "run", "allow_reset": true}); err != nil {
+		t.Fatalf("the expected chip: %v", err)
+	}
+	other, b := simEntry("dut", rom.ESP32, rom.EntryClassic, KindUART)
+	for addr, v := range b.Regs {
+		if v == 0xC3123456 {
+			b.Regs[addr] = 0xC3999999
+		}
+	}
+	e = other
+	flash := append([]byte(nil), b.Flash...)
+	for _, m := range []string{"FlashProgramming.reset", "FlashProgramming.erase", "FlashProgramming.program"} {
+		wantCode(t, expecting(t, p, "dut", mac, m, nil), codes.FailedPrecondition, "24:dc:c3:99:99:99 is connected now")
+	}
+	if !bytes.Equal(flash, b.Flash) {
+		t.Error("the flash of the other board changed")
+	}
+	if last := b.Boots[len(b.Boots)-1]; last != a.Boots[len(a.Boots)-1] {
+		t.Errorf("the other board was left in %q", last)
 	}
 }

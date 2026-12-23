@@ -374,16 +374,40 @@ func TestFileConfigAndIdentityCache(t *testing.T) {
 		t.Fatalf("%+v", es)
 	}
 	devs, _ := p.ListDevices(context.Background())
-	if devs[0].Properties["ieee"] != "" || s.Commands[bsl.CmdGetChipID] != 0 {
+	if devs[0].GetLastSeen() != nil || s.Commands[bsl.CmdGetChipID] != 0 {
 		t.Fatal("listing must not touch the chip")
 	}
 	must(t, p, "cp210x-loc20-7.2", "TargetIdentify.identify", nil)
 	devs, _ = p.ListDevices(context.Background())
-	if devs[0].Properties["ieee"] != "00:12:4B:00:20:CD:1D:7D" || devs[0].Properties["chip"] != "CC2652P" {
-		t.Fatalf("%v", devs[0].Properties)
+	if l := devs[0].GetLastSeen(); l.GetIdentity() != "00:12:4B:00:20:CD:1D:7D" || l.GetChip() != "CC2652P" || l.GetTime() == "" {
+		t.Fatalf("%v", l)
 	}
-	// The cached IEEE becomes the device serial, so it selects the device.
-	if devs[0].Serial != "00124b0020cd1d7d" {
-		t.Fatalf("serial %q", devs[0].Serial)
+	// The chip may have been replaced: it is not the serial of the device.
+	if devs[0].Serial != "" || devs[0].Properties["ieee"] != "" {
+		t.Fatalf("history is presented as the current state: %v", devs[0])
+	}
+}
+
+// expecting calls a method the way the core does for a device that was
+// selected by a chip seen there earlier.
+func expecting(t *testing.T, p *Plugin, dev, identity, method string, args map[string]any) error {
+	t.Helper()
+	c, m, _ := strings.Cut(method, ".")
+	st, err := structpb.NewStruct(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = p.Invoke(context.Background(), &pluginv1.InvokeRequest{DeviceId: dev, Capability: c, Method: m, Args: st, ExpectIdentity: identity})
+	return err
+}
+
+func TestExpectedChipIsComparedLive(t *testing.T) {
+	s := wiredSim()
+	p := newPlugin(t, Entry{ID: "dut", Sim: s, Entry: bsl.EntryDTRRTS})
+	if err := expecting(t, p, "dut", "00124b0020cd1d7d", "TargetIdentify.identify", nil); err != nil {
+		t.Fatalf("the expected chip: %v", err)
+	}
+	for _, m := range []string{"FlashProgramming.reset", "FlashProgramming.erase", "FlashProgramming.program"} {
+		wantCode(t, expecting(t, p, "dut", "00:12:4B:00:20:CD:00:01", m, nil), codes.FailedPrecondition, "00:12:4B:00:20:CD:1D:7D is connected now")
 	}
 }

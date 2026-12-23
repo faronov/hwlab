@@ -188,7 +188,7 @@ func (p *Plugin) ListDevices(context.Context) ([]*pluginv1.Device, error) {
 	}
 	var out []*pluginv1.Device
 	for _, i := range use {
-		id := portID(i)
+		id := portID(i, infos)
 		props := map[string]string{"port": i.Name, "vid": i.VID, "pid": i.PID, "product": i.Product, "confirmed": fmt.Sprint(isSniffer(i))}
 		if !isSniffer(i) {
 			props["candidate"] = "true"
@@ -207,7 +207,7 @@ func (p *Plugin) ListDevices(context.Context) ([]*pluginv1.Device, error) {
 		})
 	}
 	for _, i := range loaders {
-		id := portID(i)
+		id := portID(i, infos)
 		out = append(out, &pluginv1.Device{
 			Id: id, Name: "nRF52 Open DFU bootloader (USB serial DFU)", Serial: i.SerialNumber, Transport: "usb-serial",
 			Capabilities: caps(pluginv1.CapFlashProgramming),
@@ -217,13 +217,38 @@ func (p *Plugin) ListDevices(context.Context) ([]*pluginv1.Device, error) {
 	return out, nil
 }
 
-// portID is the device id of a port: its USB serial number, or the tty name of
-// a device without one.
-func portID(i usbserial.Info) string {
-	if i.SerialNumber != "" {
-		return i.SerialNumber
+// portID is the device id of a port: the USB serial number, or the tty name
+// without one. Ports that share a serial number get distinct ids.
+func portID(i usbserial.Info, all []usbserial.Info) string {
+	base := filepath.Base(i.Name)
+	if i.SerialNumber == "" {
+		return base
 	}
-	return filepath.Base(i.Name)
+	n := 0
+	for _, o := range usbserial.Match(all, nordicVID, "") {
+		if o.SerialNumber == i.SerialNumber {
+			n++
+		}
+	}
+	if n > 1 {
+		return i.SerialNumber + "@" + base
+	}
+	return i.SerialNumber
+}
+
+// portsOf lists the ports an id stands for.
+func portsOf(infos []usbserial.Info, id string) []usbserial.Info {
+	var out []usbserial.Info
+	for _, i := range usbserial.Match(infos, nordicVID, "") {
+		if portID(i, infos) == id || (i.SerialNumber != "" && i.SerialNumber == id) {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+func ambiguousPorts(id string, ports []string) error {
+	return status.Errorf(codes.FailedPrecondition, "%q stands for several ports (%s): select one by its device id", id, strings.Join(ports, ", "))
 }
 
 // resolvePort maps a device id (serial number, tty name) to its serial port.
@@ -239,15 +264,18 @@ func (p *Plugin) resolvePort(id string, cfg map[string]any) (string, error) {
 		return "", err
 	}
 	var own []string
-	for _, i := range usbserial.Match(infos, nordicVID, "") {
-		if portID(i) == id {
-			if want == "" || serialio.SamePort(want, i.Name) {
-				return i.Name, nil
-			}
-			own = append(own, i.Name)
+	for _, i := range portsOf(infos, id) {
+		if want != "" && serialio.SamePort(want, i.Name) {
+			return i.Name, nil
 		}
+		own = append(own, i.Name)
 	}
-	if len(own) > 0 {
+	switch {
+	case want == "" && len(own) == 1:
+		return own[0], nil
+	case want == "" && len(own) > 1:
+		return "", ambiguousPorts(id, own)
+	case len(own) > 0:
 		return "", status.Errorf(codes.InvalidArgument, "port %s does not belong to the selected device %q (its port is %s); drop `port` or select the other device", want, id, strings.Join(own, ", "))
 	}
 	return "", status.Errorf(codes.NotFound, "sniffer %q not found; is it plugged in? (hwlab devices)", id)

@@ -402,3 +402,19 @@ func TestPortThatMovedDuringTheOpenIsRefused(t *testing.T) {
 		t.Errorf("the other dongle got %q", cmds)
 	}
 }
+
+// Two dongles that report one serial number are two devices.
+func TestDuplicateSerialsGetDistinctIDs(t *testing.T) {
+	two := []usbserial.Info{{Name: "/dev/ttyACM0", VID: nordicVID, PID: snifferPID, SerialNumber: "A"}, {Name: "/dev/ttyACM1", VID: nordicVID, PID: snifferPID, SerialNumber: "A"}}
+	p := NewWith(func() ([]usbserial.Info, error) { return two, nil }, nil, noTshark())
+	devs, err := p.ListDevices(context.Background())
+	if err != nil || len(devs) != 2 || devs[0].GetId() == devs[1].GetId() {
+		t.Fatalf("%v %v", devs, err)
+	}
+	if got, err := p.resolvePort(devs[1].GetId(), nil); err != nil || got != "/dev/ttyACM1" {
+		t.Errorf("%s: %q %v", devs[1].GetId(), got, err)
+	}
+	if got, err := p.resolvePort("A", nil); err == nil {
+		t.Errorf("the shared serial chose %s", got)
+	}
+}

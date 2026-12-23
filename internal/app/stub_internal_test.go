@@ -25,6 +25,7 @@ type stub struct {
 	opened  []map[string]any
 	started []map[string]any
 	uses    []pluginv1.ConfigUse
+	calls   []*pluginv1.InvokeRequest
 	done    chan struct{}
 }
 
@@ -94,7 +95,10 @@ func (s *stub) StreamEvents(ctx context.Context, _ string, _ func(*pluginv1.Even
 	}
 	return nil
 }
-func (s *stub) Invoke(context.Context, *pluginv1.InvokeRequest) (*pluginv1.InvokeResponse, error) {
+func (s *stub) Invoke(_ context.Context, req *pluginv1.InvokeRequest) (*pluginv1.InvokeResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, req)
 	return &pluginv1.InvokeResponse{}, nil
 }
 func (s *stub) Done() <-chan struct{}       { return s.done }

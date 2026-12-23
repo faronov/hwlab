@@ -114,6 +114,18 @@ message Device {
   string transport = 4;  // "usb", "serial", "tcp", "virtual", ...
   repeated Capability capabilities = 5;
   map<string, string> properties = 6;
+  // The chip an operation found behind this device at an earlier time. It may
+  // have been replaced since: this is history, not the state of the device.
+  // A plugin that reports it must honour InvokeRequest.expect_identity.
+  LastSeen last_seen = 7;
+}
+
+message LastSeen {
+  string identity = 1;  // unique id read from the chip: MAC, IEEE address
+  string chip = 2;
+  string time = 3;      // RFC 3339, UTC
+  string port = 4;      // serial port at that time
+  map<string, string> details = 5;
 }
 
 message ListDevicesRequest {}
@@ -361,6 +373,10 @@ message InvokeRequest {
   string method = 3;
   google.protobuf.Struct args = 4;
   bytes binary = 5;
+  // Set when the caller selected the device by a last_seen identity. The
+  // plugin must read the identity of the chip that is connected now and refuse
+  // the call, before it changes anything, unless it is this one.
+  string expect_identity = 6;
 }
 
 message InvokeResponse {

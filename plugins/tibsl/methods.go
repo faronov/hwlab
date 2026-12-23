@@ -18,6 +18,7 @@ import (
 
 	"github.com/faronov/hwlab/internal/progarg"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
+	"github.com/faronov/hwlab/pkg/pluginsdk"
 	"github.com/faronov/hwlab/plugins/tibsl/bsl"
 )
 
@@ -189,6 +190,12 @@ func (p *Plugin) Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (*plug
 	defer d.mu.Unlock()
 	d.cl.SetContext(ctx)
 	defer d.cl.SetContext(context.Background())
+	if err := pluginsdk.CheckIdentity(req.GetExpectIdentity(), d.chip.IEEEString()); err != nil {
+		if d.o.entry.Wired() {
+			_, _ = d.reset() // it was reset into the bootloader to identify it
+		}
+		return nil, err
+	}
 
 	var res map[string]any
 	switch method {

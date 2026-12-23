@@ -242,7 +242,11 @@ func (c *identityCache) store(id string, d *device) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	m := readCache()
-	m[id] = identity{Chip: d.chip.Name, MAC: jnbl.MACString(d.chip.MAC()), ChipID: hex32(d.chip.ChipID), FlashBytes: d.chip.FlashBytes,
+	mac := ""
+	if ids := d.chip.Identities(); len(ids) > 0 {
+		mac = ids[0]
+	}
+	m[id] = identity{Chip: d.chip.Name, MAC: mac, ChipID: hex32(d.chip.ChipID), FlashBytes: d.chip.FlashBytes,
 		Port: d.entry.Port, Entry: d.o.wiring.String(), SeenUTC: time.Now().UTC().Format(time.RFC3339)}
 	b, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {

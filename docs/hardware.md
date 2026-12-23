@@ -980,8 +980,11 @@ cc2538-bsl and Python are not used. MEMORY_WRITE and SET_CCFG are never sent.
    no byte sent, so other boards on CH340/CP210x bridges are never reset by
    `device_list`. The chip is identified only by an operation; the last
    identity per id is cached in `$HWLAB_HOME/cache/tibsl-identity.json` and
-   shown in the listing (`chip`, `ieee`); the IEEE address (lower-case hex,
-   no colons) then also selects the device as its serial.
+   shown in the listing as history (`last_seen`: chip, IEEE address, time and
+   the port of that time), since another board may be behind the bridge now.
+   The IEEE address also finds the device: the chip is then identified first,
+   and any other chip is refused before anything is read or changed
+   ([ADR 0049](adr/0049-device-identity.md)).
    Optional: `$HWLAB_HOME/tibsl.yaml` with per-device settings and an ignore
    list, and `HWLAB_TIBSL_PORTS=name=/dev/ttyUSB0[@baud][:entry]` for ports
    that are not discovered (non-USB UARTs, a cgo-less Linux build):
@@ -1041,7 +1044,7 @@ Safety:
 hwlab devices                                   # tibsl/cp210x-loc20-7.2 (unprobed)
 hwlab target bsl identify --plugin tibsl --device cp210x-loc20-7.2
 hwlab target flash backup --plugin tibsl --device cp210x-loc20-7.2 --post FlashProgramming.reset --yes
-hwlab target bsl ccfg-info --plugin tibsl --device 00124b0020cd1d7d   # by IEEE once identified
+hwlab target bsl ccfg-info --plugin tibsl --device 00124b0020cd1d7d   # by last seen IEEE, compared live
 hwlab target flash program --plugin tibsl --device cp210x-loc20-7.2 --path fw.bin --token program-flash \
     --arg backup=$HOME/.hwlab/artifacts/tibsl-flash/tibsl-flash-<ieee>-<sha>.bin --arg reset_after=true --yes
 # a full image that also changes the CCFG sector: add --token-config modify-ccfg
@@ -1071,8 +1074,10 @@ esptool and Python are not used and no esptool code or stub is included.
    A port where `tibsl` identified a TI chip is marked `tibsl_identified_chip`
    and refused (ROM operations and `FlashProgramming.reset`) unless
    `allow_other_chip=true`. The last identity per id is
-   cached (`$HWLAB_HOME/cache/esprom-identity.json`); the MAC (hex, no colons)
-   then selects the device. Optional `$HWLAB_HOME/esprom.yaml` (per-device
+   cached (`$HWLAB_HOME/cache/esprom-identity.json`) and listed as `last_seen`;
+   its MAC (hex) also finds the device, and the connected chip must then have
+   it. This needs the ROM loader, so `FlashProgramming.reset` is not line-only
+   in that case. Optional `$HWLAB_HOME/esprom.yaml` (per-device
    `entry`/`baud`, `ignore` list) and `HWLAB_ESPROM_PORTS=name=/dev/tty[@baud][:classic|usj|none]`.
 2. Entry (`entry`, per device or call):
    * `classic` (default on UART bridges and the S3 bridge): RTS drives EN,
@@ -1211,8 +1216,9 @@ everything else is tested against a synthetic bootloader only.
 2. Plug the adapter in. Bridges are listed as candidates with tibsl's ids
    (`cp210x-<serial>`, `cp210x-loc<USB path>`, `ftdi-<serial>`,
    `pl2303-loc...`) without opening the port; the last identity is cached
-   (`$HWLAB_HOME/cache/jn516x-identity.json`) and the MAC (hex, no colons)
-   then also selects the device. The same bridge also appears under `tibsl`
+   (`$HWLAB_HOME/cache/jn516x-identity.json`) and listed as `last_seen`; its
+   MAC (hex) also finds the device, and the connected chip must then have it.
+   The same bridge also appears under `tibsl`
    and `esprom`: pass `--plugin jn516x`. A port where tibsl or esprom
    identified their chip is refused unless `allow_other_chip=true`.
    Optional `$HWLAB_HOME/jn516x.yaml`:

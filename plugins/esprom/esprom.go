@@ -296,14 +296,9 @@ func (p *Plugin) ListDevices(context.Context) ([]*pluginv1.Device, error) {
 			props["tibsl_identified_chip"] = t
 		}
 		if id, ok := known[e.ID]; ok {
-			if e.Sim == nil {
-				d.Name = id.Chip + " via the ESP serial bootloader"
-			}
-			props["chip"], props["mac"], props["chip_revision"] = id.Chip, id.MAC, id.Revision
-			props["flash_bytes"], props["flash_jedec"] = strconv.Itoa(id.FlashBytes), id.JEDEC
-			props["identified_utc"], props["identified_port"] = id.SeenUTC, id.Port
-			props["identity_source"] = "cache of the last bootloader connection (listing does not touch the port)"
-			d.Serial = strings.ReplaceAll(id.MAC, ":", "")
+			d.LastSeen = &pluginv1.LastSeen{Identity: id.MAC, Chip: id.Chip, Time: id.SeenUTC, Port: id.Port, Details: map[string]string{
+				"chip_revision": id.Revision, "flash_bytes": strconv.Itoa(id.FlashBytes), "flash_jedec": id.JEDEC}}
+			d.Name += ", last seen: " + id.Chip
 		}
 		d.Properties = props
 		out = append(out, d)

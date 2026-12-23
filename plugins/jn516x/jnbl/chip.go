@@ -140,6 +140,18 @@ func (c *Chip) MAC() [8]byte {
 	return c.FactoryMAC
 }
 
+// Identities returns the MACs the chip answers to, the one in use first. It
+// is empty when read protection hides them.
+func (c *Chip) Identities() []string {
+	switch {
+	case !c.MACReadable:
+		return nil
+	case c.CustomerMACSet():
+		return []string{MACString(c.CustomerMAC), MACString(c.FactoryMAC)}
+	}
+	return []string{MACString(c.FactoryMAC)}
+}
+
 // CustomerMACSet reports a programmed customer MAC.
 func (c *Chip) CustomerMACSet() bool { return !Blank(c.CustomerMAC[:]) }
 

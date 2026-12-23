@@ -246,15 +246,9 @@ func (p *Plugin) ListDevices(context.Context) ([]*pluginv1.Device, error) {
 			}
 		}
 		if id, ok := known[e.ID]; ok {
-			if e.Sim == nil {
-				d.Name = id.Chip + " via TI ROM bootloader"
-			}
-			props["chip"], props["ieee"], props["chip_id"] = id.Chip, id.IEEE, id.ChipID
-			// The chip's IEEE address selects the device (--device 00124b...).
-			d.Serial = strings.ToLower(strings.ReplaceAll(id.IEEE, ":", ""))
-			props["flash_bytes"] = strconv.Itoa(id.FlashBytes)
-			props["identified_utc"], props["identified_port"] = id.SeenUTC, id.Port
-			props["identity_source"] = "cache of the last bootloader connection (listing does not touch the port)"
+			d.LastSeen = &pluginv1.LastSeen{Identity: id.IEEE, Chip: id.Chip, Time: id.SeenUTC, Port: id.Port, Details: map[string]string{
+				"chip_id": id.ChipID, "flash_bytes": strconv.Itoa(id.FlashBytes)}}
+			d.Name += ", last seen: " + id.Chip
 		}
 		d.Properties = props
 		out = append(out, d)

@@ -136,7 +136,7 @@ func TestIdentifyEntersBootloaderAndSwitchesBaud(t *testing.T) {
 		t.Fatalf("baud %d boots %v", s.ChipBaud(), s.Boots)
 	}
 	devs, _ := p.ListDevices(context.Background())
-	if devs[0].Serial != "00158d0001020304" || devs[0].Properties["chip"] != "JN5169" {
+	if l := devs[0].GetLastSeen(); devs[0].Serial != "" || devs[0].Properties["mac"] != "" || l.GetIdentity() != "00:15:8D:00:01:02:03:04" || l.GetChip() != "JN5169" || l.GetTime() == "" {
 		t.Fatalf("%v", devs[0])
 	}
 	if r := must(t, p, "dut", "TargetIdentify.identify", map[string]any{"baud": float64(115200)}); r["baud"] != float64(115200) {
@@ -488,5 +488,45 @@ func TestOtherPluginsChipGuard(t *testing.T) {
 	wantCode(t, err, codes.FailedPrecondition, "allow_other_chip")
 	if r := must(t, p, "cp210x-loc1", "TargetIdentify.identify", map[string]any{"allow_other_chip": true}); r["chip"] != "JN5169" {
 		t.Fatalf("%v", r)
+	}
+}
+
+// expecting calls a method the way the core does for a device that was
+// selected by a chip seen there earlier.
+func expecting(t *testing.T, p *Plugin, dev, identity, method string, args map[string]any) error {
+	t.Helper()
+	c, m, _ := strings.Cut(method, ".")
+	st, err := structpb.NewStruct(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = p.Invoke(context.Background(), &pluginv1.InvokeRequest{DeviceId: dev, Capability: c, Method: m, Args: st, ExpectIdentity: identity})
+	return err
+}
+
+// Board A was identified, board B sits behind the same bridge now. Selecting A
+// by its MAC must not burn B's one-time programmable word.
+func TestMACWriteRefusesAReplacedBoard(t *testing.T) {
+	_, e := wiredSim()
+	p := newPlugin(t)
+	p.list = func() []Entry { return []Entry{e} }
+	installExtension(t)
+	a := must(t, p, "dut", "TargetIdentify.identify", nil)["factory_mac"].(string)
+	b, other := wiredSim()
+	b.Index[jnbl.AddrFactoryMAC-jnbl.IndexSectorBase+7] = 0x99
+	e = other
+	burn := map[string]any{"mac": "00:15:8D:00:AA:BB:CC:DD", "confirm": tokMAC}
+	wantCode(t, expecting(t, p, "dut", a, "FlashProgramming.mac_write", burn), codes.FailedPrecondition, "00:15:8D:00:01:02:03:99 is connected now")
+	if b.Commands[jnbl.MsgIndexSectorWrite]+b.Commands[jnbl.MsgRAMWrite] != 0 {
+		t.Fatal("the other board was written to")
+	}
+	if err := expecting(t, p, "dut", "00158d0001020399", "FlashProgramming.mac_write", burn); err != nil {
+		t.Fatalf("the expected chip: %v", err)
+	}
+	// After that both of its MACs identify it.
+	for _, id := range []string{"00158d0001020399", "00158d00aabbccdd"} {
+		if err := expecting(t, p, "dut", id, "TargetIdentify.identify", nil); err != nil {
+			t.Errorf("%s: %v", id, err)
+		}
 	}
 }

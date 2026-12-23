@@ -44,6 +44,8 @@ type Target struct {
 	// instrument): it is opened and closed with the run and may be the target
 	// of steps, but is never started or streamed.
 	Control bool
+	// ExpectIdentity is passed with every step (InvokeRequest.expect_identity).
+	ExpectIdentity string
 }
 
 // Step is a scheduled method call executed during the run. Danger approval
@@ -342,7 +344,7 @@ func (r *Run) runStep(ctx context.Context, s Step) {
 		callErr = fmt.Errorf("device %q is not part of this run", s.Alias)
 	} else {
 		ev.DeviceID = t.DeviceID
-		pb := &pluginv1.InvokeRequest{DeviceId: t.DeviceID, Capability: s.Capability, Method: s.Method}
+		pb := &pluginv1.InvokeRequest{DeviceId: t.DeviceID, Capability: s.Capability, Method: s.Method, ExpectIdentity: t.ExpectIdentity}
 		if len(s.Args) > 0 {
 			pb.Args, callErr = structFromMap(s.Args)
 		}

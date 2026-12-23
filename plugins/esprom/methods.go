@@ -15,6 +15,7 @@ import (
 
 	"github.com/faronov/hwlab/internal/progarg"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
+	"github.com/faronov/hwlab/pkg/pluginsdk"
 	"github.com/faronov/hwlab/plugins/esprom/rom"
 )
 
@@ -197,6 +198,11 @@ func (p *Plugin) Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (*plug
 			return nil, err
 		}
 	}
+	if want := req.GetExpectIdentity(); want != "" {
+		if err := d.expectChip(ctx, want); err != nil {
+			return nil, wrap(err)
+		}
+	}
 	var res map[string]any
 	switch method {
 	case "TargetIdentify.identify":
@@ -232,6 +238,29 @@ func (p *Plugin) Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (*plug
 		return nil, status.Error(codes.Internal, err.Error())
 	}
 	return &pluginv1.InvokeResponse{Result: s}, nil
+}
+
+// expectChip reads the MAC of the connected chip, which takes a reset into the
+// ROM loader, and refuses another chip than want. That one is reset into its
+// application again when a reset line is wired.
+func (d *device) expectChip(ctx context.Context, want string) error {
+	if d.conn == nil {
+		if err := d.reopen(ctx); err != nil {
+			return err
+		}
+	}
+	if err := d.ensureROM(ctx); err != nil {
+		return err
+	}
+	mac := ""
+	if d.facts != nil {
+		mac = d.facts.MACString()
+	}
+	err := pluginsdk.CheckIdentity(want, mac)
+	if err != nil && d.o.entry.Wired() {
+		_, _ = d.resetTo(ctx, "run", 0)
+	}
+	return err
 }
 
 // withROM runs fn with the loader session up.

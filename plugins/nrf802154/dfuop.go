@@ -61,14 +61,15 @@ func (p *Plugin) dfuProgram(ctx context.Context, deviceID string, args map[strin
 		return nil, err
 	}
 	var port string
-	for _, i := range infos {
-		if portID(i) == deviceID {
-			if !isBootloader(i) {
-				return nil, status.Errorf(codes.FailedPrecondition,
-					"%s (%s:%s %q) is not the Open DFU bootloader (1915:521f); press the dongle's side RESET button so the red LED pulses, then use the bootloader device", deviceID, i.VID, i.PID, i.Product)
-			}
-			port = i.Name
+	for _, i := range portsOf(infos, deviceID) {
+		if !isBootloader(i) {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"%s (%s:%s %q) is not the Open DFU bootloader (1915:521f); press the dongle's side RESET button so the red LED pulses, then use the bootloader device", deviceID, i.VID, i.PID, i.Product)
 		}
+		if port != "" {
+			return nil, ambiguousPorts(deviceID, []string{port, i.Name})
+		}
+		port = i.Name
 	}
 	if port == "" {
 		return nil, status.Errorf(codes.NotFound, "bootloader %q not found; press the dongle's side RESET button (red LED pulses) and list devices again", deviceID)
