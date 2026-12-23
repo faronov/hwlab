@@ -9,7 +9,7 @@ transport and message layer, SCPI over TCP, serial or USBTMC, but differ in
 channel naming, waveform transfer and screenshot commands. Writing a driver per
 vendor would repeat the transport, framing and safety logic. At the time this
 ADR was written no instrument was attached. A DPO2024B was later used for phase
-0 command and waveform checks and phase 6 single-channel capture validation
+0 command and waveform checks and phase 6 capture validation
 (docs/notes/scpi-tektronix-dso20xx.md,
 docs/notes/scpi-dpo2024b-results.md).
 
@@ -71,7 +71,7 @@ docs/notes/scpi-dpo2024b-results.md).
   anchor falls back to the completion time and the clock source and note say
   so. For `none` the acquisition happened at an unknown earlier time. The
   instrument's time base accuracy was not checked.
-- **Synthetic fake.** `HWLAB_SCPI_FAKE=rigol|siglent` offers the in-process
+- **Synthetic fake.** `HWLAB_SCPI_FAKE=rigol|siglent|tektronix` offers the in-process
   `internal/scpi.Fake` as device `fake-<profile>`. It speaks each profile's
   commands (1 kHz sine, 1200 points, trigger state machine, screenshots, an
   error queue) and is labelled synthetic everywhere. It exists to test the

@@ -5,8 +5,8 @@
 #
 #   HWLAB_SCPI_FAKE=rigol hwlab run --yes examples/scpi-fake.yaml     # or siglent, tektronix
 #
-# For a real instrument (UNVALIDATED: the Rigol and Siglent command sets were
-# written from public documentation and never run against hardware):
+# For a real instrument (Rigol and Siglent command sets are UNVALIDATED; the
+# Tektronix DPO2000B/DPO2024B profile has partial hardware validation):
 #
 #   export HWLAB_SCPI_HOSTS="scope=tcp://192.168.1.50"     # or serial:/dev/ttyUSB0@115200
 #   hwlab devices                                           # scpi/scope

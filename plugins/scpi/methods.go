@@ -48,7 +48,7 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 				`{"type":"object","required":["command"],"properties":{"command":{"type":"string"}}}`),
 			m(S, safe, "query_binary", "send a query whose reply is an IEEE 488.2 block; returns size, sha256, a hex preview and, up to 4 KiB, the data as base64",
 				`{"type":"object","required":["command"],"properties":{"command":{"type":"string"}}}`),
-			m(S, confirm, "command", "send a raw SCPI message that is not a query; it can change or actuate the instrument (setting, reset, output enable...); check_error reads :SYSTem:ERRor? afterwards",
+			m(S, confirm, "command", "send a raw SCPI message that is not a query; it can change or actuate the instrument (setting, reset, output enable...); check_error reads the profile's error queue afterwards",
 				`{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"check_error":{"type":"boolean"}}}`),
 
 			m(O, safe, "channels", "settings of one channel or of all channels (scale, offset, coupling, enabled, probe)", `{"type":"object","properties":{`+chProp+`}}`),

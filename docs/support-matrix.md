@@ -655,8 +655,8 @@ Code, fixtures and passing tests are not hardware validation.
 - verified:
   - IEEE 488.2 framing against an in-process simulated instrument
 - unverified:
-  - any real instrument
-  - USBTMC transport (implemented; the plugin path was not run against an instrument)
+  - any real instrument on the generic profile
+  - TCP and serial transports against a real instrument
 
 **Rigol profile**
 

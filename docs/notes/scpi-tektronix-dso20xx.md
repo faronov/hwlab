@@ -14,8 +14,9 @@ Programmer Manual*, Tektronix `077-0738-00`.
 
 Status: **phase 0 command-set and transfer-path verification only.** No profile
 implementation was added in this run. The command set below was exercised on
-the real instrument; the profile remains unvalidated until a complete capture,
-plot and measurement pass is recorded and `Validated` is flipped.
+the real instrument; the profile remained unvalidated until the capture, plot
+and measurement pass recorded in [phase 6](scpi-dpo2024b-results.md), which
+flipped `Validated`.
 
 ## Instrument identity
 

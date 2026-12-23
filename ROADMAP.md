@@ -62,7 +62,8 @@ Grouped by kind; nothing below is implemented unless stated in the milestones ab
 - 🟡 **PicoScope** — `picoscope` plugin ([ADR 0024](docs/adr/0024-picoscope.md)): block-mode contract, vendor-neutral backend seam, synthetic scope, offline waveform analysis (`hwlab waveform measure`); **no real driver and no hardware**. Streaming, rapid-block, FFT, real PicoSDK backend: not implemented
 - 🟡 **Rigol** — DS1000Z profile in the `scpi` plugin; **unvalidated, no instrument** ([ADR 0020](docs/adr/0020-generic-scpi.md)). PSU semantics not implemented
 - 🟡 **Siglent** — SDS1000X-E profile in the `scpi` plugin; **unvalidated, no instrument**. PSU semantics not implemented
-- 🟡 **Generic SCPI** — `scpi` plugin: TCP / serial / USBTMC transports, raw query/binary query/command (CONFIRM), oscilloscope semantics, acquire-and-export capture; tested against a synthetic fake only
+- 🟡 **Tektronix DPO2000B** — DPO2024B profile in the `scpi` plugin; **partially validated on one DPO2024B v1.56** (CH1-CH4 capture, waveform, screenshot, measurements); other models/options, deep memory and TIFF hardcopy unverified. PSU semantics not implemented
+- 🟡 **Generic SCPI** — `scpi` plugin: TCP / serial / USBTMC transports, raw query/binary query/command (CONFIRM), oscilloscope semantics, acquire-and-export capture; **DPO2024B hardware-partial**, other profiles and generic raw SCPI synthetic only
 
 ### Buses and protocols
 - 🟡 **UART** — `uart` plugin ([ADR 0017](docs/adr/0017-generic-uart.md)); real open + TX validated on an nRF52840 DK VCOM, RX/flow control/parity validated over a pty and fakes only

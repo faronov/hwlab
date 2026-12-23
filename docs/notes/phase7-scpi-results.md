@@ -1,9 +1,14 @@
 # Phase 7 — generic SCPI results
 
-Hardware: **none available** (no oscilloscope or other SCPI instrument on this
-host). This phase is replay/synthetic-validated only; the Rigol and Siglent
-profiles and the TCP, serial and USBTMC transports against real instruments are
-**unvalidated**.
+This note records the initial synthetic-only phase. Later hardware validation
+of the Tektronix DPO2024B profile and USBTMC transport is in
+[phase 0](scpi-tektronix-dso20xx.md) and
+[phase 6](scpi-dpo2024b-results.md).
+
+Hardware at the time of this phase: **none available** (no oscilloscope or
+other SCPI instrument on this host). This phase is replay/synthetic-validated
+only; the Rigol and Siglent profiles and the TCP, serial and USBTMC transports
+against real instruments are **unvalidated**.
 
 | Item | Result |
 |---|---|

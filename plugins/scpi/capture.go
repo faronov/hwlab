@@ -164,7 +164,7 @@ func (p *Plugin) StartCapture(ctx context.Context, req pluginsdk.CaptureRequest,
 		return nil, nil, e
 	}
 	if d.scope.P.Scopeless() {
-		return fail(status.Errorf(codes.FailedPrecondition, "%s has no oscilloscope profile (%s): captures need rigol or siglent semantics", req.DeviceID, d.scope.P.ID))
+		return fail(status.Errorf(codes.FailedPrecondition, "%s has no oscilloscope profile (%s): captures need a rigol, siglent or tektronix profile", req.DeviceID, d.scope.P.ID))
 	}
 	cs, err := parseCapture(req.Config, d.scope.Channels)
 	if err != nil {

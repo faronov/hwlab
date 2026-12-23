@@ -145,7 +145,7 @@ func Registry() []Entry {
 				Name: "generic SCPI over TCP/serial", Implementation: ImplComplete, Validation: ValSynthetic, Fixture: FixtureSynthetic,
 				Dependency: DepNative, Cgo: "no (TCP never needed cgo; serial is pure Go since the uart split)",
 				Verified:   []string{"IEEE 488.2 framing against an in-process simulated instrument"},
-				Unverified: []string{"any real instrument", "USBTMC transport (implemented; the plugin path was not run against an instrument)"},
+				Unverified: []string{"any real instrument on the generic profile", "TCP and serial transports against a real instrument"},
 			},
 			{
 				Name: "Rigol profile", Implementation: ImplPartial, Validation: ValSynthetic, Fixture: FixtureSynthetic,
