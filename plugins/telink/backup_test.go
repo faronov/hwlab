@@ -295,13 +295,12 @@ func TestScratchLayoutNeedsTheBackupAndRestoresEverything(t *testing.T) {
 	if err := errors.Join(os.WriteFile(other, orig, 0o600), os.WriteFile(other+".json", manifest, 0o600)); err != nil {
 		t.Fatal(err)
 	}
-	for _, method := range []string{"program", "erase", "restore"} {
-		args := map[string]any{"address": "0x77000", "backup": other}
-		if method == "program" {
-			args["data"] = "0102"
-		} else if method == "erase" {
-			args["length"] = float64(4096)
-		}
+	for method, args := range map[string]map[string]any{
+		"program": {"address": "0x77000", "data": "0102"},
+		"erase":   {"address": "0x77000", "length": float64(4096)},
+		"restore": {},
+	} {
+		args["backup"] = other
 		if _, err := inv(t, p, F, method, scratch(args)); status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "another board") {
 			t.Errorf("%s with the backup of another board: %v", method, err)
 		}
