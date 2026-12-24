@@ -39,7 +39,8 @@ Not verified / deliberately different:
   probing `GET_META_DATA` instead of relying on port ordering.
 - `AVERAGE_STOP` plus a drain at open is an addition for robustness against a
   device left streaming.
-- Counter bits 18–23 are not used.
+- Counter bits 18–23 are only checked for jumps ([ADR 0052](0052-what-limits-a-measurement.md));
+  how a real device counts was not verified.
 - Discovery matches USB VID `1915` / PID `c00a` (the reference matches by
   product name and port location).
 - The baud rate is 115200 (irrelevant for USB CDC; the reference uses 9600).

@@ -571,3 +571,35 @@ func TestDrainIsBounded(t *testing.T) {
 		t.Error("the supply is still on")
 	}
 }
+
+// What limits a measurement is in the result, not only in the documentation.
+func TestResultNamesTheLimits(t *testing.T) {
+	b := &bench{}
+	p := newBench(t, b)
+	open(t, p, source(nil))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c, err := startCtx(ctx, p, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := call(p, "set_voltage", map[string]any{"mv": 2500.0}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	_ = c.Wait()
+	res := c.Result()
+	all := strings.Join(res.GetWarnings(), "\n")
+	for _, want := range []string{"not calibrated", "GS0-GS4", "from 1800 to 2500 mV", "lost samples cannot be seen"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("no %q in:\n%s", want, all)
+		}
+	}
+	if v := c.(*capture).dec.VddMV; v != 2500 {
+		t.Errorf("the calibration still uses %g mV", v)
+	}
+	if res.GetClock().GetAssumedDriftPpm() != pluginsdk.AssumedDriftPPM || !strings.Contains(res.GetClock().GetNote(), "assumed") {
+		t.Errorf("clock: %v", res.GetClock())
+	}
+}

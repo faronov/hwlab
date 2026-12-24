@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/faronov/hwlab/internal/usbserial"
@@ -134,7 +135,8 @@ type device struct {
 	port      usbserial.Port
 	metadata  *protocol.Metadata
 	cfg       map[string]any
-	capturing bool // guarded by the unit
+	capturing bool     // guarded by the unit
+	cap       *capture // the running or last capture; guarded by the unit
 
 	wmu  sync.Mutex // serialises command writes
 	lost error      // why this connection takes no more commands
@@ -156,6 +158,14 @@ func (d *device) init(ctx context.Context) error {
 	md, err := readMetadata(ctx, d.port, metadataTimeout)
 	d.metadata = md
 	return err
+}
+
+// calibration says where the calibration coefficients come from.
+func calibration(md *protocol.Metadata) string {
+	if len(md.Missing) == 0 {
+		return "coefficients of the device"
+	}
+	return "not calibrated: the PPK2 reports no usable " + strings.Join(md.Missing, ", ") + "; typical values are used instead"
 }
 
 // drain discards pending input until the line is quiet, for at most
@@ -249,11 +259,16 @@ func (p *Plugin) start(ctx context.Context, u *unit, d *device, req pluginsdk.Ca
 	c.t0 = req.Clock.Now()
 	c.bound = newStartBound(writeNs, c.t0)
 	d.capturing = true
+	d.cap = c
+	if len(d.metadata.Missing) > 0 {
+		c.warn("%s", calibration(d.metadata))
+	}
+	c.source, c.supplyMV, c.followsSupply = source, opts.supplyMV, opts.vddMV == opts.supplyMV
 	c.wg.Add(1)
 	go c.run(ctx)
 	attrs := map[string]string{
 		"sample_period_ns": fmt.Sprint(protocol.SamplePeriod), "mode": string(opts.mode),
-		"vdd_mv": fmt.Sprint(opts.vddMV), "port": d.name,
+		"vdd_mv": fmt.Sprint(opts.vddMV), "port": d.name, "calibration": calibration(d.metadata),
 	}
 	return c, &pluginsdk.CaptureStart{Streams: []*pluginv1.StreamInfo{{StreamId: "current", Kind: "power", Attributes: attrs}}}, energised, nil
 }
@@ -272,17 +287,69 @@ type capture struct {
 
 	wg      sync.WaitGroup
 	err     error
-	emitted int64 // samples emitted so far
+	emitted int64  // samples decoded so far, the time base
+	kept    uint64 // samples delivered to the sink
 	events  uint64
 	limit   int64 // 0 = unbounded
+
+	source, followsSupply bool // see supplyChanged
+	supplyMV              int
+	newVddMV              atomic.Int64 // for the decoder; 0: unchanged
+
+	wmu      sync.Mutex
+	warnings []string
+}
+
+func (c *capture) warn(format string, a ...any) {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	c.warnings = append(c.warnings, fmt.Sprintf(format, a...))
+}
+
+// supplyChanged is told about a new supply voltage while the capture runs: the
+// calibration depends on it. The caller holds the unit.
+func (c *capture) supplyChanged(mv int) {
+	if !c.source || mv == c.supplyMV {
+		return
+	}
+	at := c.clock.Now()
+	if c.followsSupply {
+		c.newVddMV.Store(int64(mv))
+		c.warn("the supply changed from %d to %d mV at %.3f s of the session; the calibration follows it from about then, energy still uses the voltage given for the run", c.supplyMV, mv, float64(at)/1e9)
+	} else {
+		c.warn("the supply changed from %d to %d mV at %.3f s of the session; the calibration still uses vdd_mv", c.supplyMV, mv, float64(at)/1e9)
+	}
+	c.supplyMV = mv
+}
+
+// quality puts into words what is wrong with the samples.
+func (c *capture) quality() []string {
+	c.wmu.Lock()
+	out := append([]string(nil), c.warnings...)
+	c.wmu.Unlock()
+	q := c.dec.Quality
+	if q.BadRange > 0 {
+		out = append(out, fmt.Sprintf("%d of %d samples have an invalid range code; their current is wrong", q.BadRange, q.Samples))
+	}
+	if q.Clipped > 0 {
+		out = append(out, fmt.Sprintf("%d of %d samples are clipped: the current was beyond +/-2.147 A", q.Clipped, q.Samples))
+	}
+	switch {
+	case q.Jumps == 0:
+	case q.Jumps > q.Samples/2:
+		out = append(out, "the sample counter of the PPK2 does not advance by one per sample, so lost samples cannot be seen")
+	default:
+		out = append(out, fmt.Sprintf("the sample counter of the PPK2 jumped %d times (%d or more samples may be missing); the time axis is not corrected, so later samples may be stamped too early. The counter was not checked on hardware", q.Jumps, q.MissingLB))
+	}
+	return out
 }
 
 func (c *capture) Wait() error { c.wg.Wait(); return c.err }
 
 func (c *capture) Result() *pluginv1.StopCaptureResponse {
 	return &pluginv1.StopCaptureResponse{Stats: &pluginv1.CaptureStats{
-		Events: c.events, Samples: uint64(c.emitted), DroppedBatches: c.sink.Dropped()},
-		Clock: c.bound.clockInfo()}
+		Events: c.events, Samples: c.kept, DroppedBatches: c.sink.Dropped()},
+		Clock: c.bound.clockInfo(), Warnings: c.quality()}
 }
 
 // finish stops streaming, settles the supply and returns what had already
@@ -332,6 +399,9 @@ func (c *capture) run(ctx context.Context) {
 			break
 		}
 		arrive := c.clock.Now()
+		if mv := c.newVddMV.Swap(0); mv > 0 {
+			c.dec.VddMV = float64(mv)
+		}
 		cur, logic = c.dec.Decode(buf[:n], cur, logic)
 		c.bound.observe(arrive, c.emitted+int64(len(cur)))
 		for len(cur) >= batchSamples {
@@ -379,5 +449,6 @@ func (c *capture) emit(ctx context.Context, cur []int32, logic []uint32, block b
 		return true
 	}
 	c.events++
+	c.kept += uint64(len(cur))
 	return true
 }

@@ -2,6 +2,7 @@ package ppk2
 
 import (
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
+	"github.com/faronov/hwlab/pkg/pluginsdk"
 	"github.com/faronov/hwlab/plugins/ppk2/protocol"
 )
 
@@ -20,7 +21,8 @@ const startWindowNs = 2_000_000_000
 //
 // where W is the host time just before the write and a_j the host time at
 // which sample j was read. The stamped-minus-true error of every sample is
-// therefore within [t0 - min_j(a_j - j*T), t0 - W].
+// therefore within [t0 - min_j(a_j - j*T), t0 - W] at the start. Later samples
+// add the drift of the device clock, for which only an assumption is made.
 type startBound struct {
 	writeNs int64 // W
 	t0Ns    int64
@@ -58,7 +60,9 @@ func (b *startBound) clockInfo() *pluginv1.ClockInfo {
 		DriftPpm:     0,
 		Note: "the PPK2 has no per-sample timestamps; the start of sampling is bounded by " +
 			"the write time (late side) and by data arrival (early side), assuming the " +
-			"device clock does not drift over the first 2 s; later drift is not measured",
+			"device clock does not drift over the first 2 s; the drift is not measured but " +
+			"assumed to stay below the given ppm, which widens the bounds with time",
+		AssumedDriftPpm: pluginsdk.AssumedDriftPPM,
 	}
 	ci.ErrorMaxNs = b.t0Ns - b.writeNs
 	ci.ErrorMaxBounded = true

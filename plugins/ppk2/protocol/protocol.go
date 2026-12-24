@@ -53,6 +53,8 @@ const (
 	adcMask       = 1<<14 - 1
 	rangeShift    = 14
 	rangeMask     = 0x7
+	counterShift  = 18
+	counterMask   = 0x3F
 	logicShift    = 24
 	adcResolution = 4 // raw ADC value is multiplied by 4 before calibration
 )
@@ -125,6 +127,9 @@ func DefaultCalibration() Calibration {
 // Metadata is the parsed GET_META_DATA reply.
 type Metadata struct {
 	Calibration Calibration
+	// Missing names the coefficients that the device did not report, or not as
+	// a usable number, and that DefaultCalibration supplies: "R1", "GS0-GS4".
+	Missing []string
 	// Raw holds every "key: value" line, e.g. "Calibrated", "HW", "IA".
 	Raw map[string]string
 }
@@ -139,6 +144,7 @@ func ParseMetadata(text string) (*Metadata, error) {
 		return nil, ErrIncomplete
 	}
 	md := &Metadata{Calibration: DefaultCalibration(), Raw: map[string]string{}}
+	have := map[string]bool{}
 	sc := bufio.NewScanner(strings.NewReader(text))
 	for sc.Scan() {
 		k, v, ok := strings.Cut(strings.TrimSpace(sc.Text()), ": ")
@@ -176,12 +182,31 @@ func ParseMetadata(text string) (*Metadata, error) {
 		if err != nil {
 			return nil, fmt.Errorf("ppk2: metadata %s: %w", k, err)
 		}
-		if dst == &md.Calibration.R && f == 0 {
+		if math.IsNaN(f) || math.IsInf(f, 0) || dst == &md.Calibration.R && f <= 0 {
 			continue // some devices report a bogus zero resistor
 		}
 		dst[idx] = f
+		have[k] = true
 	}
+	md.Missing = missing(have)
 	return md, sc.Err()
+}
+
+func missing(have map[string]bool) []string {
+	var out []string
+	for _, name := range []string{"R", "GS", "GI", "O", "S", "I", "UG"} {
+		var absent []string
+		for i := range numRanges {
+			if k := name + strconv.Itoa(i); !have[k] {
+				absent = append(absent, k)
+			}
+		}
+		if len(absent) == numRanges {
+			absent = []string{absent[0] + "-" + absent[numRanges-1]}
+		}
+		out = append(out, absent...)
+	}
+	return out
 }
 
 // Decoder converts the raw sample stream into current and logic samples. It
@@ -192,8 +217,23 @@ type Decoder struct {
 	// VddMV is the supply voltage used by the calibration's S term.
 	VddMV float64
 
+	// Quality counts what is wrong with the samples decoded so far.
+	Quality Quality
+
 	rem  [SampleSize]byte
 	nrem int
+	last uint32 // sample counter of the previous sample
+}
+
+// Quality describes the samples of a stream. The sample counter is a 6-bit
+// field that is documented to count samples; that it does was not checked on a
+// device, so jumps are only counted.
+type Quality struct {
+	Samples   uint64
+	BadRange  uint64 // range codes that do not exist
+	Clipped   uint64 // currents beyond what an int32 of nanoamps holds
+	Jumps     uint64 // the counter did not advance by one
+	MissingLB uint64 // samples missing at these jumps, modulo 64 each
 }
 
 // Reset drops any buffered partial sample.
@@ -227,12 +267,27 @@ func le32(b []byte) uint32 {
 }
 
 func (d *Decoder) convert(raw uint32) (int32, uint32) {
-	rng := min(int(raw>>rangeShift)&rangeMask, numRanges-1)
+	q := &d.Quality
+	n := raw >> counterShift & counterMask
+	if step := (n - d.last) & counterMask; q.Samples > 0 && step != 1 {
+		q.Jumps++
+		q.MissingLB += uint64((step - 1) & counterMask)
+	}
+	d.last = n
+	q.Samples++
+	rng := int(raw>>rangeShift) & rangeMask
+	if rng >= numRanges {
+		q.BadRange++
+		rng = numRanges - 1
+	}
 	adc := float64(raw&adcMask) * adcResolution
 	c := &d.Cal
 	amps := (adc - c.O[rng]) * (adcMult / c.R[rng])
 	amps = c.UG[rng] * (amps*(c.GS[rng]*amps+c.GI[rng]) + (c.S[rng]*d.VddMV/1000 + c.I[rng]))
 	na := math.Round(amps * 1e9)
-	na = math.Max(math.MinInt32, math.Min(math.MaxInt32, na))
+	if na < math.MinInt32 || na > math.MaxInt32 {
+		q.Clipped++
+		na = math.Max(math.MinInt32, math.Min(math.MaxInt32, na))
+	}
 	return int32(na), raw >> logicShift
 }

@@ -304,6 +304,7 @@ func (p *Plugin) Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (_ *pl
 		for k, v := range d.metadata.Raw {
 			res[k] = v
 		}
+		res["calibration"] = calibration(d.metadata)
 	case pluginv1.CapPowerSource + ".set_voltage":
 		mv, ok := toInt(args["mv"])
 		if !ok || mv < protocol.VddMinMV || mv > protocol.VddMaxMV {
@@ -311,6 +312,9 @@ func (p *Plugin) Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (_ *pl
 		}
 		if err := p.setVoltage(ctx, u, d, mv); err != nil {
 			return nil, err
+		}
+		if d.capturing {
+			d.cap.supplyChanged(mv)
 		}
 		res["mv"] = mv
 	case pluginv1.CapPowerSource + ".set_dut_power":

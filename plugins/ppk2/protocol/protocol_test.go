@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -113,4 +114,42 @@ func FuzzDecode(f *testing.F) {
 			t.Fatalf("got %d samples from %d bytes", len(cur), len(b))
 		}
 	})
+}
+
+func TestMissingCoefficientsAreNamed(t *testing.T) {
+	md, err := ParseMetadata("R0: 1000\nR1: 0\nR2: NaN\nR3: 1\nR4: 0.05\nGS0: 1\nGS1: 1\nGS2: 1\nGS3: 1\nGS4: 1\nEND\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(md.Missing, " "); got != "R1 R2 GI0-GI4 O0-O4 S0-S4 I0-I4 UG0-UG4" {
+		t.Errorf("missing: %s", got)
+	}
+	if md.Calibration.R[2] != DefaultCalibration().R[2] {
+		t.Errorf("R2 = %v", md.Calibration.R[2])
+	}
+}
+
+func TestDecoderCountsBadSamples(t *testing.T) {
+	d := &Decoder{Cal: DefaultCalibration(), VddMV: 3300}
+	var b []byte
+	for i := range 200 {
+		n := uint32(i)
+		if i >= 100 {
+			n += 5 // five samples are missing
+		}
+		adc, rng := uint32(10), uint32(0)
+		switch i {
+		case 7:
+			rng = 6
+		case 9:
+			adc, rng = adcMask, 4 // beyond 2.147 A with these coefficients
+		}
+		s := rawSample(adc, rng, 0)
+		s[2] |= byte(n&counterMask) << (counterShift - 16)
+		b = append(b, s...)
+	}
+	d.Decode(b, nil, nil)
+	if want := (Quality{Samples: 200, BadRange: 1, Clipped: 1, Jumps: 1, MissingLB: 5}); d.Quality != want {
+		t.Errorf("%+v, want %+v", d.Quality, want)
+	}
 }
