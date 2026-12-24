@@ -181,17 +181,27 @@ func TestCommandCheckError(t *testing.T) {
 	for _, prof := range []string{"generic", "rigol", "tektronix"} {
 		t.Run(prof, func(t *testing.T) {
 			p, _, id := fakePlugin(t, prof)
-			r, err := invoke(t, p, id, pluginv1.CapSCPI, "command", map[string]any{"command": ":BOGUS 1", "check_error": true})
-			if err != nil {
+			// A rejected command is a failed step, or the next one switches the
+			// output on with the old voltage.
+			_, err := invoke(t, p, id, pluginv1.CapSCPI, "command", map[string]any{"command": ":BOGUS 1", "check_error": true})
+			want := "-113 "
+			if prof == "tektronix" {
+				want = "113 "
+			}
+			if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "rejected") || !strings.Contains(err.Error(), want) {
+				t.Fatalf("rejected command: %v", err)
+			}
+			// An error that was there before does not count against a good one.
+			if _, err := invoke(t, p, id, pluginv1.CapSCPI, "command", map[string]any{"command": ":BOGUS 2"}); err != nil {
 				t.Fatal(err)
 			}
-			eq, ok := r["error_queue"].(map[string]any)
-			want := float64(-113)
-			if prof == "tektronix" {
-				want = 113
+			good := map[string]string{"rigol": ":STOP", "tektronix": ":ACQuire:STATE STOP"}[prof]
+			if good == "" {
+				return // the generic fake knows no setting
 			}
-			if !ok || eq["code"] != want {
-				t.Fatalf("error_queue = %v (result %v)", r["error_queue"], r)
+			r, err := invoke(t, p, id, pluginv1.CapSCPI, "command", map[string]any{"command": good, "check_error": true})
+			if err != nil || len(r["earlier_errors"].([]any)) != 1 {
+				t.Errorf("good command: %v %v", r, err)
 			}
 		})
 	}
@@ -715,7 +725,9 @@ func TestOpenDeviceKeepsOldOnContextCancel(t *testing.T) {
 	_ = p.CloseDevice(context.Background(), id)
 }
 
-func TestCloseDeviceKeepsDeviceOnContextCancel(t *testing.T) {
+// The device leaves at once and its node is released when the operation ends,
+// not only when somebody opens or closes it again.
+func TestCloseOfABusyDevice(t *testing.T) {
 	p, _, o, id := exclusivePlugin(t, "rigol")
 	if err := p.OpenDevice(context.Background(), id, nil); err != nil {
 		t.Fatal(err)
@@ -730,18 +742,17 @@ func TestCloseDeviceKeepsDeviceOnContextCancel(t *testing.T) {
 	if status.Code(err) != codes.DeadlineExceeded {
 		t.Fatalf("err = %v, want DeadlineExceeded", err)
 	}
-	if p.device(id) != d {
-		t.Fatal("device was removed after a cancelled close")
+	if p.device(id) != nil {
+		t.Fatal("device still in map after close")
 	}
 	if open, opened, closed := o.stats(); open != 1 || opened != 1 || closed != 0 {
 		t.Fatalf("exclusive open state: open=%d opened=%d closed=%d", open, opened, closed)
 	}
 	d.op.Unlock()
-	if err := p.CloseDevice(context.Background(), id); err != nil {
-		t.Fatal(err)
-	}
-	if p.device(id) != nil {
-		t.Fatal("device still in map after close")
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		if open, _, _ := o.stats(); open == 0 {
+			break
+		}
 	}
 	if open, opened, closed := o.stats(); open != 0 || opened != 1 || closed != 1 {
 		t.Fatalf("after close: open=%d opened=%d closed=%d", open, opened, closed)
@@ -1112,6 +1123,52 @@ func TestCaptureCancelDuringTriggerWait(t *testing.T) {
 	}
 	if n := len(sink.Drain()); n != 0 {
 		t.Errorf("%d events after cancel", n)
+	}
+	// The scope must not go on waiting for a trigger nobody asks for any more.
+	if log := f.Log(); !strings.EqualFold(log[len(log)-1], ":STOP") {
+		t.Errorf("last command %q, want :STOP", log[len(log)-1])
+	}
+}
+
+// Arming a real instrument asks for the confirmation that acquire asks for.
+func TestSingleTriggerNeedsConfirmation(t *testing.T) {
+	p, _, fakeID := fakePlugin(t, "rigol")
+	for _, c := range []struct {
+		id, trigger string
+		danger      bool
+	}{{"lab", "single", true}, {"lab", "none", false}, {fakeID, "single", false}} {
+		pc, err := p.PrepareConfig(context.Background(), c.id, map[string]any{"trigger": c.trigger}, pluginv1.ConfigUse_CONFIG_USE_CAPTURE)
+		if err != nil || (len(pc.Dangers) > 0) != c.danger {
+			t.Errorf("%s %s: %v %v", c.id, c.trigger, pc, err)
+		}
+	}
+}
+
+func TestInstrumentNamesAreUnique(t *testing.T) {
+	t.Setenv(FakeEnv, "rigol")
+	for hosts, want := range map[string]string{
+		"fake-rigol=tcp://192.0.2.1":          "synthetic",
+		"a=tcp://192.0.2.1,a=tcp://192.0.2.2": "two instruments",
+	} {
+		t.Setenv(HostsEnv, hosts)
+		if _, err := New().ListDevices(context.Background()); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", hosts, err)
+		}
+	}
+}
+
+// Another caller that waits for a slow open can give up.
+func TestWaitForASlowOpenCanBeCancelled(t *testing.T) {
+	p, _, id := fakePlugin(t, "rigol")
+	life := p.lifecycle(id)
+	if err := life.Lock(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer life.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, _, err := p.lease(ctx, id, nil); status.Code(err) != codes.DeadlineExceeded {
+		t.Errorf("%v", err)
 	}
 }
 

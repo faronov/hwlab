@@ -58,7 +58,7 @@ type Plugin struct {
 	// life serialises open/close and transient connection establishment per
 	// device id. It is separate from dev.op, which serialises instrument
 	// operations on an already open device.
-	life map[string]*sync.Mutex
+	life map[string]*opLock
 }
 
 type device struct {
@@ -114,9 +114,21 @@ func New() *Plugin {
 	}
 	list := func() ([]Entry, error) {
 		es := parseHosts(os.Getenv(HostsEnv))
+		for _, e := range es {
+			if strings.HasPrefix(e.ID, "fake-") {
+				return nil, fmt.Errorf("%s: %q: names that start with fake- belong to the synthetic instruments, choose another one", HostsEnv, e.ID)
+			}
+		}
 		es = append(es, usbtmcEntries()...)
 		if fake != nil {
 			es = append(es, Entry{ID: fakeID, Source: "fake", Fake: fake})
+		}
+		seen := map[string]bool{}
+		for _, e := range es {
+			if seen[e.ID] {
+				return nil, fmt.Errorf("%s: two instruments are named %q", HostsEnv, e.ID)
+			}
+			seen[e.ID] = true
 		}
 		return es, nil
 	}
@@ -125,7 +137,7 @@ func New() *Plugin {
 
 // NewWith injects instrument enumeration and connection.
 func NewWith(l Lister, o Opener) *Plugin {
-	return &Plugin{list: l, open: o, devs: map[string]*device{}, life: map[string]*sync.Mutex{}}
+	return &Plugin{list: l, open: o, devs: map[string]*device{}, life: map[string]*opLock{}}
 }
 
 func defaultOpen(e Entry, timeout time.Duration) (scpi.Transport, error) {
@@ -201,6 +213,9 @@ func (s *serialTransport) Read(p []byte, timeout time.Duration) (int, error) {
 	return n, err
 }
 
+// Drain implements scpi.Drainer.
+func (s *serialTransport) Drain() { scpi.DrainStream(s.Read) }
+
 func (s *serialTransport) Close() error     { return s.port.Close() }
 func (s *serialTransport) Describe() string { return s.desc }
 
@@ -253,12 +268,12 @@ func (p *Plugin) device(id string) *device {
 	return p.devs[id]
 }
 
-func (p *Plugin) lifecycle(id string) *sync.Mutex {
+func (p *Plugin) lifecycle(id string) *opLock {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	l := p.life[id]
 	if l == nil {
-		l = &sync.Mutex{}
+		l = newOpLock()
 		p.life[id] = l
 	}
 	return l
@@ -329,7 +344,9 @@ func (p *Plugin) OpenDevice(ctx context.Context, id string, cfg map[string]any) 
 		}
 	}
 	life := p.lifecycle(id)
-	life.Lock()
+	if err := life.Lock(ctx); err != nil {
+		return status.FromContextError(err).Err()
+	}
 	defer life.Unlock()
 
 	// Close an existing transport before opening its replacement: the USBTMC
@@ -361,36 +378,41 @@ func (p *Plugin) OpenDevice(ctx context.Context, id string, cfg map[string]any) 
 	return nil
 }
 
-// CloseDevice implements pluginsdk.Plugin.
+// CloseDevice implements pluginsdk.Plugin. A device that is busy until ctx ends
+// is closed as soon as its operation does.
 func (p *Plugin) CloseDevice(ctx context.Context, id string) error {
 	life := p.lifecycle(id)
-	life.Lock()
+	if err := life.Lock(ctx); err != nil {
+		return status.FromContextError(err).Err()
+	}
 	defer life.Unlock()
 
 	p.mu.Lock()
 	d := p.devs[id]
+	delete(p.devs, id)
 	p.mu.Unlock()
 	if d == nil {
 		return nil
 	}
 	if err := d.op.Lock(ctx); err != nil {
-		return status.FromContextError(err).Err()
+		go func() {
+			_ = d.op.Lock(context.Background())
+			defer d.op.Unlock()
+			_ = d.inst.Close()
+		}()
+		return status.Errorf(status.FromContextError(err).Code(), "%s is still busy; it is closed when its operation ends", id)
 	}
 	defer d.op.Unlock()
-	err := d.inst.Close()
-	p.mu.Lock()
-	if p.devs[id] == d {
-		delete(p.devs, id)
-	}
-	p.mu.Unlock()
-	return err
+	return d.inst.Close()
 }
 
 // lease returns the open device, or opens one for the duration of a single
 // call so that `hwlab invoke` works without a prior open.
-func (p *Plugin) lease(id string, cfg map[string]any) (*device, func(), error) {
+func (p *Plugin) lease(ctx context.Context, id string, cfg map[string]any) (*device, func(), error) {
 	life := p.lifecycle(id)
-	life.Lock()
+	if err := life.Lock(ctx); err != nil {
+		return nil, nil, status.FromContextError(err).Err()
+	}
 	defer life.Unlock()
 	if d := p.device(id); d != nil {
 		return d, func() {}, nil

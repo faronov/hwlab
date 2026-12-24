@@ -24,7 +24,7 @@ const (
 func lockUSBTMC(f *os.File) error {
 	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		if errors.Is(err, unix.EWOULDBLOCK) {
-			return errors.New("device is in use by another process")
+			return errNodeInUse
 		}
 		return err
 	}

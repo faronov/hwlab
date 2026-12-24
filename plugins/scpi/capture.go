@@ -126,6 +126,23 @@ func parseCapture(cfg map[string]any, nch int) (capSettings, error) {
 	return cs, nil
 }
 
+// PrepareConfig implements pluginsdk.ConfigPreparer: a capture that arms the
+// instrument needs the confirmation that Oscilloscope.acquire needs.
+func (p *Plugin) PrepareConfig(_ context.Context, id string, cfg map[string]any, use pluginv1.ConfigUse) (*pluginsdk.PreparedConfig, error) {
+	out := &pluginsdk.PreparedConfig{Config: cfg}
+	if t, _ := cfg["trigger"].(string); t != "single" || use != pluginv1.ConfigUse_CONFIG_USE_CAPTURE {
+		return out, nil
+	}
+	e, err := p.find(id)
+	if err != nil {
+		return nil, err
+	}
+	if e.Fake == nil {
+		out.Dangers = append(out.Dangers, &pluginv1.ConfigDanger{Key: "trigger", Description: "ends the running acquisition of the instrument and arms it for a single trigger"})
+	}
+	return out, nil
+}
+
 // capture is one acquire-and-export run: the instrument is armed (optionally),
 // each channel's waveform is transferred, and the result becomes analog events
 // plus CSV artifacts. Like Saleae it is capture/export oriented, not a live
@@ -155,7 +172,7 @@ func (c *capture) fail(err error) {
 
 // StartCapture implements pluginsdk.Plugin.
 func (p *Plugin) StartCapture(ctx context.Context, req pluginsdk.CaptureRequest, sink *pluginsdk.Sink) (pluginsdk.Capture, *pluginsdk.CaptureStart, error) {
-	d, release, err := p.lease(req.DeviceID, req.Config)
+	d, release, err := p.lease(ctx, req.DeviceID, req.Config)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -264,15 +281,23 @@ func (c *capture) run(ctx context.Context) {
 		}
 	}
 	if c.cs.trigger == "single" {
+		wasRunning := false
 		if err := c.withOp(ctx, func() error {
+			if st, _, err := sc.TriggerState(); err != nil {
+				return err
+			} else if st != "stopped" && st != "unknown" {
+				wasRunning = true
+			}
 			_, err := sc.Acquire("single")
 			return err
 		}); err != nil {
 			c.fail(fmt.Errorf("arm: %w", err))
+			c.disarm(wasRunning)
 			return
 		}
 		if _, triggerAt, sawTrigger, err := c.waitDone(ctx, c.cs.trigWait, pollEvery); err != nil {
 			c.fail(err)
+			c.disarm(wasRunning)
 			return
 		} else if sawTrigger {
 			ref = triggerAt
@@ -301,6 +326,22 @@ func (c *capture) run(ctx context.Context) {
 		if err := c.shot(ctx); err != nil {
 			c.fail(fmt.Errorf("screenshot: %w", err))
 		}
+	}
+}
+
+// disarm ends an acquisition that did not complete, so that the instrument does
+// not go on waiting for a trigger, and lets one that was running before run on.
+func (c *capture) disarm(wasRunning bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), restoreTimeout)
+	defer cancel()
+	if err := c.withOp(ctx, func() error {
+		if _, err := c.dev.scope.Acquire("stop"); err != nil || !wasRunning {
+			return err
+		}
+		_, err := c.dev.scope.Acquire("run")
+		return err
+	}); err != nil {
+		c.fail(fmt.Errorf("the instrument may still wait for a trigger, stopping it failed: %w", err))
 	}
 }
 

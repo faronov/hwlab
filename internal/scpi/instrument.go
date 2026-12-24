@@ -16,7 +16,9 @@ const (
 	// MaxBlock bounds one binary block; larger replies are refused.
 	MaxBlock = 64 << 20
 	maxLine  = 1 << 20
-	maxScan  = 32
+	// maxTransfer bounds one reply that keeps arriving, however slowly.
+	maxTransfer = 5 * time.Minute
+	maxScan     = 32
 )
 
 // Instrument is one SCPI endpoint. Calls are serialised, so concurrent users
@@ -32,6 +34,25 @@ type Instrument struct {
 	// pendingTerm is set when a binary block's trailing newline did not
 	// arrive in time; the next reply strips a leading terminator if it does.
 	pendingTerm bool
+	// limit ends the reply that is being read, whatever arrives.
+	limit time.Time
+	// late is set when a reply was given up: the rest of it can still arrive
+	// and must not be taken for the next one.
+	late bool
+}
+
+// errReply is a reply that breaks its own format; the rest is still coming.
+type errReply struct{ error }
+
+func badReply(format string, a ...any) error { return errReply{fmt.Errorf(format, a...)} }
+
+// giveUp is called when a reply failed.
+func (i *Instrument) giveUp(err error) {
+	i.buf, i.late = nil, true
+	var bad errReply
+	if errors.As(err, &bad) { // the transport saw nothing wrong
+		i.recoverTransport()
+	}
 }
 
 // NewInstrument wraps a transport. The instrument owns it from now on.
@@ -120,6 +141,10 @@ func (i *Instrument) send(cmd string) error {
 		i.stale += len(i.buf)
 		i.buf = i.buf[:0]
 	}
+	if d, ok := i.t.(Drainer); ok && i.late {
+		d.Drain()
+	}
+	i.late, i.limit = false, time.Now().Add(maxTransfer)
 	return i.t.Write([]byte(strings.TrimRight(cmd, " ") + "\n"))
 }
 
@@ -139,6 +164,7 @@ func (i *Instrument) Query(cmd string) (string, error) {
 	}
 	line, err := i.readLine(time.Now().Add(i.Timeout))
 	if err != nil {
+		i.giveUp(err)
 		return "", fmt.Errorf("%s: %w", strings.TrimSpace(cmd), err)
 	}
 	return strings.TrimSpace(line), nil
@@ -156,6 +182,7 @@ func (i *Instrument) QueryBinary(cmd string) (data []byte, prefix string, err er
 	deadline := time.Now().Add(i.Timeout)
 	data, prefix, err = i.readBlock(&deadline)
 	if err != nil {
+		i.giveUp(err)
 		return nil, "", fmt.Errorf("%s: %w", strings.TrimSpace(cmd), err)
 	}
 	return data, prefix, nil
@@ -277,7 +304,7 @@ func (i *Instrument) fill(deadline time.Time) ([]byte, error) {
 
 // pull reads one chunk from the transport.
 func (i *Instrument) pull(deadline time.Time) ([]byte, error) {
-	left := time.Until(deadline)
+	left := min(time.Until(deadline), time.Until(i.limit))
 	if left <= 0 {
 		// The deadline expired between chunks, so no transport Read ran and
 		// its own timeout recovery could not either. Reset the transfer so
@@ -342,7 +369,7 @@ func (i *Instrument) readLineWith(next func() error) (string, error) {
 				return strings.TrimRight(line, "\r"), nil
 			}
 			if len(i.buf) > maxLine {
-				return "", errors.New("reply line exceeds 1 MiB without a terminator")
+				return "", badReply("reply line exceeds 1 MiB without a terminator")
 			}
 		}
 		if err := next(); err != nil {
@@ -358,10 +385,10 @@ func (i *Instrument) readBlock(deadline *time.Time) ([]byte, string, error) {
 				break
 			}
 			if len(i.buf) > maxScan {
-				return nil, "", fmt.Errorf("reply is not a binary block (no \"#\" in the first %d bytes: %q)", maxScan, printable(i.buf))
+				return nil, "", badReply("reply is not a binary block (no \"#\" in the first %d bytes: %q)", maxScan, printable(i.buf))
 			}
 			if k := bytes.IndexByte(i.buf, '\n'); k >= 0 {
-				return nil, "", fmt.Errorf("reply is not a binary block: %q", printable(i.buf[:k]))
+				return nil, "", badReply("reply is not a binary block: %q", printable(i.buf[:k]))
 			}
 		}
 		if err := i.moreUntil(deadline); err != nil {
@@ -381,7 +408,7 @@ func (i *Instrument) readBlock(deadline *time.Time) ([]byte, string, error) {
 		return []byte(line), prefix, err
 	}
 	if nd < '1' || nd > '9' {
-		return nil, "", fmt.Errorf("binary block header: bad digit count %q", nd)
+		return nil, "", badReply("binary block header: bad digit count %q", nd)
 	}
 	digits := int(nd - '0')
 	if err := i.needUntil(digits, deadline); err != nil {
@@ -389,10 +416,10 @@ func (i *Instrument) readBlock(deadline *time.Time) ([]byte, string, error) {
 	}
 	size, err := strconv.Atoi(string(i.buf[:digits]))
 	if err != nil || size < 0 {
-		return nil, "", fmt.Errorf("binary block header: bad length %q", printable(i.buf[:digits]))
+		return nil, "", badReply("binary block header: bad length %q", printable(i.buf[:digits]))
 	}
 	if size > MaxBlock {
-		return nil, "", fmt.Errorf("binary block of %d bytes exceeds the %d byte limit", size, MaxBlock)
+		return nil, "", badReply("binary block of %d bytes exceeds the %d byte limit", size, MaxBlock)
 	}
 	i.buf = i.buf[digits:]
 	if err := i.needUntil(size, deadline); err != nil {
@@ -568,10 +595,7 @@ func (i *Instrument) ErrorQueueOf(pre, query string, ok func(code int, msg strin
 	if err != nil {
 		return 0, "", err
 	}
-	events, okParse := parseErrorEvents(reply)
-	if !okParse {
-		return 0, strings.TrimSpace(reply), fmt.Errorf("unparseable error queue reply %q", reply)
-	}
+	events, complete := parseErrorEvents(reply)
 	if ok == nil {
 		ok = func(code int, _ string) bool { return code == 0 }
 	}
@@ -579,6 +603,9 @@ func (i *Instrument) ErrorQueueOf(pre, query string, ok func(code int, msg strin
 		if !ok(e.code, e.msg) {
 			return e.code, e.msg, nil
 		}
+	}
+	if !complete || len(events) == 0 {
+		return 0, strings.TrimSpace(reply), fmt.Errorf("unparseable error queue reply %q", reply)
 	}
 	return 0, events[0].msg, nil
 }
@@ -589,12 +616,13 @@ type errorEvent struct {
 }
 
 // parseErrorEvents reads the code,"message" pairs of an error or event queue
-// reply. It returns false when the reply holds no pair at all. A quoted
+// reply. complete is false when the reply holds no pair at all or ends in
+// something else; the pairs before that are returned all the same. A quoted
 // message may contain commas and doubled quotes ("" for one literal quote);
 // unquoted messages may contain commas (a comma followed by another numeric
 // code and comma starts the next pair); a bare code is accepted with an empty
 // message (some instruments answer 0 for an empty queue).
-func parseErrorEvents(s string) ([]errorEvent, bool) {
+func parseErrorEvents(s string) (events []errorEvent, complete bool) {
 	var out []errorEvent
 	for {
 		s = strings.TrimLeft(s, " \t\r\n,")
@@ -610,11 +638,11 @@ func parseErrorEvents(s string) ([]errorEvent, bool) {
 			n++
 		}
 		if n == start {
-			return nil, false
+			return out, false
 		}
 		code, err := strconv.Atoi(s[:n])
 		if err != nil {
-			return nil, false
+			return out, false
 		}
 		s = strings.TrimLeft(s[n:], " \t")
 		if s == "" {
@@ -627,7 +655,7 @@ func parseErrorEvents(s string) ([]errorEvent, bool) {
 			continue
 		}
 		if s[0] != ',' {
-			return nil, false
+			return out, false
 		}
 		s = strings.TrimLeft(s[1:], " \t")
 		if s == "" || s[0] == '\r' || s[0] == '\n' {
@@ -640,7 +668,7 @@ func parseErrorEvents(s string) ([]errorEvent, bool) {
 		if s[0] == '"' {
 			msg, rest, ok := parseQuotedMessage(s[1:])
 			if !ok {
-				return nil, false
+				return out, false
 			}
 			out = append(out, errorEvent{code, msg})
 			rest = strings.TrimLeft(rest, " \t")
@@ -648,7 +676,7 @@ func parseErrorEvents(s string) ([]errorEvent, bool) {
 				return out, true
 			}
 			if rest[0] != ',' && rest[0] != '\r' && rest[0] != '\n' {
-				return nil, false
+				return out, false
 			}
 			s = rest[1:]
 			continue

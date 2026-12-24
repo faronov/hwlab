@@ -12,7 +12,7 @@
 #   hwlab devices                                           # scpi/scope
 #   hwlab invoke scpi/scope SCPI.identify
 #
-# and replace `device:` with scope. A capture is acquire-and-export, like
+# and replace `device:` with scope; arming it (`trigger: single`) needs --yes. A capture is acquire-and-export, like
 # Saleae: it never streams. `trigger: single` arms the instrument and waits for
 # a real trigger; `none` reads whatever the instrument currently holds.
 name: scpi-fake

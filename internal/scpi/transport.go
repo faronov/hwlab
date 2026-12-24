@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -34,6 +35,27 @@ type Transport interface {
 // recovery cannot.
 type Recoverer interface {
 	Recover() error
+}
+
+// Drainer is implemented by byte streams (TCP, serial), on which the rest of a
+// reply that was given up can still arrive. Instrument drains them before the
+// next command.
+type Drainer interface {
+	Drain()
+}
+
+// drainLimit bounds a drain, also when the instrument never falls silent.
+const drainLimit = 500 * time.Millisecond
+
+// DrainStream discards input until it pauses for a moment.
+func DrainStream(read func(p []byte, timeout time.Duration) (int, error)) {
+	const idle = 50 * time.Millisecond
+	buf := make([]byte, 8<<10)
+	for limit := time.Now().Add(drainLimit); time.Now().Before(limit); {
+		if n, err := read(buf, idle); err != nil || n == 0 {
+			return
+		}
+	}
 }
 
 // DefaultPort is the raw SCPI socket port of LAN instruments.
@@ -142,28 +164,15 @@ func (t *tcpTransport) Read(p []byte, timeout time.Duration) (int, error) {
 func (t *tcpTransport) Close() error     { return t.c.Close() }
 func (t *tcpTransport) Describe() string { return t.desc }
 
-// Recover drains reply bytes left on the socket after an interrupted query so
-// the next command does not read them as its reply. It stops after a short idle
-// or a bounded number of bytes; any read error ends the drain.
-func (t *tcpTransport) Recover() error {
-	const (
-		idle = 50 * time.Millisecond
-		max  = 1 << 20
-	)
-	buf := make([]byte, 8<<10)
-	for drained := 0; drained < max; {
-		_ = t.c.SetReadDeadline(time.Now().Add(idle))
-		n, err := t.c.Read(buf)
-		drained += n
-		if err != nil {
-			return nil
-		}
-	}
-	return nil
-}
+// Drain implements Drainer.
+func (t *tcpTransport) Drain() { DrainStream(t.Read) }
+
+// Recover discards what is left of an interrupted reply.
+func (t *tcpTransport) Recover() error { t.Drain(); return nil }
 
 type fileTransport struct {
 	f        *os.File
+	path     string
 	desc     string
 	chunkGap time.Duration
 }
@@ -202,10 +211,19 @@ func OpenUSBTMC(path string) (Transport, error) {
 	}
 	if err := lockUSBTMC(f); err != nil {
 		_ = f.Close()
+		if _, ours := openNodes.Load(path); ours && errors.Is(err, errNodeInUse) {
+			err = errors.New("this hwlab plugin still has the device open: an earlier operation has not ended yet")
+		}
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	return &fileTransport{f: f, desc: "usbtmc:" + path, chunkGap: gap}, nil
+	openNodes.Store(path, true)
+	return &fileTransport{f: f, path: path, desc: "usbtmc:" + path, chunkGap: gap}, nil
 }
+
+// openNodes holds the usbtmc nodes that this process has locked.
+var openNodes sync.Map
+
+var errNodeInUse = errors.New("device is in use by another process")
 
 func (t *fileTransport) Write(p []byte) error {
 	_, err := t.f.Write(p)
@@ -254,7 +272,10 @@ func (t *fileTransport) Read(p []byte, timeout time.Duration) (int, error) {
 	return 0, err
 }
 
-func (t *fileTransport) Close() error     { return t.f.Close() }
+func (t *fileTransport) Close() error {
+	openNodes.Delete(t.path)
+	return t.f.Close()
+}
 func (t *fileTransport) Describe() string { return t.desc }
 
 // Recover resets an interrupted USBTMC transfer so the next command starts

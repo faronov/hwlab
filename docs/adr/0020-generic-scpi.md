@@ -90,3 +90,18 @@ docs/notes/scpi-dpo2024b-results.md).
   deep memory) are not implemented.
 - A PicoScope will not use SCPI; it will share the `AnalogCapture` stream and
   CSV/analog-event conventions, not the `Oscilloscope` command layer.
+
+## Since 2026-12
+
+- `SCPI.command` with `check_error: true` fails when the instrument rejects the
+  command or its error queue cannot be read, so that an experiment stops before
+  it switches an output on with the old setting. Errors that were in the queue
+  before are read first (`earlier_errors`) and do not count. hwlab still has no
+  power supply model: no limits, no readback, no automatic switch-off.
+- `trigger: single` of a capture needs confirmation on a real instrument, and an
+  acquisition that did not complete is stopped.
+- Names that start with `fake-` are reserved for the synthetic instruments, and a
+  name can stand for one instrument only.
+- The rest of a reply that was given up (timeout, malformed or oversized block) is
+  discarded before the next command; a reply ends after 5 minutes at the latest.
+- A device that is busy when it is closed is closed when its operation ends.

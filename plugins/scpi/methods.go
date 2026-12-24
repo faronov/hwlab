@@ -48,7 +48,7 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 				`{"type":"object","required":["command"],"properties":{"command":{"type":"string"}}}`),
 			m(S, safe, "query_binary", "send a query whose reply is an IEEE 488.2 block; returns size, sha256, a hex preview and, up to 4 KiB, the data as base64",
 				`{"type":"object","required":["command"],"properties":{"command":{"type":"string"}}}`),
-			m(S, confirm, "command", "send a raw SCPI message that is not a query; it can change or actuate the instrument (setting, reset, output enable...); check_error reads the profile's error queue afterwards",
+			m(S, confirm, "command", "send a raw SCPI message that is not a query; it can change or actuate the instrument (setting, reset, output enable...); check_error empties the error queue first (earlier_errors) and fails the call when the instrument rejects the command or its queue cannot be read",
 				`{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"check_error":{"type":"boolean"}}}`),
 
 			m(O, safe, "channels", "settings of one channel or of all channels (scale, offset, coupling, enabled, probe)", `{"type":"object","properties":{`+chProp+`}}`),
@@ -165,7 +165,7 @@ func (p *Plugin) Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (*plug
 	if args == nil {
 		args = map[string]any{}
 	}
-	d, release, err := p.lease(req.GetDeviceId(), nil)
+	d, release, err := p.lease(ctx, req.GetDeviceId(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -309,21 +309,48 @@ func (d *device) command(a map[string]any) (map[string]any, error) {
 	if scpi.IsQuery(c) {
 		return nil, status.Errorf(codes.InvalidArgument, "%q is a query: use SCPI.query", c)
 	}
+	res := map[string]any{"command": c, "sent": true}
+	check := chk != nil && *chk
+	if check {
+		earlier, err := d.clearErrors()
+		if err != nil {
+			return nil, status.Errorf(codes.FailedPrecondition, "%q was not sent: its result could not be checked, the error queue is unreadable: %v", c, err)
+		}
+		if len(earlier) > 0 {
+			res["earlier_errors"] = strs(earlier)
+		}
+	}
 	if err := d.inst.Command(c); err != nil {
 		return nil, err
 	}
-	res := map[string]any{"command": c, "sent": true}
-	if chk != nil && *chk {
-		code, msg, qerr := d.scope.ErrorQueue()
+	if check {
+		code, msg, err := d.scope.ErrorQueue()
 		switch {
-		case qerr != nil:
-			res["error_queue"] = "unavailable: " + qerr.Error()
-		default:
-			res["error_queue"] = map[string]any{"code": float64(code), "message": msg}
+		case err != nil:
+			return nil, status.Errorf(codes.Unknown, "%q was sent, but whether the instrument accepted it is unknown, the error queue is unreadable: %v", c, err)
+		case code != 0:
+			return nil, status.Errorf(codes.FailedPrecondition, "the instrument rejected %q: %d %s", c, code, msg)
 		}
+		res["error_queue"] = map[string]any{"code": float64(code), "message": msg}
 	}
 	return res, nil
 }
+
+// clearErrors reads the error queue until it is empty, so that what follows
+// belongs to the next command.
+func (d *device) clearErrors() ([]string, error) {
+	var out []string
+	for range maxErrorQueue {
+		code, msg, err := d.scope.ErrorQueue()
+		if err != nil || code == 0 {
+			return out, err
+		}
+		out = append(out, strings.TrimSpace(fmt.Sprintf("%d %s", code, msg)))
+	}
+	return out, fmt.Errorf("it still reports errors after %d reads", maxErrorQueue)
+}
+
+const maxErrorQueue = 32
 
 func (d *device) channels(a map[string]any) (map[string]any, error) {
 	if ch, ok, err := optChannel(a, "channel"); err != nil {

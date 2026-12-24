@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -1490,5 +1491,94 @@ func TestTCPRecoverDrainsStaleData(t *testing.T) {
 	n, err := client.Read(buf)
 	if n != 0 || !isReadTimeout(err) {
 		t.Fatalf("stale bytes remain after Recover: n=%d err=%v", n, err)
+	}
+}
+
+// stream is a TCP-like transport: chunks arrive at their time, whoever reads.
+type stream struct {
+	mu     sync.Mutex
+	chunks []struct {
+		at time.Time
+		b  []byte
+	}
+	reply map[string][]string // by command: "delay|bytes"
+}
+
+func (s *stream) Write(p []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.reply[strings.TrimSpace(string(p))] {
+		d, b, _ := strings.Cut(r, "|")
+		delay, _ := time.ParseDuration(d)
+		s.chunks = append(s.chunks, struct {
+			at time.Time
+			b  []byte
+		}{time.Now().Add(delay), []byte(b)})
+	}
+	return nil
+}
+
+func (s *stream) Read(p []byte, timeout time.Duration) (int, error) {
+	for end := time.Now().Add(timeout); ; time.Sleep(time.Millisecond) {
+		s.mu.Lock()
+		if len(s.chunks) > 0 && time.Now().After(s.chunks[0].at) {
+			n := copy(p, s.chunks[0].b)
+			s.chunks = s.chunks[1:]
+			s.mu.Unlock()
+			return n, nil
+		}
+		s.mu.Unlock()
+		if time.Now().After(end) {
+			return 0, ErrTimeout
+		}
+	}
+}
+func (s *stream) Close() error     { return nil }
+func (s *stream) Describe() string { return "stream" }
+func (s *stream) Drain()           { DrainStream(s.Read) }
+func (s *stream) Recover() error   { s.Drain(); return nil }
+
+// What is left of a reply that was given up must not answer the next query.
+func TestLateReplyIsNotTheNextOne(t *testing.T) {
+	for name, first := range map[string][]string{
+		"line that comes late":  {"60ms|OLD\n"},
+		"malformed block":       {"0s|#XOLD\n", "20ms|OLD2\n"},
+		"block above the limit": {"0s|#9999999999OLD\n", "20ms|OLD2\n"},
+	} {
+		i := NewInstrument(&stream{reply: map[string][]string{"FIRST?": first, "NEXT?": {"0s|NEW\n"}}})
+		i.Timeout = 40 * time.Millisecond
+		var err error
+		if strings.Contains(name, "line") {
+			_, err = i.Query("FIRST?")
+			time.Sleep(40 * time.Millisecond)
+		} else {
+			_, _, err = i.QueryBinary("FIRST?")
+		}
+		if err == nil {
+			t.Fatalf("%s: accepted", name)
+		}
+		if got, err := i.Query("NEXT?"); err != nil || got != "NEW" {
+			t.Errorf("%s: the next reply is %q %v", name, got, err)
+		}
+	}
+}
+
+func TestDrainHasALimit(t *testing.T) {
+	t0 := time.Now()
+	DrainStream(func(p []byte, _ time.Duration) (int, error) { time.Sleep(time.Millisecond); return len(p), nil })
+	if d := time.Since(t0); d > 5*time.Second {
+		t.Errorf("drained for %s", d)
+	}
+}
+
+func TestErrorQueueKeepsWhatItCouldRead(t *testing.T) {
+	i := NewInstrument(&stream{reply: map[string][]string{":SYSTem:ERRor?": {"0s|-113,\"Undefined header\",CH1\n"}}})
+	if code, msg, err := i.ErrorQueue(); err != nil || code != -113 || msg != "Undefined header" {
+		t.Errorf("%d %q %v", code, msg, err)
+	}
+	// Nothing to report, but not readable to the end: not a clean queue.
+	i = NewInstrument(&stream{reply: map[string][]string{":SYSTem:ERRor?": {"0s|0,\"No error\",CH1\n"}}})
+	if code, _, err := i.ErrorQueue(); err == nil {
+		t.Errorf("code %d", code)
 	}
 }
