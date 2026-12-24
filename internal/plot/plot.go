@@ -9,6 +9,7 @@ import (
 	"image/color"
 	"math"
 	"sort"
+	"strings"
 
 	"github.com/faronov/hwlab/internal/analysis"
 	"github.com/faronov/hwlab/internal/session"
@@ -506,6 +507,13 @@ func drawDigital(cv canvas, tl *timeline.Timeline, lt layoutTrack, col color.RGB
 		f.Sources = []string{lt.spec.Source}
 	}
 	all := tl.Between(math.MinInt64/2, math.MaxInt64/2, f, 0)
+	cut := map[string]int64{} // by source: levels are unknown from here on
+	f.Types = []string{"warning"}
+	for _, e := range tl.Between(math.MinInt64/2, math.MaxInt64/2, f, 0) {
+		if _, ok := cut[e.SourceID]; !ok && strings.HasPrefix(e.Summary, timeline.EdgeLimitReached) {
+			cut[e.SourceID] = e.TimestampNs
+		}
+	}
 	for li, name := range lt.lanes {
 		laneTop := lt.y + 4 + float64(li)*16
 		hiY, loY := laneTop+2, laneTop+12
@@ -516,9 +524,13 @@ func drawDigital(cv canvas, tl *timeline.Timeline, lt layoutTrack, col color.RGB
 		level := false
 		known := false
 		var edges []timeline.Event
+		endX := x1
 		for _, e := range all {
 			if n, _ := e.Data["channel"].(string); n != name {
 				continue
+			}
+			if at, ok := cut[e.SourceID]; ok && at < end {
+				endX = max(x0, tx(max(at, start)))
 			}
 			if e.TimestampNs < start {
 				level, known = e.Data["level"] == true, true
@@ -546,7 +558,12 @@ func drawDigital(cv canvas, tl *timeline.Timeline, lt layoutTrack, col color.RGB
 			cv.Line(xx, loY, xx, hiY, col, 1.5, false)
 			prevX = xx
 		}
-		cv.Line(prevX, yy(level), x1, yy(level), col, 1.5, false)
+		if endX > prevX {
+			cv.Line(prevX, yy(level), endX, yy(level), col, 1.5, false)
+		}
+		if endX < x1 {
+			cv.Text(min(endX+4, x1-40), loY, "unknown", colText, anchorStart)
+		}
 	}
 }
 

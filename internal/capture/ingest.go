@@ -4,7 +4,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/bits"
+	"slices"
 
 	"google.golang.org/protobuf/types/known/structpb"
 
@@ -129,7 +131,7 @@ func (r *Run) ingestDigital(t *runTarget, base timeline.Event, e *pluginv1.Event
 				break
 			}
 			cur := enc.Edges.GetState()[i]
-			r.emitEdges(t, base, names, prev, cur, base.TimestampNs+off)
+			r.emitEdges(t, base, names, prev, cur, base.TimestampNs+off, true)
 			prev = cur
 		}
 		ss.prevWord = prev
@@ -154,24 +156,53 @@ func (r *Run) deriveEdges(t *runTarget, base timeline.Event, ss *streamState, na
 			continue
 		}
 		if w != ss.prevWord {
-			r.emitEdges(t, base, names, ss.prevWord, w, base.TimestampNs+int64(i)*period)
+			r.emitEdges(t, base, names, ss.prevWord, w, base.TimestampNs+int64(i)*period, false)
 			ss.prevWord = w
 		}
 	}
 }
 
-func (r *Run) emitEdges(t *runTarget, base timeline.Event, names []string, prev, cur uint32, ts int64) {
+// edgeCut counts the edges of a stream beyond the limit.
+type edgeCut struct {
+	at     int64 // time of the first one
+	n      uint64
+	sparse bool // the source sends edges only: nothing else has them
+}
+
+func (t *runTarget) edgeWarnings(limit int64) []string {
+	var out []string
+	for _, id := range slices.Sorted(maps.Keys(t.edgesCut)) {
+		c := t.edgesCut[id]
+		where := "they are still in the recorded samples"
+		if c.sparse {
+			where = "they are lost, except for an artifact of the capture that has them"
+		}
+		out = append(out, fmt.Sprintf("stream %s: %d digital edges from %.6f s on are not on the timeline (limit %d per device); %s. Levels after that time are unknown in plots and correlations",
+			id, c.n, float64(c.at)/1e9, limit, where))
+	}
+	return out
+}
+
+func (r *Run) emitEdges(t *runTarget, base timeline.Event, names []string, prev, cur uint32, ts int64, sparse bool) {
 	diff := prev ^ cur
 	for diff != 0 {
 		bit := bits.TrailingZeros32(diff)
 		diff &= diff - 1
-		if r.edges.Add(1) > r.opts.MaxEdgeEvents {
-			if r.edges.Load() == r.opts.MaxEdgeEvents+1 {
-				r.addEvent(timeline.Event{TimestampNs: ts, SourceID: t.Alias, DeviceID: t.DeviceID, Type: "warning",
-					Summary: "digital edge event limit reached; further edges are only in raw samples"})
+		if t.edges >= r.opts.MaxEdgeEvents {
+			c := t.edgesCut[base.StreamID]
+			if c == nil {
+				if t.edgesCut == nil {
+					t.edgesCut = map[string]*edgeCut{}
+				}
+				c = &edgeCut{at: ts, sparse: sparse}
+				t.edgesCut[base.StreamID] = c
+				r.addEvent(timeline.Event{TimestampNs: ts, SourceID: t.Alias, DeviceID: t.DeviceID, StreamID: base.StreamID, Type: "warning",
+					Summary: timeline.EdgeLimitReached + ": later levels of this stream are unknown"})
 			}
-			return
+			c.n++
+			continue
 		}
+		t.edges++
 		name := fmt.Sprintf("D%d", bit)
 		if bit < len(names) && names[bit] != "" {
 			name = names[bit]

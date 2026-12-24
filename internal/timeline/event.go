@@ -66,3 +66,7 @@ func FormatNs(ns int64) string {
 	}
 	return fmt.Sprintf("%s%d.%06d ms", neg, ns/1_000_000, ns%1_000_000)
 }
+
+// EdgeLimitReached starts the summary of the warning after which a source has
+// no more edge events although its signals may go on changing.
+const EdgeLimitReached = "digital edge event limit reached"

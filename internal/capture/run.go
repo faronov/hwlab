@@ -87,7 +87,7 @@ type Options struct {
 	// StepTimeout bounds one step call; 0 = 10 min.
 	StepTimeout time.Duration
 	Logger      *slog.Logger
-	// MaxEdgeEvents bounds derived digital edge events per run (default 1e6).
+	// MaxEdgeEvents bounds the digital edge events per device (default 1e6).
 	MaxEdgeEvents int64
 	// Steps are executed at their offsets and recorded as invoke events.
 	Steps []Step
@@ -138,7 +138,6 @@ type Run struct {
 	stopErr  error
 	stopped  chan struct{}
 
-	edges   atomic.Int64
 	events  atomic.Uint64
 	samples atomic.Uint64
 }
@@ -152,6 +151,8 @@ type runTarget struct {
 	capture   session.CaptureMeta
 	writers   map[string]*streamState
 	edgeOnly  map[string]*streamState
+	edges     int64               // edge events; ingest goroutine only
+	edgesCut  map[string]*edgeCut // by stream: edges beyond the limit
 	mu        sync.Mutex
 	streamErr error
 	startedNs int64
@@ -772,7 +773,7 @@ func (r *Run) stop(ctx context.Context) error {
 			if res := results[i]; res != nil && res.GetStats() != nil {
 				cm.Events = res.GetStats().GetEvents()
 			}
-			cm.Warnings = results[i].GetWarnings()
+			cm.Warnings = append(results[i].GetWarnings(), t.edgeWarnings(r.opts.MaxEdgeEvents)...)
 			if res := results[i]; res != nil && res.GetClock() != nil {
 				c := res.GetClock()
 				cm.Clock = &session.ClockMeta{
