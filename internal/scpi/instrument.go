@@ -16,10 +16,23 @@ const (
 	// MaxBlock bounds one binary block; larger replies are refused.
 	MaxBlock = 64 << 20
 	maxLine  = 1 << 20
+	maxScan  = 32
+)
+
+var (
 	// maxTransfer bounds one reply that keeps arriving, however slowly.
 	maxTransfer = 5 * time.Minute
-	maxScan     = 32
+	// maxResync bounds how long a query waits for the end of an earlier reply.
+	maxResync = 30 * time.Second
 )
+
+// ErrCutOff is returned for a reply that was still arriving when maxTransfer
+// was over.
+var ErrCutOff = fmt.Errorf("%w: the reply had not ended after the longest time allowed", ErrTimeout)
+
+// ErrOutOfSync is returned by a query that was not sent, because the instrument
+// may still answer an earlier one.
+var ErrOutOfSync = errors.New("scpi: an earlier reply was given up and has not ended yet, the query was not sent: try again later or open the instrument again")
 
 // Instrument is one SCPI endpoint. Calls are serialised, so concurrent users
 // cannot interleave a command with another call's reply.
@@ -37,8 +50,11 @@ type Instrument struct {
 	// limit ends the reply that is being read, whatever arrives.
 	limit time.Time
 	// late is set when a reply was given up: the rest of it can still arrive
-	// and must not be taken for the next one.
+	// and must not be taken for the next one. See resync.
 	late bool
+	idn  string // the reply to *IDN?
+	// lateIDN counts the replies to *IDN? that were given up.
+	lateIDN int
 }
 
 // errReply is a reply that breaks its own format; the rest is still coming.
@@ -46,9 +62,12 @@ type errReply struct{ error }
 
 func badReply(format string, a ...any) error { return errReply{fmt.Errorf(format, a...)} }
 
-// giveUp is called when a reply failed.
-func (i *Instrument) giveUp(err error) {
+// giveUp is called when the reply to cmd failed.
+func (i *Instrument) giveUp(cmd string, err error) {
 	i.buf, i.late = nil, true
+	if strings.EqualFold(strings.TrimSpace(cmd), idnQuery) {
+		i.lateIDN++
+	}
 	var bad errReply
 	if errors.As(err, &bad) { // the transport saw nothing wrong
 		i.recoverTransport()
@@ -133,6 +152,79 @@ func IsQuery(cmd string) bool {
 	return quote == 0 && ok()
 }
 
+const idnQuery = "*IDN?"
+
+// resync gets past a reply that was given up. On a byte stream nothing says
+// which query a reply belongs to, and the old one can come at any time. But the
+// instrument answers in order, so what follows its identification, asked for
+// now, is new. That fails while the instrument is still busy with the old one.
+// Without a stream (USBTMC) the transport has cleared the instrument.
+func (i *Instrument) resync() error {
+	d, ok := i.t.(Drainer)
+	if !i.late || !ok {
+		i.late = false
+		return nil
+	}
+	if i.idn == "" {
+		return ErrOutOfSync // nothing to recognise it by
+	}
+	d.Drain()
+	i.limit = time.Now().Add(maxResync)
+	if err := i.t.Write([]byte(idnQuery + "\n")); err != nil {
+		return err
+	}
+	i.lateIDN++
+	i.buf = nil
+	for seen := 0; ; {
+		b, err := i.pull(time.Now().Add(i.Timeout))
+		if err != nil {
+			i.buf = nil
+			if errors.Is(err, ErrTimeout) && !errors.Is(err, ErrCutOff) && seen > 0 {
+				break // an identification that was given up never came
+			}
+			if errors.Is(err, ErrTimeout) {
+				return ErrOutOfSync
+			}
+			return err
+		}
+		i.buf = append(i.buf, b...)
+		for {
+			k := bytes.Index(i.buf, []byte(i.idn))
+			if k < 0 {
+				i.buf = i.buf[max(0, len(i.buf)-len(i.idn)):]
+				break
+			}
+			rest := bytes.TrimLeft(i.buf[k+len(i.idn):], " \t\r")
+			if len(rest) == 0 {
+				i.buf = i.buf[k:] // its end is still to come
+				break
+			}
+			if rest[0] == '\n' {
+				seen++
+			}
+			i.buf = rest
+		}
+		if seen >= i.lateIDN {
+			break
+		}
+	}
+	i.buf, i.late, i.lateIDN, i.pendingTerm = nil, false, 0, false
+	return nil
+}
+
+// query sends a message that expects a reply.
+func (i *Instrument) query(cmd string) error {
+	if err := checkText(cmd); err != nil {
+		return err
+	}
+	if err := i.resync(); err != nil {
+		return err
+	}
+	return i.send(cmd)
+}
+
+// send sends a message as it is: a setting has to get through also when an
+// earlier reply is still missing.
 func (i *Instrument) send(cmd string) error {
 	if err := checkText(cmd); err != nil {
 		return err
@@ -141,10 +233,7 @@ func (i *Instrument) send(cmd string) error {
 		i.stale += len(i.buf)
 		i.buf = i.buf[:0]
 	}
-	if d, ok := i.t.(Drainer); ok && i.late {
-		d.Drain()
-	}
-	i.late, i.limit = false, time.Now().Add(maxTransfer)
+	i.limit = time.Now().Add(maxTransfer)
 	return i.t.Write([]byte(strings.TrimRight(cmd, " ") + "\n"))
 }
 
@@ -159,12 +248,12 @@ func (i *Instrument) Command(cmd string) error {
 func (i *Instrument) Query(cmd string) (string, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if err := i.send(cmd); err != nil {
+	if err := i.query(cmd); err != nil {
 		return "", err
 	}
 	line, err := i.readLine(time.Now().Add(i.Timeout))
 	if err != nil {
-		i.giveUp(err)
+		i.giveUp(cmd, err)
 		return "", fmt.Errorf("%s: %w", strings.TrimSpace(cmd), err)
 	}
 	return strings.TrimSpace(line), nil
@@ -176,13 +265,13 @@ func (i *Instrument) Query(cmd string) (string, error) {
 func (i *Instrument) QueryBinary(cmd string) (data []byte, prefix string, err error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if err := i.send(cmd); err != nil {
+	if err := i.query(cmd); err != nil {
 		return nil, "", err
 	}
 	deadline := time.Now().Add(i.Timeout)
 	data, prefix, err = i.readBlock(&deadline)
 	if err != nil {
-		i.giveUp(err)
+		i.giveUp(cmd, err)
 		return nil, "", fmt.Errorf("%s: %w", strings.TrimSpace(cmd), err)
 	}
 	return data, prefix, nil
@@ -194,7 +283,7 @@ func (i *Instrument) QueryBinary(cmd string) (data []byte, prefix string, err er
 func (i *Instrument) QueryRaw(cmd string, idle time.Duration, max int) ([]byte, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if err := i.send(cmd); err != nil {
+	if err := i.query(cmd); err != nil {
 		return nil, err
 	}
 	var out []byte
@@ -206,17 +295,15 @@ func (i *Instrument) QueryRaw(cmd string, idle time.Duration, max int) ([]byte, 
 		}
 		b, err := i.fill(time.Now().Add(wait))
 		if err != nil {
-			if errors.Is(err, ErrTimeout) && !first {
+			if errors.Is(err, ErrTimeout) && !errors.Is(err, ErrCutOff) && !first {
 				return out, nil
 			}
-			i.recoverTransport()
-			return nil, fmt.Errorf("%s: %w", strings.TrimSpace(cmd), err)
+			return nil, i.rawFailed(cmd, len(out), err)
 		}
 		first = false
 		out = append(out, b...)
 	}
-	i.recoverTransport()
-	return nil, fmt.Errorf("%s: reply exceeds %d bytes", strings.TrimSpace(cmd), max)
+	return nil, i.rawFailed(cmd, len(out), fmt.Errorf("reply exceeds %d bytes", max))
 }
 
 // QueryRawUntil sends a message and collects bytes until end returns the
@@ -234,7 +321,7 @@ func (i *Instrument) QueryRawUntil(cmd string, end func([]byte) int, max int) ([
 func (i *Instrument) QueryRawUntilAccept(cmd string, end, accept func([]byte) int, max int) ([]byte, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if err := i.send(cmd); err != nil {
+	if err := i.query(cmd); err != nil {
 		return nil, err
 	}
 	var out []byte
@@ -252,8 +339,7 @@ func (i *Instrument) QueryRawUntilAccept(cmd string, end, accept func([]byte) in
 					return out[:n], nil
 				}
 			}
-			i.recoverTransport()
-			return nil, fmt.Errorf("%s: %w", strings.TrimSpace(cmd), err)
+			return nil, i.rawFailed(cmd, len(out), err)
 		}
 		out = append(out, b...)
 		if n := end(out); n >= 0 {
@@ -263,8 +349,15 @@ func (i *Instrument) QueryRawUntilAccept(cmd string, end, accept func([]byte) in
 			return out[:n], nil
 		}
 	}
+	return nil, i.rawFailed(cmd, len(out), fmt.Errorf("reply exceeds %d bytes", max))
+}
+
+// rawFailed gives up a raw reply of which n bytes had arrived. They are not
+// returned: without an end nobody can tell that they are not all.
+func (i *Instrument) rawFailed(cmd string, n int, err error) error {
 	i.recoverTransport()
-	return nil, fmt.Errorf("%s: reply exceeds %d bytes", strings.TrimSpace(cmd), max)
+	i.giveUp(cmd, err)
+	return fmt.Errorf("%s: %w (%d bytes of an incomplete reply were discarded)", strings.TrimSpace(cmd), err, n)
 }
 
 // recoverTransport calls a transport's reset hook after an interrupted reply.
@@ -310,14 +403,25 @@ func (i *Instrument) pull(deadline time.Time) ([]byte, error) {
 		// its own timeout recovery could not either. Reset the transfer so
 		// the scope is not left mid-reply.
 		i.recoverTransport()
-		return nil, ErrTimeout
+		return nil, i.timeout()
 	}
 	tmp := make([]byte, 32<<10)
 	n, err := i.t.Read(tmp, left)
 	if n > 0 {
 		return tmp[:n], nil
 	}
+	if errors.Is(err, ErrTimeout) {
+		return nil, i.timeout()
+	}
 	return nil, err
+}
+
+// timeout tells silence from a reply that ran into the overall limit.
+func (i *Instrument) timeout() error {
+	if !time.Now().Before(i.limit) {
+		return ErrCutOff
+	}
+	return ErrTimeout
 }
 
 // more appends the next transport chunk to the buffer.
@@ -562,13 +666,16 @@ func ParseIDN(s string) IDN {
 
 // Identify queries *IDN?.
 func (i *Instrument) Identify() (IDN, error) {
-	s, err := i.Query("*IDN?")
+	s, err := i.Query(idnQuery)
 	if err != nil {
 		return IDN{}, err
 	}
 	if s == "" {
 		return IDN{}, errors.New("*IDN? returned an empty reply")
 	}
+	i.mu.Lock()
+	i.idn = s
+	i.mu.Unlock()
 	return ParseIDN(s), nil
 }
 

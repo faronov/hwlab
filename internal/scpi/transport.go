@@ -38,8 +38,8 @@ type Recoverer interface {
 }
 
 // Drainer is implemented by byte streams (TCP, serial), on which the rest of a
-// reply that was given up can still arrive. Instrument drains them before the
-// next command.
+// reply that was given up can still arrive. Instrument drains them and waits for
+// the end of that reply before the next query.
 type Drainer interface {
 	Drain()
 }

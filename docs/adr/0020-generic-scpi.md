@@ -102,6 +102,12 @@ docs/notes/scpi-dpo2024b-results.md).
   acquisition that did not complete is stopped.
 - Names that start with `fake-` are reserved for the synthetic instruments, and a
   name can stand for one instrument only.
-- The rest of a reply that was given up (timeout, malformed or oversized block) is
-  discarded before the next command; a reply ends after 5 minutes at the latest.
-- A device that is busy when it is closed is closed when its operation ends.
+- A reply that was given up (timeout, malformed or oversized block) is never taken
+  for the answer to a later query. Over TCP and serial the next query first asks
+  for `*IDN?` and discards everything up to that answer, since instruments answer
+  in order. While the old reply has not ended the query fails and is not sent;
+  settings are always sent. USBTMC is cleared by the driver instead.
+- A reply ends after 5 minutes at the latest. That is an error, also for a raw
+  reply without a length, and the part that arrived is not returned.
+- A device that is busy, or is being opened or closed by another call, when it is
+  closed is closed when that ends. A later open is not affected.

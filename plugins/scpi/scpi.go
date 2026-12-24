@@ -59,10 +59,16 @@ type Plugin struct {
 	// device id. It is separate from dev.op, which serialises instrument
 	// operations on an already open device.
 	life map[string]*opLock
+	// calls numbers the open and close calls; closed has the number of the
+	// last close per device. A close ends every open that was called before it,
+	// also one that waits or runs, and none that was called after it.
+	calls  uint64
+	closed map[string]uint64
 }
 
 type device struct {
 	id    string
+	call  uint64 // of the open
 	entry Entry
 	inst  *scpi.Instrument
 	idn   scpi.IDN
@@ -137,7 +143,7 @@ func New() *Plugin {
 
 // NewWith injects instrument enumeration and connection.
 func NewWith(l Lister, o Opener) *Plugin {
-	return &Plugin{list: l, open: o, devs: map[string]*device{}, life: map[string]*opLock{}}
+	return &Plugin{list: l, open: o, devs: map[string]*device{}, life: map[string]*opLock{}, closed: map[string]uint64{}}
 }
 
 func defaultOpen(e Entry, timeout time.Duration) (scpi.Transport, error) {
@@ -343,11 +349,21 @@ func (p *Plugin) OpenDevice(ctx context.Context, id string, cfg map[string]any) 
 			return status.Errorf(codes.InvalidArgument, "profile %q: want rigol, siglent, tektronix or generic", o.profile)
 		}
 	}
+	p.mu.Lock()
+	p.calls++
+	call := p.calls
+	p.mu.Unlock()
 	life := p.lifecycle(id)
 	if err := life.Lock(ctx); err != nil {
 		return status.FromContextError(err).Err()
 	}
 	defer life.Unlock()
+	p.mu.Lock()
+	gone := p.closed[id] > call
+	p.mu.Unlock()
+	if gone {
+		return status.Errorf(codes.Aborted, "%s was closed while this call waited to open it", id)
+	}
 
 	// Close an existing transport before opening its replacement: the USBTMC
 	// device node holds an exclusive flock, so the old fd must be closed
@@ -372,28 +388,46 @@ func (p *Plugin) OpenDevice(ctx context.Context, id string, cfg map[string]any) 
 	if err != nil {
 		return err
 	}
+	d.call = call
 	p.mu.Lock()
 	p.devs[id] = d
 	p.mu.Unlock()
 	return nil
 }
 
-// CloseDevice implements pluginsdk.Plugin. A device that is busy until ctx ends
-// is closed as soon as its operation does.
+// CloseDevice implements pluginsdk.Plugin. When ctx ends while the device is
+// being opened or closed by another call, or is busy, it is closed as soon as
+// that ends.
 func (p *Plugin) CloseDevice(ctx context.Context, id string) error {
+	p.mu.Lock()
+	p.calls++
+	call := p.calls
+	p.closed[id] = call
+	p.mu.Unlock()
 	life := p.lifecycle(id)
 	if err := life.Lock(ctx); err != nil {
-		return status.FromContextError(err).Err()
+		go func() {
+			_ = life.Lock(context.Background())
+			defer life.Unlock()
+			_ = p.closeOpened(context.Background(), id, call)
+		}()
+		return status.Errorf(status.FromContextError(err).Code(), "%s is just being opened or closed; it is closed when that ends", id)
 	}
 	defer life.Unlock()
+	return p.closeOpened(ctx, id, call)
+}
 
+// closeOpened closes the device unless it was opened after the close number
+// call. The caller holds the lifecycle lock.
+func (p *Plugin) closeOpened(ctx context.Context, id string, call uint64) error {
 	p.mu.Lock()
 	d := p.devs[id]
-	delete(p.devs, id)
-	p.mu.Unlock()
-	if d == nil {
+	if d == nil || d.call > call {
+		p.mu.Unlock()
 		return nil
 	}
+	delete(p.devs, id)
+	p.mu.Unlock()
 	if err := d.op.Lock(ctx); err != nil {
 		go func() {
 			_ = d.op.Lock(context.Background())

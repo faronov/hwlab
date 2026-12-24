@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -1494,7 +1495,8 @@ func TestTCPRecoverDrainsStaleData(t *testing.T) {
 	}
 }
 
-// stream is a TCP-like transport: chunks arrive at their time, whoever reads.
+// stream is a TCP-like transport to an instrument that answers in order: a reply
+// that is due waits for the one before it.
 type stream struct {
 	mu     sync.Mutex
 	chunks []struct {
@@ -1502,11 +1504,20 @@ type stream struct {
 		b  []byte
 	}
 	reply map[string][]string // by command: "delay|bytes"
+	cmds  []string
 }
+
+func (s *stream) set(cmd, reply string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reply[cmd] = []string{reply}
+}
+func (s *stream) sent() []string { s.mu.Lock(); defer s.mu.Unlock(); return slices.Clone(s.cmds) }
 
 func (s *stream) Write(p []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.cmds = append(s.cmds, strings.TrimSpace(string(p)))
 	for _, r := range s.reply[strings.TrimSpace(string(p))] {
 		d, b, _ := strings.Cut(r, "|")
 		delay, _ := time.ParseDuration(d)
@@ -1538,28 +1549,129 @@ func (s *stream) Describe() string { return "stream" }
 func (s *stream) Drain()           { DrainStream(s.Read) }
 func (s *stream) Recover() error   { s.Drain(); return nil }
 
-// What is left of a reply that was given up must not answer the next query.
+const streamIDN = "ACME,X1,0,1"
+
+func identified(t *testing.T, reply map[string][]string) (*Instrument, *stream) {
+	t.Helper()
+	reply["*IDN?"] = []string{"0s|" + streamIDN + "\n"}
+	tr := &stream{reply: reply}
+	i := NewInstrument(tr)
+	i.Timeout = 60 * time.Millisecond
+	if _, err := i.Identify(); err != nil {
+		t.Fatal(err)
+	}
+	return i, tr
+}
+
+// replyKinds are the ways to wait for a reply.
+var replyKinds = map[string]func(i *Instrument, cmd string) error{
+	"Query":       func(i *Instrument, cmd string) error { _, err := i.Query(cmd); return err },
+	"QueryBinary": func(i *Instrument, cmd string) error { _, _, err := i.QueryBinary(cmd); return err },
+	"QueryRaw": func(i *Instrument, cmd string) error {
+		_, err := i.QueryRaw(cmd, 10*time.Millisecond, 1000)
+		return err
+	},
+	"QueryRawUntil": func(i *Instrument, cmd string) error {
+		_, err := i.QueryRawUntil(cmd, func(b []byte) int { return bytes.IndexByte(b, '\n') }, 1000)
+		return err
+	},
+}
+
+// What is left of a reply that was given up must not answer the next query,
+// whenever it comes: before that query, or after it was asked for.
 func TestLateReplyIsNotTheNextOne(t *testing.T) {
+	for kind, ask := range replyKinds {
+		for _, delay := range []string{"80ms", "100ms", "160ms"} {
+			for _, pause := range []time.Duration{0, 200 * time.Millisecond} {
+				i, _ := identified(t, map[string][]string{"FIRST?": {delay + "|OLD\n"}, "NEXT?": {"0s|NEW\n"}})
+				if err := ask(i, "FIRST?"); !errors.Is(err, ErrTimeout) {
+					t.Fatalf("%s: %v", kind, err)
+				}
+				time.Sleep(pause)
+				got, err := i.Query("NEXT?")
+				for end := time.Now().Add(5 * time.Second); errors.Is(err, ErrOutOfSync) && time.Now().Before(end); {
+					got, err = i.Query("NEXT?")
+				}
+				if err != nil || got != "NEW" {
+					t.Errorf("%s, reply after %s, next query after %s: %q %v", kind, delay, pause, got, err)
+				}
+			}
+		}
+	}
 	for name, first := range map[string][]string{
-		"line that comes late":  {"60ms|OLD\n"},
 		"malformed block":       {"0s|#XOLD\n", "20ms|OLD2\n"},
 		"block above the limit": {"0s|#9999999999OLD\n", "20ms|OLD2\n"},
 	} {
-		i := NewInstrument(&stream{reply: map[string][]string{"FIRST?": first, "NEXT?": {"0s|NEW\n"}}})
-		i.Timeout = 40 * time.Millisecond
-		var err error
-		if strings.Contains(name, "line") {
-			_, err = i.Query("FIRST?")
-			time.Sleep(40 * time.Millisecond)
-		} else {
-			_, _, err = i.QueryBinary("FIRST?")
-		}
-		if err == nil {
+		i, _ := identified(t, map[string][]string{"FIRST?": first, "NEXT?": {"0s|NEW\n"}})
+		if _, _, err := i.QueryBinary("FIRST?"); err == nil {
 			t.Fatalf("%s: accepted", name)
 		}
 		if got, err := i.Query("NEXT?"); err != nil || got != "NEW" {
 			t.Errorf("%s: the next reply is %q %v", name, got, err)
 		}
+	}
+}
+
+// A reply that never comes blocks nothing, one that is still missing holds
+// queries back but no settings, and a late identification is not the one that
+// was asked for to get in step again.
+func TestGettingInStepAgain(t *testing.T) {
+	i, _ := identified(t, map[string][]string{"NEXT?": {"0s|NEW\n"}})
+	if _, err := i.QueryRaw("LOST?", 10*time.Millisecond, 100); err == nil {
+		t.Fatal("no reply, no error")
+	}
+	if got, err := i.Query("NEXT?"); err != nil || got != "NEW" {
+		t.Errorf("after a reply that never comes: %q %v", got, err)
+	}
+
+	i, tr := identified(t, map[string][]string{"SLOW?": {"400ms|OLD\n"}, "NEXT?": {"0s|NEW\n"}})
+	if _, err := i.QueryRaw("SLOW?", 10*time.Millisecond, 100); err == nil {
+		t.Fatal("no reply, no error")
+	}
+	if _, err := i.Query("NEXT?"); !errors.Is(err, ErrOutOfSync) {
+		t.Errorf("while the old reply is missing: %v", err)
+	}
+	if err := i.Command(":OUTP OFF"); err != nil || !slices.Contains(tr.sent(), ":OUTP OFF") {
+		t.Errorf("a setting was held back: %v", err)
+	}
+	if slices.Contains(tr.sent(), "NEXT?") {
+		t.Error("the refused query was sent")
+	}
+	time.Sleep(400 * time.Millisecond)
+	if got, err := i.Query("NEXT?"); err != nil || got != "NEW" {
+		t.Errorf("after the old reply has come: %q %v", got, err)
+	}
+
+	i, tr = identified(t, map[string][]string{"NEXT?": {"0s|NEW\n"}})
+	tr.set("*IDN?", "90ms|"+streamIDN+"\n")
+	if _, err := i.Query("*IDN?"); err == nil {
+		t.Fatal("no reply, no error")
+	}
+	tr.set("*IDN?", "0s|"+streamIDN+"\n")
+	if got, err := i.Query("NEXT?"); err != nil || got != "NEW" {
+		t.Errorf("after a late identification: %q %v", got, err)
+	}
+}
+
+// A raw reply has no length. When the overall limit ends it, what has arrived
+// is not all, and must not look as if it were.
+func TestCutOffRawReplyIsAnError(t *testing.T) {
+	old := maxTransfer
+	maxTransfer = 100 * time.Millisecond
+	defer func() { maxTransfer = old }()
+	var trickle []string
+	for n := range 60 {
+		trickle = append(trickle, fmt.Sprintf("%dms|A", 10*n))
+	}
+	i, _ := identified(t, map[string][]string{"SHOT?": trickle})
+	out, err := i.QueryRaw("SHOT?", 50*time.Millisecond, 1000)
+	if !errors.Is(err, ErrCutOff) || out != nil || !strings.Contains(err.Error(), "incomplete") {
+		t.Errorf("cut off: %q %v", out, err)
+	}
+	maxTransfer = old
+	i, _ = identified(t, map[string][]string{"ALL?": {"0s|AB", "20ms|CD"}})
+	if out, err := i.QueryRaw("ALL?", 200*time.Millisecond, 1000); err != nil || string(out) != "ABCD" {
+		t.Errorf("complete: %q %v", out, err)
 	}
 }
 
