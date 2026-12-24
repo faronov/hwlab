@@ -552,7 +552,11 @@ func (d *device) flashErase(a map[string]any) (map[string]any, error) {
 		if err := d.flashRange(addr, n); err != nil {
 			return nil, err
 		}
-		if err := tokenIs(a, "confirm", tokErase, "erasing flash sectors"); err != nil {
+		tok, what := tokErase, "erasing flash sectors"
+		if n == c.FlashBytes {
+			tok, what = tokBankErase, "this region is the whole flash bank (including the CCFG): erasing it"
+		}
+		if err := tokenIs(a, "confirm", tok, what); err != nil {
 			return nil, err
 		}
 	} else if err := tokenIs(a, "confirm", tokBankErase, "erasing the whole flash bank (including the CCFG)"); err != nil {

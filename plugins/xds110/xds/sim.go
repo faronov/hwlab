@@ -64,6 +64,8 @@ type Sim struct {
 	pinResets  int
 	Commands   []byte
 	failNext   Status
+	loseCmd    byte
+	lose       int
 }
 
 type simTAP struct {
@@ -135,6 +137,9 @@ func (s *Sim) SetNoTarget(v bool) { s.mu.Lock(); s.noTarget = v; s.mu.Unlock() }
 // FailNext makes the next command fail with st.
 func (s *Sim) FailNext(st Status) { s.mu.Lock(); s.failNext = st; s.mu.Unlock() }
 
+// LoseAnswer makes the next n commands cmd work without an answer.
+func (s *Sim) LoseAnswer(cmd byte, n int) { s.mu.Lock(); s.loseCmd, s.lose = cmd, n; s.mu.Unlock() }
+
 // Supply reports the simulated supply state.
 func (s *Sim) Supply() (uint32, bool) {
 	s.mu.Lock()
@@ -163,9 +168,15 @@ func status(st Status, data ...byte) []byte {
 }
 
 // Exchange answers one command frame with its response payload.
-func (s *Sim) Exchange(req []byte, _ time.Duration) ([]byte, error) {
+func (s *Sim) Exchange(req []byte, _ time.Duration) (answer []byte, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer func() {
+		if s.lose > 0 && len(req) > headerLen && req[headerLen] == s.loseCmd {
+			s.lose--
+			answer, err = nil, ErrShortReply
+		}
+	}()
 	if len(req) < headerLen+1 || req[0] != frameStart || int(binary.LittleEndian.Uint16(req[1:])) != len(req)-headerLen {
 		return nil, ErrShortReply
 	}

@@ -1151,7 +1151,7 @@ cc2538-bsl and Python are not used. MEMORY_WRITE and SET_CCFG are never sent.
 
 Safety:
 
-* Tokens: `confirm=program-flash`, `erase-flash-region`, `bank-erase`,
+* Tokens: `confirm=program-flash`, `erase-flash-region`, `bank-erase` (also for a region that is the whole flash),
   `restore-flash`.
 * The CCFG (last 88 bytes of flash; CC2538: the 44-byte CCA) lives in the
   last sector. Any operation that changes that sector needs

@@ -3,6 +3,7 @@ package xds110plugin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -249,9 +250,14 @@ func (d *device) targetPower(o options, a map[string]any) (map[string]any, error
 	if mv < int(xds.SupplyMinMV) || mv > int(xds.SupplyMaxMV) {
 		return nil, argErr(fmt.Errorf("millivolts %d: want %d..%d", mv, xds.SupplyMinMV, xds.SupplyMaxMV))
 	}
-	if err := d.probe.SetSupply(uint32(mv), true); err != nil {
-		return nil, err
-	}
+	// Without an answer the supply may be on all the same.
 	d.supplyOn = true
+	if err := d.probe.SetSupply(uint32(mv), true); err != nil {
+		if oerr := d.probe.SetSupply(0, false); oerr != nil {
+			return nil, errors.Join(fmt.Errorf("the target supply may be ON at %d mV: enabling it failed and so did switching it off again; hwlab tries once more when the device is closed", mv), err, oerr)
+		}
+		d.supplyOn = false
+		return nil, fmt.Errorf("enabling the target supply failed; it was switched off again: %w", err)
+	}
 	return map[string]any{"enabled": true, "millivolts": float64(mv), "note": "the probe confirms the command only; the voltage was not measured. hwlab switches it off again when the device is closed"}, nil
 }

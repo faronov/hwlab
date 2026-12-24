@@ -90,8 +90,8 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 	info.Methods = append(info.Methods,
 		spec(D, safe, "chip_info", "TI CC13xx/CC26xx over interface=cjtag: route the CPU DAP through the ICEPick and identify the chip from FCFG1 (ICEPICK_DEVICE_ID, USER_ID: package, PA = P/R variant, protocols), FLASH_SIZE, the factory IEEE (FCFG1 MAC_15_4) and a CCFG summary (bootloader backdoor, TAP/DAP enables, erase enables, write protection); the output follows tibsl's identify. A chip whose CCFG closes the DAP is reported with debug_locked=true and the ICEPick details. Never halts or writes the target", obj(optProps)),
 		spec(D, safe, "icepick_info", "interface=cjtag (implied): activate the two-pin format, read the ICEPick IDCODE and ICEPICKCODE, route the CPU DAP and report whether it joined the chain (debug_locked otherwise); does not touch the core, works on a locked chip", obj(optProps)),
-		spec(D, confirm, "cc26xx_chip_erase", "DANGEROUS, CC13xx/CC26xx over interface=cjtag: erase the WHOLE chip (firmware, NV, CCFG incl. IEEE override) through the ICEPick chip erase test TAP; needs no CPU DAP, so it recovers a chip whose CCFG locks debug. Needs the device opened with allow_chip_erase=true and confirm=\""+tokICEPickErase+"\". No backup is possible on a locked chip; on an open chip take FlashProgramming.backup first. Procedure from OpenOCD's cc26xx_chip_erase (validated by its author on a CC2650), not yet on hardware by hwlab",
-			obj(optProps+`,"confirm":{"type":"string","enum":["`+tokICEPickErase+`"]}`)),
+		spec(D, confirm, "cc26xx_chip_erase", "DANGEROUS, CC13xx/CC26xx over interface=cjtag: erase the WHOLE chip (firmware, NV, CCFG incl. IEEE override) through the ICEPick chip erase test TAP; needs no CPU DAP, so it recovers a chip whose CCFG locks debug. Needs the device opened with allow_chip_erase=true and confirm=\""+tokICEPickErase+"\". No backup is possible on a locked chip; a chip that can still be read needs backup=<FlashProgramming.backup .bin> of this chip. Procedure from OpenOCD's cc26xx_chip_erase (validated by its author on a CC2650), not yet on hardware by hwlab",
+			obj(optProps+`,"confirm":{"type":"string","enum":["`+tokICEPickErase+`"]},"backup":{"type":"string"}`)),
 	)
 	info.Methods = append(info.Methods, mergeCC26Specs(service.Specs(optProps))...)
 	return info
@@ -243,7 +243,7 @@ func (p *Plugin) run(ctx context.Context, d *device, o options, method string, a
 	case "DebugProbe.icepick_info":
 		return d.icepickInfo(o)
 	case "DebugProbe.cc26xx_chip_erase":
-		return d.chipEraseICEPick(o, args)
+		return d.chipEraseICEPick(ctx, o, args)
 	case "DebugProbe.disconnect":
 		if err := d.detach(); err != nil {
 			return nil, err

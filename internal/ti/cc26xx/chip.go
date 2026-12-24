@@ -151,6 +151,12 @@ func Decode(ice, user uint32) *Chip {
 	return ch
 }
 
+// KnownICEPick reports an ICEPick IDCODE of a CC13xx/CC26xx family: TI's
+// manufacturer id and a wafer id that Decode knows.
+func KnownICEPick(id uint32) bool {
+	return id&0xFFF == 0x02F && Decode(id, 0).Series != "unknown"
+}
+
 // Identify reads ICEPICK_DEVICE_ID, USER_ID, FLASH_SIZE and the factory IEEE
 // address. An unreadable ICEPICK_DEVICE_ID is returned wrapped in
 // ErrNoICEPickID (the CC13x4/CC26x4 have another layout).

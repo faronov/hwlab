@@ -1,6 +1,7 @@
 package xds110plugin
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -486,5 +487,30 @@ func TestUSBErrorsClassify(t *testing.T) {
 		if status.Code(got) != c.code || IsDeviceGone(got) != c.gone || IsBusy(got) != c.busy {
 			t.Errorf("%v -> %v", c.err, got)
 		}
+	}
+}
+
+// Without an answer the supply may be on: it is switched off again, or the
+// call says that it may be on and closing the device tries again.
+func TestSupplyWithoutAnAnswerIsSwitchedOff(t *testing.T) {
+	on := map[string]any{"enable": true, "millivolts": 3300.0, "confirm": powerConfirm}
+	p, sim := simPlugin(t)
+	sim.Hardware = xds.HWStandAlone
+	openSim(t, p, map[string]any{"allow_target_power": true})
+	sim.LoseAnswer(xds.CmdSetSupply, 1)
+	_, err := invoke(t, p, SimID, "DebugProbe", "target_power", on)
+	if _, live := sim.Supply(); err == nil || live || !strings.Contains(err.Error(), "switched off again") {
+		t.Fatalf("supply on %v: %v", live, err)
+	}
+	sim.LoseAnswer(xds.CmdSetSupply, 2)
+	if _, err = invoke(t, p, SimID, "DebugProbe", "target_power", on); err == nil || !strings.Contains(err.Error(), "may be ON") {
+		t.Fatal(err)
+	}
+	n := len(sim.Commands)
+	if err := p.CloseDevice(context.Background(), SimID); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(sim.Commands[n:], []byte{xds.CmdSetSupply}) {
+		t.Fatal("closing the device did not switch the supply off")
 	}
 }

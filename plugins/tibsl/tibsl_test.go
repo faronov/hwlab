@@ -280,6 +280,8 @@ func TestEraseRegionAndBank(t *testing.T) {
 	wantCode(t, err, codes.PermissionDenied, "bank-erase")
 	_, err = call(t, p, "dut", "FlashProgramming.erase", map[string]any{"mode": "bank", "confirm": tokBankErase, "backup": bk})
 	wantCode(t, err, codes.PermissionDenied, "confirm_config")
+	_, err = call(t, p, "dut", "FlashProgramming.erase", map[string]any{"address": "0x0", "length": float64(len(s.Flash)), "confirm": tokErase, "backup": bk, "confirm_config": tokCCFG})
+	wantCode(t, err, codes.PermissionDenied, tokBankErase)
 	if s.BankErases != 0 {
 		t.Fatal("refused bank erase ran")
 	}

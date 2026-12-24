@@ -602,6 +602,50 @@ func runs(data []byte) [][2]int {
 	return out
 }
 
+// hold halts the core before the flash is read for a plan: the bytes that are
+// merged and written back, and the ones the backup is compared with, must be
+// the last the firmware left there. The caller defers release, which lets the
+// core run again as long as nothing was written.
+func (c *cc26) hold() (h *held, err error) {
+	h = &held{c: c}
+	st, err := c.d.core.Status(c.ctx)
+	if err != nil {
+		return nil, err
+	}
+	if st.Halted {
+		return h, nil
+	}
+	h.resume = true
+	if _, err := c.d.core.Halt(c.ctx); err != nil {
+		return nil, h.release(err)
+	}
+	return h, nil
+}
+
+type held struct {
+	c      *cc26
+	resume bool
+}
+
+func (h *held) release(err error) error {
+	if !h.resume {
+		return err
+	}
+	if _, rerr := h.c.d.core.Resume(context.WithoutCancel(h.c.ctx)); rerr != nil {
+		return errors.Join(err, fmt.Errorf("the core was halted for this call and could not be resumed: %w", rerr))
+	}
+	return err
+}
+
+// flasher starts writing: from here on the core stays halted until after.
+func (h *held) flasher() (*flasher, error) {
+	f, err := h.c.flasher()
+	if err == nil {
+		h.resume = false
+	}
+	return f, err
+}
+
 // flasher runs the ROM flash API for one modifying call.
 type flasher struct {
 	c   *cc26
@@ -674,7 +718,7 @@ func (c *cc26) after(f *flasher, a map[string]any, res map[string]any) error {
 	return nil
 }
 
-func (c *cc26) flashProgram(a map[string]any) (map[string]any, error) {
+func (c *cc26) flashProgram(a map[string]any) (_ map[string]any, err error) {
 	dry, _, err := optBool(a, "dry_run")
 	if err != nil {
 		return nil, argErr(err)
@@ -694,6 +738,7 @@ func (c *cc26) flashProgram(a map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	var bk map[string]any
+	var h *held
 	if !dry {
 		if err := c.perm(true, true, false); err != nil {
 			return nil, err
@@ -701,6 +746,10 @@ func (c *cc26) flashProgram(a map[string]any) (map[string]any, error) {
 		if err := tokenIs(a, "confirm", tokProgram, "programming flash"); err != nil {
 			return nil, err
 		}
+		if h, err = c.hold(); err != nil {
+			return nil, err
+		}
+		defer func() { err = h.release(err) }()
 		if _, bk, err = c.loadGate(a); err != nil {
 			return nil, err
 		}
@@ -728,10 +777,10 @@ func (c *cc26) flashProgram(a map[string]any) (map[string]any, error) {
 	}
 	if len(p.sectors) == 0 {
 		res["verified"], res["seconds"], res["backup"] = true, time.Since(t0).Seconds(), bk
-		res["note"] = "the flash already holds the image: nothing was written and the core was not touched"
+		res["note"] = "the flash already holds the image: nothing was written"
 		return res, nil
 	}
-	f, err := c.flasher()
+	f, err := h.flasher()
 	if err != nil {
 		return nil, err
 	}
@@ -787,6 +836,13 @@ func (c *cc26) flashRestore(a map[string]any) (_ map[string]any, err error) {
 	}
 	bk := m.summary(path)
 	t0 := time.Now()
+	h := &held{c: c}
+	if !dry {
+		if h, err = c.hold(); err != nil {
+			return nil, err
+		}
+	}
+	defer func() { err = h.release(err) }()
 	p, err := c.plan(0, b)
 	if err != nil {
 		return nil, err
@@ -805,19 +861,13 @@ func (c *cc26) flashRestore(a map[string]any) (_ map[string]any, err error) {
 		res["note"] = "the flash already equals the backup: nothing was written"
 		return res, nil
 	}
-	if clone {
-		// Halted for the backup; the flash loader needs that anyway.
-		if _, err := c.d.core.Halt(c.ctx); err != nil {
-			return nil, err
-		}
-	}
 	own, err := flashbackup.Receive(clone, func() (map[string]any, error) { return c.flashBackup(map[string]any{}) })
 	if err != nil {
 		return nil, err
 	}
 	defer func() { err = own.Wrap(err) }()
 	own.Report(res)
-	f, err := c.flasher()
+	f, err := h.flasher()
 	if err != nil {
 		return nil, err
 	}
@@ -854,7 +904,7 @@ func securityAfterBankErase(cur []byte) []byte {
 	return next
 }
 
-func (c *cc26) flashErase(a map[string]any) (map[string]any, error) {
+func (c *cc26) flashErase(a map[string]any) (_ map[string]any, err error) {
 	sec := c.sector()
 	mode, _ := a["mode"].(string)
 	if mode == "" {
@@ -894,12 +944,21 @@ func (c *cc26) flashErase(a map[string]any) (map[string]any, error) {
 		if err := c.flashRange(addr, n); err != nil {
 			return nil, err
 		}
-		if err := tokenIs(a, "confirm", tokErase, "erasing flash sectors"); err != nil {
+		tok, what := tokErase, "erasing flash sectors"
+		if n == c.chip.FlashBytes {
+			tok, what = tokBankErase, "this region is the whole flash (including the CCFG): erasing it"
+		}
+		if err := tokenIs(a, "confirm", tok, what); err != nil {
 			return nil, err
 		}
 	} else if err := tokenIs(a, "confirm", tokBankErase, "erasing the whole flash (including the CCFG)"); err != nil {
 		return nil, err
 	}
+	h, err := c.hold()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = h.release(err) }()
 	_, bk, err := c.loadGate(a)
 	if err != nil {
 		return nil, err
@@ -929,7 +988,7 @@ func (c *cc26) flashErase(a map[string]any) (map[string]any, error) {
 		res["ccfg_lockout_violations"] = toAny(p.viol)
 		res["ccfg_notes"] = toAny(p.notes)
 	}
-	f, err := c.flasher()
+	f, err := h.flasher()
 	if err != nil {
 		return nil, err
 	}
@@ -977,11 +1036,46 @@ func (c *cc26) flashErase(a map[string]any) (map[string]any, error) {
 	return res, nil
 }
 
+// knownICEPick refuses the test TAP sequence on anything but the families it
+// was made for: other TI parts have an ICEPick too, with other test TAPs.
+func knownICEPick(id uint32) error {
+	if cc26xx.KnownICEPick(id) {
+		return nil
+	}
+	return status.Errorf(codes.FailedPrecondition, "the ICEPick IDCODE 0x%08X is not of a known CC13xx/CC26xx: refusing the chip erase, whose test TAP is only known for those", id)
+}
+
+// chipEraseGate tells a locked chip from one that can still be read. The
+// chip erase is the way out for the first; the second needs a backup.
+func (d *device) chipEraseGate(ctx context.Context, o options, a map[string]any) (map[string]any, error) {
+	err := d.attach(o)
+	if err != nil {
+		if strings.Contains(err.Error(), DebugLocked) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("the chip is neither reported as locked nor can it be read, so nobody knows what the erase would destroy; power-cycle it and try again: %w", err)
+	}
+	defer func() { _ = d.detach() }()
+	d.cj.dap.SetContext(ctx)
+	if err := knownICEPick(d.cj.icepickID); err != nil {
+		return nil, err
+	}
+	c, err := d.cc26(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, bk, err := c.loadGate(a); err != nil {
+		return nil, fmt.Errorf("the debug port of this chip is open, so its contents can and must be saved first: %w", err)
+	} else {
+		return bk, nil
+	}
+}
+
 // chipEraseICEPick erases the whole chip through the ICEPick's chip erase
 // test TAP. It needs no CPU DAP, so it recovers a chip whose CCFG locks the
 // debug port. Everything is erased: firmware, NV, CCFG (and with it any
 // IEEE override); the factory FCFG1 stays.
-func (d *device) chipEraseICEPick(o options, a map[string]any) (map[string]any, error) {
+func (d *device) chipEraseICEPick(ctx context.Context, o options, a map[string]any) (map[string]any, error) {
 	if !o.cc.ChipErase {
 		return nil, status.Error(codes.PermissionDenied, "the ICEPick chip erase needs the device opened with allow_chip_erase=true")
 	}
@@ -991,12 +1085,16 @@ func (d *device) chipEraseICEPick(o options, a map[string]any) (map[string]any, 
 	if o.iface != ifaceCJTAG {
 		return nil, argErr(errors.New("the ICEPick chip erase needs interface=cjtag"))
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	if err := d.detach(); err != nil {
 		return nil, err
 	}
 	if _, err := d.probe.SetClock(o.clockHz / 1000); err != nil {
+		return nil, err
+	}
+	bk, err := d.chipEraseGate(ctx, o, a)
+	if err != nil {
 		return nil, err
 	}
 	eng, err := d.activateCJTAG(o)
@@ -1009,13 +1107,24 @@ func (d *device) chipEraseICEPick(o options, a map[string]any) (map[string]any, 
 		_ = d.probe.CJTAGDisconnect()
 		return nil, noICEPickHint(err)
 	}
+	if err := errors.Join(knownICEPick(id), ctx.Err()); err != nil {
+		_ = d.probe.CJTAGDisconnect()
+		return nil, err
+	}
 	t0 := time.Now()
+	// Not cut in the middle: the sequence is short and has its own limit.
+	ectx, ecancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer ecancel()
+	ctx = ectx
 	if err := r.ChipErase(ctx); err != nil {
 		_ = d.probe.CJTAGDisconnect()
 		return nil, err
 	}
 	_ = d.probe.CJTAGDisconnect()
 	res := map[string]any{"icepick_idcode": hex32(id), "requested": true}
+	if bk != nil {
+		res["backup"] = bk
+	}
 	// The erase resets the device; give it time, then see whether the DAP
 	// is reachable again.
 	time.Sleep(500 * time.Millisecond)

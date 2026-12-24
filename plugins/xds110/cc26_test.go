@@ -10,6 +10,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 
+	"github.com/faronov/hwlab/internal/cortexm"
 	"github.com/faronov/hwlab/internal/ti/cc26xx"
 	"github.com/faronov/hwlab/plugins/xds110/xds"
 )
@@ -272,4 +273,69 @@ func TestCC26MethodsAreAdvertised(t *testing.T) {
 			t.Fatalf("%s missing from %v", want, names)
 		}
 	}
+}
+
+// The test TAP sequence is only for the families it is known for, and a chip
+// that can be read must be saved first.
+func TestCC26ChipEraseKnowsItsTarget(t *testing.T) {
+	p, sim := cc26Plugin(t)
+	openSim(t, p, cjtagCfg(allowAll))
+	bk := cc26Backup(t, p)
+	args := map[string]any{"confirm": tokICEPickErase}
+	_, err := invoke(t, p, SimID, "DebugProbe", "cc26xx_chip_erase", args)
+	wantErr(t, err, codes.PermissionDenied, "debug port of this chip is open")
+	for _, locked := range []bool{true, false} {
+		sim.SetDAPLocked(locked)
+		for _, id := range []uint32{0x0B96D02F /* a CC3200 */, 0x3BB41093} {
+			sim.SetICEPick(id)
+			_, err = invoke(t, p, SimID, "DebugProbe", "cc26xx_chip_erase", map[string]any{"confirm": tokICEPickErase, "backup": bk})
+			wantErr(t, err, codes.FailedPrecondition, "not of a known CC13xx/CC26xx")
+		}
+	}
+	sim.SetICEPick(xds.SimCC26ICEPickID)
+	if sim.ChipErases() != 0 {
+		t.Fatal("erased")
+	}
+	args["backup"] = bk
+	if r := mustInvoke(t, p, "DebugProbe", "cc26xx_chip_erase", args); r["backup"] == nil || sim.ChipErases() != 1 {
+		t.Fatalf("%v", r)
+	}
+}
+
+// What the firmware writes until it is halted belongs into the plan, and a
+// refused call lets it run on.
+func TestCC26PlansFromAHaltedCore(t *testing.T) {
+	img := filepath.Join(t.TempDir(), "i.bin")
+	if err := os.WriteFile(img, []byte{1, 2, 3, 4}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, sim := cc26Plugin(t)
+	openSim(t, p, cjtagCfg(allowAll))
+	bk := cc26Backup(t, p)
+	mustInvoke(t, p, "DebugProbe", "resume", nil)
+	journal := byte(0)
+	sim.Core().Hooks = append([]cortexm.Hook{func(addr uint32, write bool, v uint32) (uint32, bool, error) {
+		if write && addr == cortexm.AddrDHCSR && v&2 != 0 && journal == 0 {
+			journal = 0x5A
+			sim.Core().Regions[0].Data[0x6100] = journal
+		}
+		return 0, false, nil
+	}}, sim.Core().Hooks...)
+	mustInvoke(t, p, "FlashProgramming", "program", map[string]any{"path": img, "address": "0x6000", "confirm": tokProgram, "backup": bk})
+	if f := sim.CC26Flash(); f[0x6000] != 1 || f[0x6100] != 0x5A {
+		t.Fatalf("image %x, journal %x", f[0x6000:0x6004], f[0x6100])
+	}
+	mustInvoke(t, p, "DebugProbe", "resume", nil)
+	for method, a := range map[string]map[string]any{
+		"program": {"path": img, "address": float64(xds.SimCC26Flash - 88), "confirm": tokProgram, "backup": bk},
+		"erase":   {"address": float64(xds.SimCC26Flash - 8192), "length": 8192.0, "confirm": tokErase, "backup": bk},
+	} {
+		_, err := invoke(t, p, SimID, "FlashProgramming", method, a)
+		wantErr(t, err, codes.PermissionDenied, "confirm_config")
+		if r := mustInvoke(t, p, "DebugProbe", "status", nil); r["halted"] != false {
+			t.Fatalf("a refused %s left the core halted: %v", method, r)
+		}
+	}
+	_, err := invoke(t, p, SimID, "FlashProgramming", "erase", map[string]any{"address": "0x0", "length": float64(xds.SimCC26Flash), "confirm": tokErase, "backup": bk, "confirm_config": tokCCFG})
+	wantErr(t, err, codes.PermissionDenied, tokBankErase)
 }

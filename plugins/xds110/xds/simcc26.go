@@ -39,6 +39,7 @@ type cc26Sim struct {
 	// fmtLost a mangled activation (reads ones).
 	format  uint32
 	locked  bool
+	icepick uint32
 	irPick  uint32
 	irDAP   uint32
 	irTest  uint32
@@ -63,7 +64,7 @@ const fmtLost = 0xFFFF
 // two-pin cJTAG through an ICEPick.
 func NewSimCC26x2() *Sim {
 	s := NewSim()
-	cs := &cc26Sim{regs: map[uint32]uint32{}}
+	cs := &cc26Sim{regs: map[uint32]uint32{}, icepick: SimCC26ICEPickID}
 	s.cc26 = cs
 	core := s.core
 	flash := make([]byte, SimCC26Flash)
@@ -123,6 +124,9 @@ func (s *Sim) SetCC26Flash(addr uint32, b []byte) {
 // SetDAPLocked models a CCFG that keeps the CPU DAP closed: the ICEPick
 // never links it.
 func (s *Sim) SetDAPLocked(v bool) { s.mu.Lock(); s.cc26.locked = v; s.mu.Unlock() }
+
+// SetICEPick changes the IDCODE of the ICEPick.
+func (s *Sim) SetICEPick(id uint32) { s.mu.Lock(); s.cc26.icepick = id; s.mu.Unlock() }
 
 // CC26Format is the scan format the simulated target is in.
 func (s *Sim) CC26Format() uint32 { s.mu.Lock(); defer s.mu.Unlock(); return s.cc26.format }
@@ -393,7 +397,7 @@ func (s *Sim) cc26Capture(tap, n int) uint64 {
 	if tap == 1 {
 		switch cs.irPick {
 		case 0x04:
-			return SimCC26ICEPickID
+			return uint64(s.cc26.icepick)
 		case 0x05:
 			return 0x41611CC0
 		case 0x02:
