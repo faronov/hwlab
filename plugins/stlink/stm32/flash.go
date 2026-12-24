@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/faronov/hwlab/internal/cortexm"
@@ -43,6 +44,7 @@ var (
 	ErrProtected  = errors.New("flash is protected")
 	ErrAlign      = errors.New("address or length is not word aligned")
 	ErrRange      = errors.New("range is outside the flash")
+	ErrVoltage    = errors.New("target supply unsuitable for flash operations")
 	ErrVerify     = errors.New("read-back differs from the data written")
 )
 
@@ -50,8 +52,8 @@ var (
 type Flash struct {
 	C *cortexm.Core
 	P *Profile
-	// VoltageMV is the target supply the probe measured (0 = unknown). 32-bit
-	// programming needs 2.7 V or more.
+	// VoltageMV is the target supply the probe measured (0 = unknown). F4: the
+	// 32-bit operations need 2.7 V or more, so an unknown supply is refused.
 	VoltageMV int
 	// Timeout bounds every wait for BSY.
 	Timeout time.Duration
@@ -188,13 +190,10 @@ func (f *Flash) unlock(ctx context.Context) error {
 	return nil
 }
 
-func (f *Flash) lock(ctx context.Context) error {
-	return f.C.Bus.Write32(ctx, f4CR, crLock)
-}
-
-// begin checks the preconditions common to erase and program: a halted
-// core, an F4 profile, no readout protection, and an unlocked controller.
-func (f *Flash) begin(ctx context.Context) error {
+// Preflight checks everything that can refuse a change of secs: a halted
+// core, readout and write protection, the supply. Nothing is written, so a
+// plan of many sectors is refused before its first erase.
+func (f *Flash) Preflight(ctx context.Context, secs []Sector) error {
 	if !f.P.Programmable {
 		return fmt.Errorf("%w: %s", ErrUnsupported, f.P.Note)
 	}
@@ -209,16 +208,69 @@ func (f *Flash) begin(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var regs string
+	switch f.P.Family {
+	case F1:
+		regs = fmt.Sprintf("FLASH_OBR 0x%08x, FLASH_WRPR 0x%08x, option RDP byte 0x%02x", prot.OBR, prot.WRPR, prot.OptionBytes[0])
+	case WB:
+		if err := f.wbCheck(prot); err != nil {
+			return err
+		}
+		regs = fmt.Sprintf("FLASH_OPTR 0x%08x, WRP1AR 0x%08x, WRP1BR 0x%08x", prot.WB.OPTR, prot.WB.WRP1AR, prot.WB.WRP1BR)
+	default:
+		// Erase and programming work at a lower voltage with less
+		// parallelism; this driver only implements x32.
+		switch {
+		case f.VoltageMV <= 0:
+			return fmt.Errorf("%w: it could not be measured, and x32 flash operations need 2.7 V or more (is VTref connected?)", ErrVoltage)
+		case f.VoltageMV < 2700:
+			return fmt.Errorf("%w: %d mV is below the 2.7 V of x32 flash operations", ErrVoltage, f.VoltageMV)
+		}
+		regs = fmt.Sprintf("OPTCR 0x%08x", prot.OPTCR)
+	}
 	if prot.RDP != 0 {
-		return fmt.Errorf("%w: readout protection level %d is active (OPTCR 0x%08x); this tool never changes option bytes", ErrProtected, prot.RDP, prot.OPTCR)
+		return fmt.Errorf("%w: readout protection level %d is active or pending (%s); this tool never changes option bytes", ErrProtected, prot.RDP, regs)
 	}
-	if _, err := f.wait(ctx); err != nil {
-		return err
+	for _, s := range secs {
+		if slices.Contains(prot.WriteProtected, s.Index) {
+			return fmt.Errorf("%w: sector %d is write-protected (%s)", ErrProtected, s.Index, regs)
+		}
 	}
-	if err := f.clearErrors(ctx); err != nil {
-		return err
+	return nil
+}
+
+// open runs Preflight and unlocks the controller. The caller defers relock at
+// once: it locks the controller again on every way out and adds a failure to
+// do so to the error that is there.
+func (f *Flash) open(ctx context.Context, secs []Sector) (relock func(*error), err error) {
+	if err := f.Preflight(ctx, secs); err != nil {
+		return nil, err
 	}
-	return f.unlock(ctx)
+	cr, sr, w1c, lock := uint32(f4CR), uint32(f4SR), uint32(srW1C), uint32(crLock)
+	wait, unlock := f.wait, f.unlock
+	switch f.P.Family {
+	case F1:
+		cr, sr, w1c, lock, wait, unlock = f1CR, f1SR, f1SRW1C, f1CRLock, f.f1Wait, f.f1Unlock
+	case WB:
+		cr, sr, w1c, lock, wait, unlock = wbCR, wbSR, wbSRW1C, wbCRLock, f.wbWait, f.wbUnlock
+	}
+	relock = func(errp *error) {
+		ctx := context.WithoutCancel(ctx)
+		if err := errors.Join(f.C.Bus.Write32(ctx, cr, 0), f.C.Bus.Write32(ctx, cr, lock)); err != nil {
+			*errp = errors.Join(*errp, fmt.Errorf("the flash controller could not be locked again: %w", err))
+		}
+	}
+	if _, err := wait(ctx); err != nil {
+		return nil, err
+	}
+	if err := f.C.Bus.Write32(ctx, sr, w1c); err != nil {
+		return nil, err
+	}
+	if err := unlock(ctx); err != nil {
+		relock(&err)
+		return nil, err
+	}
+	return relock, nil
 }
 
 // EraseSector erases one sector and checks the controller status and that
@@ -230,28 +282,11 @@ func (f *Flash) EraseSector(ctx context.Context, s Sector) (err error) {
 	case WB:
 		return f.wbErase(ctx, s)
 	}
-	if err := f.begin(ctx); err != nil {
-		return err
-	}
-	prot, err := f.ReadProtection(ctx)
+	relock, err := f.open(ctx, []Sector{s})
 	if err != nil {
 		return err
 	}
-	for _, w := range prot.WriteProtected {
-		if w == s.Index {
-			return fmt.Errorf("%w: sector %d is write-protected (OPTCR 0x%08x)", ErrProtected, s.Index, prot.OPTCR)
-		}
-	}
-	defer func() {
-		if lerr := f.lock(context.WithoutCancel(ctx)); lerr != nil && err == nil {
-			err = fmt.Errorf("erase done but the controller could not be re-locked: %w", lerr)
-		}
-	}()
-	if f.VoltageMV > 0 && f.VoltageMV < 2700 {
-		// Erase works at lower voltage but with x8 parallelism; this driver
-		// only implements x32 and refuses rather than guess.
-		return fmt.Errorf("target supply %d mV is below 2.7 V: x32 flash operations are not supported there", f.VoltageMV)
-	}
+	defer relock(&err)
 	cr := uint32(crSER) | uint32(s.Index)<<crSNB | psizeX32<<crPSize
 	if err := f.C.Bus.Write32(ctx, f4CR, cr); err != nil {
 		return err
@@ -306,29 +341,11 @@ func (f *Flash) Program(ctx context.Context, addr uint32, data []byte) (err erro
 	if len(data) == 0 {
 		return nil
 	}
-	if err := f.begin(ctx); err != nil {
-		return err
-	}
-	defer func() {
-		_ = f.C.Bus.Write32(context.WithoutCancel(ctx), f4CR, 0)
-		if lerr := f.lock(context.WithoutCancel(ctx)); lerr != nil && err == nil {
-			err = fmt.Errorf("programming done but the controller could not be re-locked: %w", lerr)
-		}
-	}()
-	if f.VoltageMV > 0 && f.VoltageMV < 2700 {
-		return fmt.Errorf("target supply %d mV is below 2.7 V: x32 programming is not supported there", f.VoltageMV)
-	}
-	prot, err := f.ReadProtection(ctx)
+	relock, err := f.open(ctx, f.P.Covering(addr, len(data)))
 	if err != nil {
 		return err
 	}
-	for _, s := range f.P.Covering(addr, len(data)) {
-		for _, w := range prot.WriteProtected {
-			if w == s.Index {
-				return fmt.Errorf("%w: sector %d is write-protected", ErrProtected, s.Index)
-			}
-		}
-	}
+	defer relock(&err)
 	if err := f.C.Bus.Write32(ctx, f4CR, crPG|psizeX32<<crPSize); err != nil {
 		return err
 	}

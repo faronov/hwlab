@@ -269,16 +269,9 @@ func (s *session) stageArgs(ctx context.Context, args map[string]any, fl *stm32.
 	if err != nil {
 		return nil, 0, nil, argErr(err)
 	}
-	if addr%p.PageSize != 0 || addr < stm32.FlashBase || uint64(addr)+uint64(len(img)) > uint64(p.SecureBase) {
-		return nil, 0, nil, status.Errorf(codes.OutOfRange, "address 0x%08x: the image (%d bytes) must start on a page and end below the secure start 0x%08x", addr, len(img), p.SecureBase)
-	}
-	var secs []stm32.Sector
-	for a := addr; a < p.SecureBase; a += p.PageSize {
-		sc, ok := p.SectorAt(a)
-		if !ok {
-			return nil, 0, nil, status.Errorf(codes.OutOfRange, "no page at 0x%08x", a)
-		}
-		secs = append(secs, sc)
+	secs, err := stm32.StagingPages(p, addr, len(img))
+	if err != nil {
+		return nil, 0, nil, flashErr(err)
 	}
 	bk, err := s.backupGate(ctx, args, fl, secs)
 	if err != nil {

@@ -1,6 +1,7 @@
 package stm32
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -216,46 +217,21 @@ func (f *Flash) wbUnlock(ctx context.Context) error {
 	return nil
 }
 
-func (f *Flash) wbLock(ctx context.Context) error {
-	return f.C.Bus.Write32(ctx, wbCR, wbCRLock)
-}
-
-// wbBegin checks: CPU1 halted, CPU2 not booted, no RDP, no PCROP, the secure
-// boundary unchanged since detection; then waits for the controller and
-// unlocks it.
-func (f *Flash) wbBegin(ctx context.Context) (Protection, error) {
-	st, err := f.C.Status(ctx)
-	if err != nil {
-		return Protection{}, err
-	}
-	if !st.Halted {
-		return Protection{}, errors.New("the core must be halted before flash is modified")
-	}
-	prot, err := f.wbProtection(ctx)
-	if err != nil {
-		return prot, err
-	}
+// wbCheck checks that CPU2 is not booted, no PCROP area is configured and the
+// secure boundary has not moved since detection.
+func (f *Flash) wbCheck(prot Protection) error {
 	if prot.WB.PWRCR4&wbC2BOOT != 0 {
-		return prot, fmt.Errorf("%w (PWR_CR4 0x%08x): it may access flash concurrently, and this driver does not arbitrate through HSEM. "+
+		return fmt.Errorf("%w (PWR_CR4 0x%08x): it may access flash concurrently, and this driver does not arbitrate through HSEM. "+
 			"Do a system reset with halt=true first (that clears C2BOOT and keeps CPU2 stopped), then retry", ErrCPU2Running, prot.WB.PWRCR4)
 	}
-	if prot.RDP != 0 {
-		return prot, fmt.Errorf("%w: readout protection level %d is active (FLASH_OPTR 0x%08x); this tool never changes option bytes", ErrProtected, prot.RDP, prot.WB.OPTR)
-	}
 	if prot.PCROPActive {
-		return prot, fmt.Errorf("%w: a PCROP area is configured (PCROP1A 0x%03x..0x%03x, PCROP1B 0x%03x..0x%03x): not modelled, refusing", ErrProtected,
+		return fmt.Errorf("%w: a PCROP area is configured (PCROP1A 0x%03x..0x%03x, PCROP1B 0x%03x..0x%03x): not modelled, refusing", ErrProtected,
 			prot.WB.PCROP1ASR&0x1FF, prot.WB.PCROP1AER&0x1FF, prot.WB.PCROP1BSR&0x1FF, prot.WB.PCROP1BER&0x1FF)
 	}
 	if sec := FlashBase + (prot.WB.SFR&0xFF)*wbPage; min(sec, FlashBase+f.P.FlashSize()) != f.P.SecureBase {
-		return prot, fmt.Errorf("%w: the secure flash start moved from 0x%08x to 0x%08x since detection (FLASH_SFR 0x%08x)", ErrProtected, f.P.SecureBase, sec, prot.WB.SFR)
+		return fmt.Errorf("%w: the secure flash start moved from 0x%08x to 0x%08x since detection (FLASH_SFR 0x%08x)", ErrProtected, f.P.SecureBase, sec, prot.WB.SFR)
 	}
-	if _, err := f.wbWait(ctx); err != nil {
-		return prot, err
-	}
-	if err := f.C.Bus.Write32(ctx, wbSR, wbSRW1C); err != nil {
-		return prot, err
-	}
-	return prot, f.wbUnlock(ctx)
+	return nil
 }
 
 func (f *Flash) wbInUser(addr uint32, n int) bool {
@@ -268,22 +244,13 @@ func (f *Flash) wbErase(ctx context.Context, s Sector) (err error) {
 	if s.Size != wbPage || (s.Addr-FlashBase)%wbPage != 0 || !f.wbInUser(s.Addr, int(s.Size)) {
 		return fmt.Errorf("%w: page 0x%08x+%d is not a user page below the secure start 0x%08x", ErrRange, s.Addr, s.Size, f.P.SecureBase)
 	}
-	prot, err := f.wbBegin(ctx)
+	// The page number comes from the address, not from the caller's index.
+	page := (s.Addr - FlashBase) / wbPage
+	relock, err := f.open(ctx, []Sector{{Index: int(page)}})
 	if err != nil {
 		return err
 	}
-	// The page number comes from the address, not from the caller's index.
-	if i, bad := protectedIn(prot, []Sector{{Index: int((s.Addr - FlashBase) / wbPage)}}); bad {
-		return fmt.Errorf("%w: page %d is write-protected (WRP1AR 0x%08x WRP1BR 0x%08x)", ErrProtected, i, prot.WB.WRP1AR, prot.WB.WRP1BR)
-	}
-	defer func() {
-		ctx := context.WithoutCancel(ctx)
-		_ = f.C.Bus.Write32(ctx, wbCR, 0)
-		if lerr := f.wbLock(ctx); lerr != nil && err == nil {
-			err = fmt.Errorf("erase done but the controller could not be re-locked: %w", lerr)
-		}
-	}()
-	page := (s.Addr - FlashBase) / wbPage
+	defer relock(&err)
 	cr := uint32(wbCRPER) | page<<wbCRPNB
 	if err := f.C.Bus.Write32(ctx, wbCR, cr); err != nil {
 		return err
@@ -344,20 +311,11 @@ func (f *Flash) wbProgram(ctx context.Context, addr uint32, data []byte) (err er
 	if len(todo) == 0 {
 		return nil
 	}
-	prot, err := f.wbBegin(ctx)
+	relock, err := f.open(ctx, f.P.Covering(addr, len(data)))
 	if err != nil {
 		return err
 	}
-	if i, bad := protectedIn(prot, f.P.Covering(addr, len(data))); bad {
-		return fmt.Errorf("%w: page %d is write-protected", ErrProtected, i)
-	}
-	defer func() {
-		ctx := context.WithoutCancel(ctx)
-		_ = f.C.Bus.Write32(ctx, wbCR, 0)
-		if lerr := f.wbLock(ctx); lerr != nil && err == nil {
-			err = fmt.Errorf("programming done but the controller could not be re-locked: %w", lerr)
-		}
-	}()
+	defer relock(&err)
 	if err := f.C.Bus.Write32(ctx, wbCR, wbCRPG); err != nil {
 		return err
 	}
@@ -395,20 +353,22 @@ func (f *Flash) wbProgram(ctx context.Context, addr uint32, data []byte) (err er
 }
 
 // NeedsErase reports whether turning cur into want needs the page erased
-// first. F4 can clear bits in place; STM32WB can only program a double-word
-// that reads erased, so any change to a non-erased double-word needs one.
+// first. F4 can clear bits in place; F1 programs only halfwords and STM32WB
+// only double-words that read erased, so any change to another one needs an
+// erase, also when it only clears bits.
 func (f *Flash) NeedsErase(cur, want []byte) bool {
-	if f.P.Family == WB {
-		for i := 0; i+8 <= len(cur) && i+8 <= len(want); i += 8 {
-			c, w := binary.LittleEndian.Uint64(cur[i:]), binary.LittleEndian.Uint64(want[i:])
-			if c != w && c != ^uint64(0) {
+	unit := map[Family]int{F1: 2, WB: 8}[f.P.Family]
+	if unit == 0 {
+		for i := range want {
+			if want[i]&^cur[i] != 0 {
 				return true
 			}
 		}
 		return false
 	}
-	for i := range want {
-		if want[i]&^cur[i] != 0 {
+	for i := 0; i+unit <= len(cur) && i+unit <= len(want); i += unit {
+		c := cur[i : i+unit]
+		if !bytes.Equal(c, want[i:i+unit]) && bytes.Count(c, []byte{0xFF}) != unit {
 			return true
 		}
 	}

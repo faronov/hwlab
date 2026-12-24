@@ -827,6 +827,11 @@ func FUSErrorName(c byte) string {
 // reboot into the FUS (AN5185). Returns the FUS state (idle unless an
 // operation is pending) and the device info.
 func (f *FUS) EnterFUS(ctx context.Context) (byte, DeviceInfo, error) {
+	// Before the reset too: without the stub it would start the application.
+	// A link that does not answer yet is left to the reset to recover.
+	if err := f.requireParked(ctx); errors.Is(err, ErrNotParked) {
+		return 0, DeviceInfo{}, err
+	}
 	if err := f.SystemReset(ctx); err != nil {
 		return 0, DeviceInfo{}, err
 	}
@@ -1001,20 +1006,40 @@ func StagingAddress(secureBase uint32, size int) uint32 {
 	return (secureBase - uint32(size)) &^ (wbPage - 1)
 }
 
+// StagingPages are the pages that staging size bytes at addr erases: all from
+// addr up to the secure start. CPU1's boot page is never one of them: it
+// holds the park stub, without which the resets of the FUS start whatever
+// the erase left there.
+func StagingPages(p *Profile, addr uint32, size int) ([]Sector, error) {
+	if addr%wbPage != 0 || addr < ParkStubAddr+wbPage || uint64(addr)+uint64(size) > uint64(p.SecureBase) {
+		return nil, fmt.Errorf("%w: staging address 0x%08x for %d bytes: want a page above CPU1's boot page (0x%08x holds the park stub) from which the image ends below the secure start 0x%08x",
+			ErrRange, addr, size, uint32(ParkStubAddr), p.SecureBase)
+	}
+	var secs []Sector
+	for a := addr; a < p.SecureBase; a += wbPage {
+		s, ok := p.SectorAt(a)
+		if !ok {
+			return nil, fmt.Errorf("%w: no page at 0x%08x", ErrRange, a)
+		}
+		secs = append(secs, s)
+	}
+	return secs, nil
+}
+
 // Stage erases [addr, secure start) and programs the image (padded with
 // 0xFF to a double-word) at addr, then reads it back. CPU2 must not be
 // booted (the flash driver checks it).
 func (f *FUS) Stage(ctx context.Context, fl *Flash, addr uint32, img []byte) error {
-	if addr%wbPage != 0 || addr < FlashBase || uint64(addr)+uint64(len(img)) > uint64(fl.P.SecureBase) {
-		return fmt.Errorf("%w: staging address 0x%08x for %d bytes is not page aligned below the secure start 0x%08x", ErrRange, addr, len(img), fl.P.SecureBase)
+	secs, err := StagingPages(fl.P, addr, len(img))
+	if err != nil {
+		return err
 	}
-	for a := addr; a < fl.P.SecureBase; a += wbPage {
-		s, ok := fl.P.SectorAt(a)
-		if !ok {
-			return fmt.Errorf("%w: no page at 0x%08x", ErrRange, a)
-		}
+	if err := fl.Preflight(ctx, secs); err != nil {
+		return err
+	}
+	for _, s := range secs {
 		if err := fl.EraseSector(ctx, s); err != nil {
-			return fmt.Errorf("erasing 0x%08x: %w", a, err)
+			return fmt.Errorf("erasing 0x%08x: %w", s.Addr, err)
 		}
 	}
 	data := append([]byte(nil), img...)
@@ -1153,6 +1178,15 @@ func (f *FUS) Upgrade(ctx context.Context, img []byte, addr uint32, pre Check) (
 	var r OpResult
 	if err := CheckImage(img); err != nil {
 		return r, err
+	}
+	if addr != 0 { // refused before the first reset
+		p, err := Detect(ctx, f.C)
+		if err != nil {
+			return r, err
+		}
+		if _, err := StagingPages(p, addr, len(img)); err != nil {
+			return r, err
+		}
 	}
 	var err error
 	if r.Before, r.SecBefore, err = f.enterIdle(ctx); err != nil {

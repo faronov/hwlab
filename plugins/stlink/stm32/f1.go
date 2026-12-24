@@ -168,61 +168,13 @@ func (f *Flash) f1Unlock(ctx context.Context) error {
 	return nil
 }
 
-func (f *Flash) f1Lock(ctx context.Context) error {
-	return f.C.Bus.Write32(ctx, f1CR, f1CRLock)
-}
-
-// f1Begin checks a halted core and no readout protection, then unlocks the
-// controller. OPTKEYR is never written.
-func (f *Flash) f1Begin(ctx context.Context) (Protection, error) {
-	st, err := f.C.Status(ctx)
-	if err != nil {
-		return Protection{}, err
-	}
-	if !st.Halted {
-		return Protection{}, errors.New("the core must be halted before flash is modified")
-	}
-	prot, err := f.f1Protection(ctx)
-	if err != nil {
-		return prot, err
-	}
-	if prot.RDP != 0 {
-		return prot, fmt.Errorf("%w: readout protection is active or pending (FLASH_OBR 0x%08x, option RDP byte 0x%02x); this tool never changes option bytes", ErrProtected, prot.OBR, prot.OptionBytes[0])
-	}
-	if _, err := f.f1Wait(ctx); err != nil {
-		return prot, err
-	}
-	if err := f.C.Bus.Write32(ctx, f1SR, f1SRW1C); err != nil {
-		return prot, err
-	}
-	return prot, f.f1Unlock(ctx)
-}
-
-func protectedIn(prot Protection, secs []Sector) (int, bool) {
-	for _, s := range secs {
-		for _, w := range prot.WriteProtected {
-			if w == s.Index {
-				return s.Index, true
-			}
-		}
-	}
-	return 0, false
-}
-
 // f1Erase erases one page (PER + AR + STRT) and checks it reads back erased.
 func (f *Flash) f1Erase(ctx context.Context, s Sector) (err error) {
-	prot, err := f.f1Begin(ctx)
+	relock, err := f.open(ctx, []Sector{s})
 	if err != nil {
 		return err
 	}
-	if i, bad := protectedIn(prot, []Sector{s}); bad {
-		return fmt.Errorf("%w: page %d is write-protected (FLASH_WRPR 0x%08x)", ErrProtected, i, prot.WRPR)
-	}
-	defer func() {
-		if lerr := f.f1Lock(context.WithoutCancel(ctx)); lerr != nil && err == nil {
-			err = fmt.Errorf("erase done but the controller could not be re-locked: %w", lerr)
-		}
-	}()
+	defer relock(&err)
 	if err := f.C.Bus.Write32(ctx, f1CR, f1CRPER); err != nil {
 		return err
 	}
@@ -389,26 +341,20 @@ func (f *Flash) f1Program(ctx context.Context, addr uint32, data []byte) (err er
 	if len(runs) == 0 {
 		return nil
 	}
-	prot, err := f.f1Begin(ctx)
+	relock, err := f.open(ctx, f.P.Covering(addr, len(data)))
 	if err != nil {
 		return err
 	}
-	if i, bad := protectedIn(prot, f.P.Covering(addr, len(data))); bad {
-		return fmt.Errorf("%w: page %d is write-protected (FLASH_WRPR 0x%08x)", ErrProtected, i, prot.WRPR)
-	}
+	defer relock(&err)
 	chunk := f.loaderChunk()
 	st, err := f.saveState(ctx, loaderBufOff+chunk)
 	if err != nil {
 		return err
 	}
 	defer func() {
-		ctx := context.WithoutCancel(ctx)
-		_ = f.C.Bus.Write32(ctx, f1SR, f1SRW1C)
-		if lerr := f.f1Lock(ctx); lerr != nil && err == nil {
-			err = fmt.Errorf("programming done but the controller could not be re-locked: %w", lerr)
-		}
-		if rerr := f.restoreState(ctx, st); rerr != nil && err == nil {
-			err = fmt.Errorf("programming done but the core state could not be restored: %w", rerr)
+		_ = f.C.Bus.Write32(context.WithoutCancel(ctx), f1SR, f1SRW1C)
+		if rerr := f.restoreState(ctx, st); rerr != nil {
+			err = errors.Join(err, fmt.Errorf("the core state could not be restored: %w", rerr))
 		}
 	}()
 	if err := f.C.Write(ctx, loaderBase, LoaderBytes()); err != nil {

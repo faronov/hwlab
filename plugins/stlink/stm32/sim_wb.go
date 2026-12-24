@@ -607,3 +607,6 @@ func (s *SimWB) flashReg(addr uint32, write bool, v uint32) (uint32, bool, error
 	}
 	return 0, true, nil
 }
+
+// Locked reports whether the flash controller is locked.
+func (s *SimWB) Locked() bool { return s.locked }

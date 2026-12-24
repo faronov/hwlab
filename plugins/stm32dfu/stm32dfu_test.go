@@ -287,6 +287,8 @@ func TestEraseGates(t *testing.T) {
 	r.fail(t, codes.InvalidArgument, "page", id, flash, "erase", args("address", "0x08001004"))
 	r.fail(t, codes.OutOfRange, "secure", id, flash, "erase", args("address", "0x080CA000", "length", 8192))
 	r.fail(t, codes.OutOfRange, "", id, flash, "erase", args("address", "0x07FFF000"))
+	r.fail(t, codes.PermissionDenied, "allow_chip_erase", id, flash, "erase", args("address", "0x08000000", "length", 0xCB*4096))
+	r.fail(t, codes.PermissionDenied, "allow_chip_erase", id, flash, "erase", args("address", "0x08000000", "length", 0xCB*4096, "confirm", tokEraseAll))
 	// A backup whose page no longer matches the flash.
 	d.SetFlash(0x08001000, []byte{1, 2, 3})
 	r.fail(t, codes.FailedPrecondition, "no longer matches", id, flash, "erase", args())

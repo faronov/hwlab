@@ -147,6 +147,7 @@ func TestFUSPreCheckChangesNothing(t *testing.T) {
 
 func TestFUSRejectsBadImageAndAddress(t *testing.T) {
 	s, _, f := newFUS(t)
+	resets := s.Resets
 	ctx := context.Background()
 	if _, err := f.Upgrade(ctx, image(4096), 0, nil); err == nil {
 		t.Fatal("image without footer accepted")
@@ -154,8 +155,12 @@ func TestFUSRejectsBadImageAndAddress(t *testing.T) {
 	if _, err := f.Upgrade(ctx, coproImage(8192, fusKind), 0x080CA000, nil); !errors.Is(err, stm32.ErrRange) {
 		t.Fatalf("image across the secure start: %v", err)
 	}
-	if s.Erases != 0 {
-		t.Fatal("flash erased")
+	// CPU1's boot page holds the park stub: never a staging page.
+	if _, err := f.Upgrade(ctx, coproImage(8192, fusKind), stm32.FlashBase, nil); !errors.Is(err, stm32.ErrRange) || len(s.Commands) != 0 {
+		t.Fatalf("staging over the park stub: %v", err)
+	}
+	if s.Erases != 0 || s.Resets != resets {
+		t.Fatal("flash erased, or the chip reset for a call that was refused")
 	}
 }
 
@@ -195,11 +200,12 @@ func TestFUSResetWithCPU1RunningAborts(t *testing.T) {
 
 func TestFUSRequiresParkedCPU1(t *testing.T) {
 	s, _, f := newUnparkedFUS(t)
+	resets := s.Resets
 	if _, _, err := f.EnterFUS(context.Background()); !errors.Is(err, stm32.ErrNotParked) {
 		t.Fatal(err)
 	}
-	if len(s.Commands) != 0 || s.CPU2Resets != 0 {
-		t.Fatal("CPU2 was booted although CPU1 is not parked")
+	if len(s.Commands) != 0 || s.CPU2Resets != 0 || s.Resets != resets {
+		t.Fatal("the chip was reset or CPU2 was booted although CPU1 is not parked")
 	}
 }
 

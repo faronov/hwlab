@@ -149,3 +149,6 @@ func (s *SimF4) hook(addr uint32, write bool, v uint32) (uint32, bool, error) {
 	}
 	return 0, false, nil
 }
+
+// Locked reports whether the flash controller is locked.
+func (s *SimF4) Locked() bool { return s.locked }

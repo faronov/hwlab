@@ -178,11 +178,83 @@ func TestNeedsHaltedCore(t *testing.T) {
 	}
 }
 
-func TestLowVoltageRefused(t *testing.T) {
+func TestLowOrUnknownVoltageRefused(t *testing.T) {
 	ctx := context.Background()
-	_, _, p, f := setup(t, 256)
-	f.VoltageMV = 2300
-	if err := f.EraseSector(ctx, p.Sectors[0]); err == nil {
-		t.Fatal("x32 operations below 2.7 V must be refused")
+	s, _, p, f := setup(t, 256)
+	for _, mv := range []int{2300, 0} {
+		f.VoltageMV = mv
+		if err := errors.Join(f.EraseSector(ctx, p.Sectors[0]), f.Program(ctx, p.Sectors[0].Addr, make([]byte, 4))); !errors.Is(err, stm32.ErrVoltage) || s.Erases+s.Programs != 0 {
+			t.Fatalf("x32 operations at %d mV must be refused: %v", mv, err)
+		}
+	}
+}
+
+// A refusal used to leave the controller unlocked for whatever ran next.
+func TestControllerIsLockedOnEveryWayOut(t *testing.T) {
+	ctx := context.Background()
+	type rig struct {
+		f       *stm32.Flash
+		locked  func() bool
+		fail    map[uint32]error
+		protect func()
+	}
+	f4 := func(t *testing.T) rig {
+		s, _, _, f := setup(t, 256)
+		s.FailAddr = map[uint32]error{}
+		return rig{f, s.Locked, s.FailAddr, func() { s.NWRP = 0xFFF &^ 1 }}
+	}
+	f1 := func(t *testing.T) rig {
+		s, _, _, f := setupF1(t, 64)
+		s.FailAddr = map[uint32]error{}
+		return rig{f, s.Locked, s.FailAddr, func() { s.WRPR = 0xFFFFFFFE }}
+	}
+	wb := func(t *testing.T) rig {
+		s, _, _, f := setupWB(t)
+		s.FailAddr = map[uint32]error{}
+		return rig{f, s.Locked, s.FailAddr, func() { s.WRP1AR = 0 }}
+	}
+	for name, mk := range map[string]func(*testing.T) rig{"F4": f4, "F1": f1, "WB": wb} {
+		data := make([]byte, 8)
+		r := mk(t)
+		r.protect()
+		if err := r.f.EraseSector(ctx, r.f.P.Sectors[0]); !errors.Is(err, stm32.ErrProtected) || !r.locked() {
+			t.Errorf("%s: erase of a protected sector: %v, locked %v", name, err, r.locked())
+		}
+		if err := r.f.Program(ctx, stm32.FlashBase, data); !errors.Is(err, stm32.ErrProtected) || !r.locked() {
+			t.Errorf("%s: program into a protected sector: %v, locked %v", name, err, r.locked())
+		}
+		if err := r.f.Preflight(ctx, r.f.P.Sectors); !errors.Is(err, stm32.ErrProtected) {
+			t.Errorf("%s: preflight: %v", name, err)
+		}
+		r = mk(t)
+		if name == "F1" { // the state of the loader's SRAM cannot be saved
+			r.fail[0x20000000] = errors.New("bus fault")
+			if err := r.f.Program(ctx, stm32.FlashBase, data); err == nil || !r.locked() {
+				t.Errorf("F1: loader state: %v, locked %v", err, r.locked())
+			}
+		}
+	}
+}
+
+// Clearing one more bit of a programmed unit is only possible in place on F4.
+func TestNeedsEraseFollowsTheProgrammingUnit(t *testing.T) {
+	_, _, _, f4 := setup(t, 256)
+	_, _, _, f1 := setupF1(t, 64)
+	_, _, _, wb := setupWB(t)
+	blank := bytes.Repeat([]byte{0xFF}, 8)
+	fffe := append([]byte{0xFE, 0xFF}, blank[2:]...)
+	fffc := append([]byte{0xFC, 0xFF}, blank[2:]...)
+	other := append(append([]byte{}, blank[:4]...), 1, 2, 0xFF, 0xFF)
+	mixed := append(append([]byte{}, fffe[:4]...), 1, 2, 0xFF, 0xFF)
+	for _, c := range []struct {
+		cur, want  []byte
+		f4, f1, wb bool
+	}{
+		{blank, fffe, false, false, false}, {fffe, fffe, false, false, false}, {fffe, fffc, false, true, true}, {fffe, blank, true, true, true},
+		{fffe, mixed, false, false, true}, {blank, other, false, false, false},
+	} {
+		if got := [3]bool{f4.NeedsErase(c.cur, c.want), f1.NeedsErase(c.cur, c.want), wb.NeedsErase(c.cur, c.want)}; got != [3]bool{c.f4, c.f1, c.wb} {
+			t.Errorf("%x -> %x: F4, F1, WB %v", c.cur, c.want, got)
+		}
 	}
 }

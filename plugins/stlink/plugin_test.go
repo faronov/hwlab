@@ -3,6 +3,7 @@ package stlinkplugin
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -95,6 +96,8 @@ const (
 	flash = "FlashProgramming"
 	ident = "TargetIdentify"
 )
+
+var allowChip = map[string]any{"allow_flash": true, "allow_erase": true, "allow_chip_erase": true}
 
 var allowAll = map[string]any{"allow_memory_write": true, "allow_reset": true, "allow_flash": true, "allow_erase": true}
 
@@ -632,6 +635,103 @@ func TestFlashProgramVerifyRestoreCycle(t *testing.T) {
 	if rm["whole_flash_matches_backup"] != true || sha(f.Flash) != bk["sha256"] || string(f.Flash) != string(orig) {
 		t.Fatalf("%v", rm)
 	}
+}
+
+// The firmware writes until it is halted: what it wrote last must not be
+// overwritten with an older copy of its sector.
+func TestFlashIsReadForAPlanOnlyWhenHalted(t *testing.T) {
+	for _, m := range []string{"program", "restore", "erase"} {
+		r, id, f := flashRig(t, allowAll)
+		bk := r.must(t, id, flash, "backup", map[string]any{"dir": t.TempDir()})["path"]
+		journal := 0
+		f.Hooks = append([]cortexm.Hook{func(addr uint32, write bool, v uint32) (uint32, bool, error) {
+			if write && addr == 0xE000EDF0 && v&2 != 0 && journal == 0 {
+				journal = 1
+				f.Flash[0x100] = 0x5A
+			}
+			return 0, false, nil
+		}}, f.Hooks...)
+		args := map[string]map[string]any{
+			"program": {"path": writeFile(t, "i", []byte{1, 2, 3, 4}), "address": "0x08000000", "confirm": tokProgram, "backup": bk},
+			"restore": {"path": bk, "confirm": tokRestore},
+			"erase":   {"mode": "region", "address": "0x08000000", "length": 16384.0, "confirm": tokEraseReg, "backup": bk},
+		}[m]
+		_, err := r.call(id, flash, m, args)
+		if m == "restore" { // it means to replace the journal, and must see it
+			if err != nil || f.Flash[0x100] != 0xFF {
+				t.Fatalf("restore: %v, journal 0x%02x", err, f.Flash[0x100])
+			}
+			continue
+		}
+		if status.Code(err) != codes.FailedPrecondition || f.Flash[0x100] != 0x5A || f.Erases+f.Programs != 0 {
+			t.Fatalf("%s: %v, journal 0x%02x", m, err, f.Flash[0x100])
+		}
+		if st := r.must(t, id, "DebugProbe", "read_registers", nil); st["was_running"] != true {
+			t.Fatalf("%s: a refused call left the core halted: %v", m, st)
+		}
+	}
+}
+
+// One protected sector refuses the whole plan before the first erase.
+func TestProtectionIsCheckedBeforeTheFirstErase(t *testing.T) {
+	r, id, f := flashRig(t, allowChip)
+	for i := range f.Flash {
+		f.Flash[i] = byte(i)
+	}
+	bk := r.must(t, id, flash, "backup", map[string]any{"dir": t.TempDir()})["path"]
+	f.NWRP = 0xFFF &^ (1 << 7) // the last sector
+	img := writeFile(t, "i", make([]byte, 512<<10))
+	for m, args := range map[string]map[string]any{
+		"program": {"path": img, "address": "0x08000000", "confirm": tokProgram, "backup": bk},
+		"erase":   {"mode": "chip", "confirm": tokEraseChip, "backup": bk},
+	} {
+		r.fail(t, codes.PermissionDenied, "sector 7", id, flash, m, args)
+	}
+	f.Flash[0], f.Flash[len(f.Flash)-1] = 0, 0
+	r.fail(t, codes.PermissionDenied, "sector 7", id, flash, "restore", map[string]any{"path": bk, "confirm": tokRestore})
+	if f.Erases+f.Programs != 0 {
+		t.Fatalf("%d erases, %d programs before the refusal", f.Erases, f.Programs)
+	}
+}
+
+func TestVoltageIsMeasuredForEachChange(t *testing.T) {
+	r, id, f := flashRig(t, allowAll)
+	mv := 3300
+	r.cfg("SIMF").VoltageMV = func() int { return mv }
+	if err := errors.Join(r.CloseDevice(context.Background(), id), r.OpenDevice(context.Background(), id, allowAll)); err != nil {
+		t.Fatal(err)
+	}
+	bk := r.must(t, id, flash, "backup", map[string]any{"dir": t.TempDir()})["path"]
+	args := map[string]any{"path": writeFile(t, "i", []byte{1, 2, 3, 4}), "address": "0x08000000", "confirm": tokProgram, "backup": bk}
+	mv = 2300
+	r.fail(t, codes.FailedPrecondition, "2300 mV", id, flash, "program", args)
+	mv = 0
+	r.fail(t, codes.FailedPrecondition, "could not be measured", id, flash, "program", args)
+	mv = 3300
+	r.must(t, id, flash, "program", args)
+	if f.Programs == 0 {
+		t.Fatal("not programmed")
+	}
+}
+
+func TestARegionOverTheWholeFlashIsAWholeFlashErase(t *testing.T) {
+	r, id, f := flashRig(t, map[string]any{"allow_flash": true, "allow_erase": true})
+	bk := r.must(t, id, flash, "backup", map[string]any{"dir": t.TempDir()})["path"]
+	args := func(tok string) map[string]any {
+		return map[string]any{"mode": "region", "address": "0x08000000", "length": float64(len(f.Flash)), "confirm": tok, "backup": bk}
+	}
+	r.fail(t, codes.PermissionDenied, "allow_chip_erase", id, flash, "erase", args(tokEraseChip))
+	if err := r.OpenDevice(context.Background(), id, allowChip); err != nil {
+		t.Fatal(err)
+	}
+	r.fail(t, codes.PermissionDenied, tokEraseChip, id, flash, "erase", args(tokEraseReg))
+	one := args(tokEraseChip)
+	one["length"] = 16384.0
+	r.fail(t, codes.PermissionDenied, tokEraseReg, id, flash, "erase", one)
+	if f.Erases != 0 {
+		t.Fatal("erased")
+	}
+	r.must(t, id, flash, "erase", args(tokEraseChip))
 }
 
 func TestProgramCorruptionIsReported(t *testing.T) {

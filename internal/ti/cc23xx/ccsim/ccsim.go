@@ -46,9 +46,9 @@ type Device struct {
 	SACI *saci.Sim
 
 	// NeverExit makes the boot ROM ignore SACI exit commands (device stuck).
-	// NoCfgID makes the CFG-AP device id read as 0.
-	NoCfgID   bool
 	NeverExit bool
+	// NoCfgID makes the CFG-AP device id read as 0.
+	NoCfgID bool
 
 	inSACI     bool
 	bootsta    uint8

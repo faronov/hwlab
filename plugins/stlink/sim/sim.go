@@ -30,6 +30,9 @@ type Config struct {
 	Target *cortexm.Sim
 	// DPIDCode is returned by READ_IDCODES (default 0x2BA01477).
 	DPIDCode uint32
+	// VoltageMV is the target supply at this moment (default 3245; 0: the
+	// probe cannot measure it).
+	VoltageMV func() int
 	// NoTarget makes ENTER_SWD fail with the "no ACK" status the real probe
 	// reports for a missing or unpowered target.
 	NoTarget bool
@@ -306,7 +309,13 @@ func (d *Device) command(c []byte) {
 	case 0xF5:
 		d.reply(byte(d.mode), 0)
 	case 0xF7:
-		d.reply(append(le32(0x5e4), le32(0x7fa)...)...)
+		factor, reading := uint32(0x5e4), uint32(0x7fa)
+		if d.cfg.VoltageMV != nil {
+			if factor, reading = 2400, uint32(d.cfg.VoltageMV()); reading == 0 {
+				factor = 0
+			}
+		}
+		d.reply(append(le32(factor), le32(reading)...)...)
 	case 0xF3:
 		if c[1] == 0x07 {
 			d.mode = 1

@@ -76,11 +76,26 @@ func (s *session) flashTarget(ctx context.Context) (*stm32.Flash, *stm32.Profile
 			unsupportedHW, what, err)
 	}
 	s.chip = p
-	mv := 0
-	if s.info.VoltageOK {
-		mv = s.info.VoltageMV
+	return stm32.NewFlash(s.core, p, 0), p, nil
+}
+
+// flashToChange is flashTarget for a method that modifies flash: the part must
+// be programmable, and the supply of an F4 is measured now, not remembered
+// from the connection.
+func (s *session) flashToChange(ctx context.Context) (*stm32.Flash, *stm32.Profile, error) {
+	fl, p, err := s.flashTarget(ctx)
+	if err != nil {
+		return nil, nil, err
 	}
-	return stm32.NewFlash(s.core, p, mv), p, nil
+	if !p.Programmable {
+		return nil, nil, status.Errorf(codes.Unimplemented, "%s (family %s): %s", p.Name, p.Family, p.Note)
+	}
+	if p.Family == stm32.F4 {
+		if fl.VoltageMV, err = s.conn.TargetVoltage(ctx); err != nil {
+			return nil, nil, status.Errorf(codes.FailedPrecondition, "the target supply could not be measured (%v) and 32-bit flash operations need 2.7 V or more: nothing was changed", err)
+		}
+	}
+	return fl, p, nil
 }
 
 func (s *session) needFlash(erase bool) error {
@@ -114,6 +129,8 @@ func flashErr(err error) error {
 		return status.Error(codes.DataLoss, err.Error())
 	case errors.Is(err, stm32.ErrProtected):
 		return status.Error(codes.PermissionDenied, err.Error())
+	case errors.Is(err, stm32.ErrVoltage):
+		return status.Error(codes.FailedPrecondition, err.Error())
 	case errors.Is(err, stm32.ErrUnsupported):
 		return status.Error(codes.Unimplemented, err.Error())
 	}
@@ -144,9 +161,9 @@ func (s *session) requireHalted(ctx context.Context) (wasRunning bool, err error
 	return true, nil
 }
 
-// resumeRefused ends a modifying call before anything was written: a core it
-// halted runs again.
-func (s *session) resumeRefused(ctx context.Context, wasRunning bool, err error) error {
+// refuse ends a modifying call before anything was changed: a core it halted
+// runs again.
+func (s *session) refuse(ctx context.Context, wasRunning bool, err error) error {
 	if !wasRunning {
 		return err
 	}
@@ -475,14 +492,6 @@ func wbLayoutHint(p *stm32.Profile) string {
 	return fmt.Sprintf("; on STM32WB the backup covers the user flash below the secure start (now 0x%08x), which FUS operations move: take a new backup", p.SecureBase)
 }
 
-// modifiable checks the chip can be changed at all.
-func modifiable(p *stm32.Profile) error {
-	if !p.Programmable {
-		return status.Errorf(codes.Unimplemented, "%s (family %s): %s", p.Name, p.Family, p.Note)
-	}
-	return nil
-}
-
 // ---- erase ----
 
 func (s *session) flashErase(ctx context.Context, args map[string]any) (map[string]any, error) {
@@ -512,14 +521,13 @@ func (s *session) flashErase(ctx context.Context, args map[string]any) (map[stri
 		if err := tokenIs(args, "confirm", tokEraseChip, "whole-flash erase"); err != nil {
 			return nil, err
 		}
-	} else if err := tokenIs(args, "confirm", tokEraseReg, "erasing a flash region"); err != nil {
-		return nil, err
+	} else if tok, _ := args["confirm"].(string); tok != tokEraseChip { // a region may turn out to be the whole flash
+		if err := tokenIs(args, "confirm", tokEraseReg, "erasing a flash region"); err != nil {
+			return nil, err
+		}
 	}
-	fl, p, err := s.flashTarget(ctx)
+	fl, p, err := s.flashToChange(ctx)
 	if err != nil {
-		return nil, err
-	}
-	if err := modifiable(p); err != nil {
 		return nil, err
 	}
 	var secs []stm32.Sector
@@ -536,20 +544,28 @@ func (s *session) flashErase(ctx context.Context, args map[string]any) (map[stri
 				addr, n, secs[0].Addr, secs[len(secs)-1].Addr+secs[len(secs)-1].Size))
 		}
 	}
-	bk, err := s.backupGate(ctx, args, fl, secs)
-	if err != nil {
-		return nil, err
+	if mode == "region" {
+		if whole := len(secs) == len(p.Sectors); whole && (!s.o.perm.chipErase || args["confirm"] != tokEraseChip) {
+			return nil, denied("this region is the whole flash: erasing it needs allow_chip_erase=true in the device configuration and confirm=%q", tokEraseChip)
+		} else if !whole && args["confirm"] != tokEraseReg {
+			return nil, denied("this region is not the whole flash: erasing it needs confirm=%q", tokEraseReg)
+		}
 	}
+	// From here the flash must not change under the checks.
 	wasRunning, err := s.requireHalted(ctx)
 	if err != nil {
 		return nil, err
 	}
+	bk, err := s.backupGate(ctx, args, fl, secs)
+	if err == nil {
+		err = flashErr(fl.Preflight(ctx, secs))
+	}
+	if err != nil {
+		return nil, s.refuse(ctx, wasRunning, err)
+	}
 	erased := []any{}
 	for _, sc := range secs {
 		if err := fl.EraseSector(ctx, sc); err != nil {
-			if len(erased) == 0 && errors.Is(err, stm32.ErrProtected) {
-				return nil, flashErr(err) // refused before anything was erased
-			}
 			return nil, status.Errorf(codes.DataLoss, "erase stopped at sector %d (0x%08x) after %d sector(s): %v; the core stays halted", sc.Index, sc.Addr, len(erased), flashErr(err))
 		}
 		erased = append(erased, float64(sc.Index))
@@ -628,6 +644,42 @@ func (s *session) afterReset(ctx context.Context, args map[string]any, res map[s
 	return argErr(fmt.Errorf("reset %q: want run, halt or none", mode))
 }
 
+// programPlan is everything about a program call that can still refuse it.
+func (s *session) programPlan(ctx context.Context, args map[string]any, fl *stm32.Flash, addr uint32, img []byte) ([]sectorPlan, map[string]any, error) {
+	plan, err := planProgram(ctx, fl, addr, img)
+	if err != nil {
+		return nil, nil, flashErr(err)
+	}
+	secs := make([]stm32.Sector, len(plan))
+	needErase := false
+	for i, pl := range plan {
+		secs[i] = pl.sec
+		needErase = needErase || (pl.changed && pl.erase)
+	}
+	if needErase && !s.o.perm.erase {
+		return nil, nil, denied("this image needs sectors erased (a bit must go from 0 to 1, or a programmed unit must change): that needs allow_erase=true in the device configuration")
+	}
+	bk, err := s.backupGate(ctx, args, fl, secs)
+	if err != nil {
+		return nil, nil, err
+	}
+	return plan, bk, flashErr(preflight(ctx, fl, plan))
+}
+
+// preflight checks all sectors a plan changes before the first is touched.
+func preflight(ctx context.Context, fl *stm32.Flash, plan []sectorPlan) error {
+	var secs []stm32.Sector
+	for _, pl := range plan {
+		if pl.changed {
+			secs = append(secs, pl.sec)
+		}
+	}
+	if len(secs) == 0 {
+		return nil
+	}
+	return fl.Preflight(ctx, secs)
+}
+
 func (s *session) flashProgram(ctx context.Context, args map[string]any) (map[string]any, error) {
 	if err := s.needFlash(false); err != nil {
 		return nil, err
@@ -646,36 +698,22 @@ func (s *session) flashProgram(ctx context.Context, args map[string]any) (map[st
 	if rs, _ := strArg(args, "reset"); rs != "" && rs != "none" && !s.o.perm.reset {
 		return nil, denied("reset=%s needs allow_reset=true in the device configuration", rs)
 	}
-	fl, p, err := s.flashTarget(ctx)
+	fl, p, err := s.flashToChange(ctx)
 	if err != nil {
-		return nil, err
-	}
-	if err := modifiable(p); err != nil {
 		return nil, err
 	}
 	if !fl.Contains(addr, len(img)) {
 		return nil, status.Errorf(codes.OutOfRange, "image %s (%d bytes) at 0x%08x does not fit the accessible flash 0x%08x..0x%08x", path, len(img), addr, uint32(stm32.FlashBase), stm32.FlashBase+p.UserSize())
 	}
-	plan, err := planProgram(ctx, fl, addr, img)
-	if err != nil {
-		return nil, flashErr(err)
-	}
-	needErase := false
-	secs := make([]stm32.Sector, len(plan))
-	for i, pl := range plan {
-		secs[i] = pl.sec
-		needErase = needErase || (pl.changed && pl.erase)
-	}
-	if needErase && !s.o.perm.erase {
-		return nil, denied("this image needs sectors erased (a bit must go from 0 to 1): that needs allow_erase=true in the device configuration")
-	}
-	bk, err := s.backupGate(ctx, args, fl, secs)
-	if err != nil {
-		return nil, err
-	}
+	// The bytes that are merged and written back must be the ones the firmware
+	// left there: halted before they are read, until they are verified.
 	wasRunning, err := s.requireHalted(ctx)
 	if err != nil {
 		return nil, err
+	}
+	plan, bk, err := s.programPlan(ctx, args, fl, addr, img)
+	if err != nil {
+		return nil, s.refuse(ctx, wasRunning, err)
 	}
 	t0 := time.Now()
 	erased, programmed, err := applyPlan(ctx, fl, plan)
@@ -723,11 +761,8 @@ func (s *session) flashRestore(ctx context.Context, args map[string]any) (_ map[
 	if err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "backup %s: %v", path, err)
 	}
-	fl, p, err := s.flashTarget(ctx)
+	fl, p, err := s.flashToChange(ctx)
 	if err != nil {
-		return nil, err
-	}
-	if err := modifiable(p); err != nil {
 		return nil, err
 	}
 	// Halted before the chip is judged and saved, until the restore is done.
@@ -739,7 +774,7 @@ func (s *session) flashRestore(ctx context.Context, args map[string]any) (_ map[
 	var own *flashbackup.Receiver
 	defer func() {
 		if err = own.Wrap(err); err != nil && !written {
-			err = s.resumeRefused(ctx, wasRunning, err)
+			err = s.refuse(ctx, wasRunning, err)
 		}
 	}()
 	clone := false
@@ -753,6 +788,9 @@ func (s *session) flashRestore(ctx context.Context, args map[string]any) (_ map[
 		return nil, err
 	}
 	plan, err := planProgram(ctx, fl, stm32.FlashBase, b)
+	if err == nil {
+		err = preflight(ctx, fl, plan)
+	}
 	if err != nil {
 		return nil, flashErr(err)
 	}

@@ -24,6 +24,7 @@ const (
 	tokProgram  = "program-flash"
 	tokRestore  = "restore-flash"
 	tokEraseReg = "erase-flash-region"
+	tokEraseAll = "erase-entire-chip"
 
 	maxFlashInline = 4096
 	maxFlashFile   = 16 << 20
@@ -382,8 +383,10 @@ func (s *session) flashErase(ctx context.Context, args map[string]any) (map[stri
 	if err := s.needFlash(true); err != nil {
 		return nil, err
 	}
-	if err := tokenIs(args, "confirm", tokEraseReg, "erasing a flash region"); err != nil {
-		return nil, err
+	if args["confirm"] != tokEraseAll { // a region may turn out to be the whole flash
+		if err := tokenIs(args, "confirm", tokEraseReg, "erasing a flash region"); err != nil {
+			return nil, err
+		}
 	}
 	t, err := s.flashTarget(ctx, true)
 	if err != nil {
@@ -395,6 +398,11 @@ func (s *session) flashErase(ctx context.Context, args map[string]any) (map[stri
 	}
 	if addr%pageSize != 0 || n%pageSize != 0 {
 		return nil, argErr(fmt.Errorf("[0x%08x, +%d) does not start and end on 4 KiB page boundaries", addr, n))
+	}
+	if whole := n == t.userBytes; whole && (!s.o.perm.chipErase || args["confirm"] != tokEraseAll) {
+		return nil, denied("this region is the whole user flash: erasing it needs allow_chip_erase=true in the device configuration and confirm=%q", tokEraseAll)
+	} else if !whole && args["confirm"] != tokEraseReg {
+		return nil, denied("this region is not the whole user flash: erasing it needs confirm=%q", tokEraseReg)
 	}
 	pages := pagesCovering(addr, n)
 	bk, err := s.backupGate(ctx, args, t, pages)

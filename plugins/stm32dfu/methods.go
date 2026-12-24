@@ -27,6 +27,7 @@ func spec(c string, d pluginv1.Danger, name, desc, schema string) *pluginv1.Meth
 const devProps = `"timeout_ms":{"type":"number","description":"bound of one DFU command (download + status polling), default 3000"},` +
 	`"allow_flash":{"type":"boolean","description":"DANGEROUS config: permit flash programming/restore (STM32WB5x user flash below SFSA only)"},` +
 	`"allow_erase":{"type":"boolean","description":"DANGEROUS config: permit page erase"},` +
+	`"allow_chip_erase":{"type":"boolean","description":"DANGEROUS config: permit erasing a region that is the whole user flash"},` +
 	`"allow_reset":{"type":"boolean","description":"DANGEROUS config: permit leaving DFU (the bootloader jumps through a checked vector table)"},` +
 	`"allow_memory_write":{"type":"boolean","description":"DANGEROUS config: permit MemoryAccess.write to SRAM1 0x20004000..0x2002FFFF"}`
 
@@ -65,7 +66,7 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 			spec(F, safe, "read", "read the user flash below the secure start: max 4096 bytes inline, or up to 16 MiB to a new file with path (+overwrite); SHA-256 returned", flashReadArgs),
 			spec(F, safe, "verify", "compare a file with the user flash at address without writing; any difference is an error", flashImgArgs),
 			spec(F, confirm, "backup", "read the WHOLE user flash below the secure start twice, require identical SHA-256, store it (mode 0600) with a manifest in dir (default $HWLAB_HOME/artifacts/stm32dfu-flash); never modifies flash. The artifact stays local and must never be restored onto a joined Zigbee device", obj(devProps+`,"dir":{"type":"string"}`)),
-			spec(F, confirm, "erase", "page-erase [address, address+length) on 4 KiB page boundaries below the secure start: mode=region, confirm=\"erase-flash-region\", allow_flash+allow_erase and backup=<verified full backup .bin> whose affected pages match the flash. Mass erase is never sent", eraseArgs),
+			spec(F, confirm, "erase", "page-erase [address, address+length) on 4 KiB page boundaries below the secure start: mode=region, confirm=\"erase-flash-region\", allow_flash+allow_erase and backup=<verified full backup .bin> whose affected pages match the flash. A region that is the whole user flash needs allow_chip_erase and confirm=\"erase-entire-chip\". Mass erase is never sent", eraseArgs),
 			spec(F, confirm, "program", "program an image at address, changing only the covering pages (bytes outside the image are preserved), erasing a page only when a double word must change (needs allow_erase), read back and compared; needs allow_flash, confirm=\"program-flash\", backup=<verified full backup>. Option bytes are never written", progArgs),
 			spec(F, confirm, "restore", "restore a verified full user-area backup (path) taken under the same SFSA: changes only differing pages, then compares the whole user-area SHA-256; needs allow_flash+allow_erase and confirm=\"restore-flash\". Never restore onto a device that has joined a Zigbee network", restoreArgs),
 			spec(F, safe, "fus_info", "STM32WB: the secure boundary from the option bytes and the device information table in SRAM2a (reference table 0x20030000, FUS version word 0x20030030) decoded like the ST-LINK plugin. Read only", obj(devProps)),

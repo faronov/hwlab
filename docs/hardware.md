@@ -920,6 +920,9 @@ driver): bulk OUT 0x02, IN 0x81 (replies), IN 0x83 (SWO, unused). V2 and V2-1 (`
   `UNSUPPORTED_BY_ATTACHED_HW` and refuse. Destructive calls need `--yes`, a token
   (`program-flash`, `restore-flash`, `erase-flash-region`, `erase-entire-chip`), the `allow_*` options and a
   `backup=<path>` manifest of two identical reads whose affected sectors still equal the flash (or are blank).
+  A region that is the whole flash needs what `mode=chip` needs. The core is halted before the flash is read for
+  the plan, and protection of all affected sectors is checked before the first erase; a refused call lets the
+  core run again. STM32F4 needs a measured target supply (VTref) of 2.7 V or more: an unknown one is refused.
   Option bytes, RDP and write protection are never written; protected parts are refused; MER is not implemented
   (`erase-entire-chip` is per-page and needs `allow_chip_erase`). The F1 size register may read blank; the size is then probed.
 * STM32WB55 (dev 0x495) flash and FUS ([ADR 0039](adr/0039-stm32wb-flash-and-fus.md),
@@ -940,6 +943,7 @@ driver): bulk OUT 0x02, IN 0x81 (replies), IN 0x83 (SWO, unused). V2 and V2-1 (`
     - a verified backup of the staging range.
 
     Each call is post-verified against the device info table and SFSA.
+    The park stub must be in place before the first reset, and its page is never used for staging.
   * **Never done:** option-byte writes, anti-rollback, Safeboot or FUS 2.x.
   * **Example sequence**, using images that stay out of the repository (`~/.hwlab/artifacts/stm32wb-copro/`):
 
@@ -984,7 +988,8 @@ It uses no dfu-util, STM32CubeProgrammer, libusb or cgo. **Simulator-tested only
 * Destructive calls work only on STM32WB5x user flash below SFSA×4K. Each needs `--yes` and a verified backup
   from `target flash backup --yes` taken under the same SFSA:
   * `target flash erase --yes --mode region --address A --length N --token erase-flash-region --arg backup=B.bin`
-    needs `--config allow_flash=true --config allow_erase=true`;
+    needs `--config allow_flash=true --config allow_erase=true`; a region that is the whole user flash needs
+    `allow_chip_erase=true` and `--token erase-entire-chip`;
   * `target flash program --yes --path img.bin --arg address=0x08000000 --token program-flash --arg backup=B.bin`
     needs `allow_flash`, plus `allow_erase` when a programmed double word must change;
   * `target flash restore --yes --path B.bin --token restore-flash` needs `allow_flash` and `allow_erase`.
