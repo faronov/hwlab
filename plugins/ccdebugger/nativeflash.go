@@ -295,6 +295,9 @@ func (p *Plugin) plan(d *native.Debugger, args map[string]any, img flashplan.Ima
 }
 
 func (p *Plugin) nativeProgram(id string, args map[string]any) (map[string]any, error) {
+	if err := progarg.Unused(args, "the native backend", "preserve_mac", "reset"); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 	img, path, err := loadImage(args)
 	if err != nil {
 		return nil, err

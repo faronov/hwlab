@@ -73,6 +73,16 @@ func TestNativeFlashReadToFile(t *testing.T) {
 	wantCode(t, err, codes.AlreadyExists)
 	_, err = invoke(t, p, pluginv1.CapFlashProgramming, "read", "90000003", map[string]any{"path": filepath.Join(dir, "x.bin"), "address": "0x3FFF0", "length": 32.0, "overwrite": true})
 	wantCode(t, err, codes.InvalidArgument)
+	part := filepath.Join(dir, "part.bin")
+	call(t, p, pluginv1.CapFlashProgramming, "read", map[string]any{"path": part, "address": "0x1000", "length": "0x10"})
+	if fi, _ := os.Stat(part); fi.Size() != 16 {
+		t.Fatalf("length 0x10 read %d bytes", fi.Size())
+	}
+	for _, m := range p.Info().GetMethods() { // the core checks against this first
+		if m.GetCapability() == pluginv1.CapFlashProgramming && m.GetName() == "read" && !strings.Contains(m.GetArgsSchemaJson(), `"length":{}`) {
+			t.Fatal("the schema refuses a length like 0x10")
+		}
+	}
 	whole := filepath.Join(dir, "whole.bin")
 	call(t, p, pluginv1.CapFlashProgramming, "read", map[string]any{"path": whole})
 	if fi, _ := os.Stat(whole); fi.Size() != 262144 {
@@ -83,7 +93,7 @@ func TestNativeFlashReadToFile(t *testing.T) {
 	if fi, _ := os.Stat(ip); fi.Size() != 2048 {
 		t.Fatalf("info page %d", fi.Size())
 	}
-	if ents, _ := os.ReadDir(dir); len(ents) != 3 {
+	if ents, _ := os.ReadDir(dir); len(ents) != 4 {
 		t.Fatalf("temporary files leaked: %v", ents)
 	}
 }

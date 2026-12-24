@@ -210,6 +210,9 @@ func (p *Plugin) programPHY62xx(ctx context.Context, id string, t Target, path s
 		return nil, status.Errorf(codes.InvalidArgument,
 			"flash_loader %s needs target \"Cortex-M0\" (a PHY62xx J-Link device would load SEGGER's flash loader), got %q", FlashLoaderPHY62xx, t.Device)
 	}
+	if err := progarg.Unused(args, "flash_loader="+FlashLoaderPHY62xx+" (run=false leaves the core halted)", "reset"); err != nil {
+		return nil, argErr("%v", err)
+	}
 	a, given, err := progarg.LoadAddress(args, math.MaxUint32)
 	if err != nil {
 		return nil, argErr("%v", err)
@@ -224,7 +227,7 @@ func (p *Plugin) programPHY62xx(ctx context.Context, id string, t Target, path s
 		return nil, status.Errorf(codes.InvalidArgument, "address 0x%X: want a 4 KiB aligned flash offset", a)
 	}
 	off := uint32(a)
-	image, err := progarg.ReadRawFile(path, maxFlashFile, false)
+	image, err := progarg.ReadRawFile(path, maxFlashFile, args["raw"] == true)
 	if err != nil {
 		return nil, argErr("%v", err)
 	}

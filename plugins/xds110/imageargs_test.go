@@ -22,7 +22,12 @@ func TestImageAndAddressContract(t *testing.T) {
 		},
 		Image:   []byte{1, 2, 3, 4},
 		Address: 0x6000,
+		Flash:   func() []byte { return sim.CC26Flash() },
 		Writes:  func() int { return len(sim.ROMCalls()) },
+		Restore: func(a map[string]any) (map[string]any, error) {
+			a = argtest.With(map[string]any{"path": bk, "confirm": tokRestore}, a)
+			return invoke(t, p, SimID, "FlashProgramming", "restore", a)
+		},
 		Default: true,
 	})
 }

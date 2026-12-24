@@ -38,7 +38,6 @@ func TestLoadAddress(t *testing.T) {
 		given bool
 	}{
 		{nil, 0, false},
-		{map[string]any{"address": nil}, 0, false},
 		{map[string]any{"address": "0x8000"}, 0x8000, true},
 		{map[string]any{"base": 32768.0}, 0x8000, true},
 		{map[string]any{"base": "32768", "address": "0x8000"}, 0x8000, true},
@@ -48,7 +47,7 @@ func TestLoadAddress(t *testing.T) {
 		}
 	}
 	for _, bad := range []map[string]any{
-		{"address": "0x0", "base": "0x8000"}, {"base": 1.5}, {"address": -4.0}, {"base": "0x100000000"}, {"address": true}, {"address": math.NaN()}, {"address": 1e300},
+		{"address": "0x0", "base": "0x8000"}, {"base": 1.5}, {"address": -4.0}, {"base": "0x100000000"}, {"address": true}, {"base": nil}, {"address": nil}, {"address": 0.0, "base": nil}, {"address": math.NaN()}, {"address": 1e300},
 	} {
 		if n, _, err := LoadAddress(bad, math.MaxUint32); err == nil {
 			t.Errorf("%v accepted as 0x%x", bad, n)
@@ -73,15 +72,16 @@ func TestDetect(t *testing.T) {
 		{":040000000102zz04F2\n:0400000001020304F2\n", IntelHEX},
 		{"S00600004844521B\n", SRecord},
 		{"@8000\n31 40 00 03\nq\n", TITXT},
+		{strings.Repeat(" \n", 3000) + ":0400000001020304F2\n", IntelHEX},
 		{`{"settings": ":not hex"}`, Raw},
 		{string(dfu), DFUSuffix}, {string(broken), Raw},
+		// Data that only starts like a container is data.
+		{"\x1f\x8b\x08\x00" + string(bin), Raw}, {"PK\x03\x04" + string(bin), Raw}, {"\x7fELF" + string(bin), Raw},
+		{"\xcf\xfa\xed\xfe" + string(bin), Raw}, {"DfuSe" + string(bin), Raw}, {"UF2\n" + string(bin), Raw}, {"\x1e\xf1\xee\x0b" + string(bin), Raw},
 	} {
 		if got := Detect([]byte(c.in)); got != c.want {
 			t.Errorf("%.20q: %q, want %q", c.in, got, c.want)
 		}
-	}
-	if CheckRaw("x", []byte("PK\x03\x04...."), true) != nil || CheckRaw("x", []byte("\x7fELF...."), true) == nil {
-		t.Error("a deliberate raw write may carry an archive, never an ELF")
 	}
 }
 
@@ -129,7 +129,13 @@ func TestLoadSegments(t *testing.T) {
 		return f
 	}
 	const ihex = ":0410000001020304E2\n:00000001FF\n"
+	elf := "\x7fELF\x01\x01\x01" + strings.Repeat("\x00", 64)
 	at := func(a string) map[string]any { return map[string]any{"base": a} }
+	for name, b := range map[string]string{"a.bin": elf, "a.hex": ihex} {
+		if s, f, err := LoadSegments(file(name, b), map[string]any{"base": "0x40", "raw": true}, nil, 1024); err != nil || f != Raw || s[0].Addr != 0x40 || string(s[0].Data) != b {
+			t.Errorf("raw=true takes %s as it is: %+v %q %v", name, s, f, err)
+		}
+	}
 	for _, name := range []string{"a.hex", "a.ihex", "a.bin", "a"} {
 		if s, f, err := LoadSegments(file(name, ihex), nil, nil, 1024); err != nil || f != IntelHEX || s[0].Addr != 0x1000 {
 			t.Errorf("%s: %+v %q %v", name, s, f, err)
@@ -145,7 +151,8 @@ func TestLoadSegments(t *testing.T) {
 		"hex with a base":        {file("a.hex", ihex), at("0x4000")},
 		"raw without an address": {file("a.bin", "\x01\x02"), nil},
 		"raw bytes named hex":    {file("a.hex", "\x01\x02"), nil},
-		"ELF named hex":          {file("a.hex", "\x7fELF\x01\x01"), nil},
+		"ELF named hex":          {file("a.hex", elf), nil},
+		"ELF at an address":      {file("a.bin", elf), at("0")},
 		"too big":                {file("a.bin", strings.Repeat("a", 1025)), at("0")},
 		"missing":                {filepath.Join(t.TempDir(), "no.bin"), at("0")},
 		"directory":              {t.TempDir(), at("0")},
@@ -165,6 +172,65 @@ func TestContainerIsNamedBeforeTheSize(t *testing.T) {
 	}
 	if _, err := ReadRawFile(f, 16, false); err == nil || !strings.Contains(err.Error(), "Intel HEX") {
 		t.Fatal(err)
+	}
+}
+
+// Raw bytes behind a hex name are refused, unless the caller says raw.
+func TestRawArgs(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "a.ihx")
+	if err := os.WriteFile(f, []byte("\x01\x02"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		args map[string]any
+		ok   bool
+	}{
+		{map[string]any{"path": f}, false}, {map[string]any{"path": f, "raw": false}, false}, {map[string]any{"path": f, "raw": nil}, false},
+		{map[string]any{"path": f, "raw": "true"}, false}, {map[string]any{"path": f, "raw": true}, true}, {map[string]any{"path": f, "format": "raw"}, true},
+	} {
+		if b, _, err := RawArgs(c.args, 1024, 0); (err == nil) != c.ok || c.ok && string(b) != "\x01\x02" {
+			t.Errorf("%v: %x %v", c.args, b, err)
+		}
+	}
+}
+
+func TestLengthAndBackupPath(t *testing.T) {
+	for _, bad := range []any{8192.5, 0.0, -1.0, nil, "08", 8193.0} {
+		if n, err := NeedLength(map[string]any{"length": bad}, 8192); err == nil {
+			t.Errorf("length %v accepted as %d", bad, n)
+		}
+	}
+	if n, err := NeedLength(map[string]any{"length": "0x2000"}, 8192); err != nil || n != 8192 {
+		t.Error(n, err)
+	}
+	for _, c := range []struct {
+		args map[string]any
+		want string
+		ok   bool
+	}{
+		{nil, "", true}, {map[string]any{"path": "a"}, "a", true}, {map[string]any{"backup": "a"}, "a", true}, {map[string]any{"backup": "a", "path": "a"}, "a", true},
+		{map[string]any{"backup": "a", "path": "b"}, "", false}, {map[string]any{"backup": nil, "path": "b"}, "", false},
+	} {
+		if got, err := BackupPath(c.args); got != c.want || (err == nil) != c.ok {
+			t.Errorf("%v: %q %v", c.args, got, err)
+		}
+	}
+}
+
+func TestCheckDeclared(t *testing.T) {
+	const schema = `{"type":"object","properties":{"address":{},"path":{}}}`
+	for _, c := range []struct {
+		capability, key string
+		ok              bool
+	}{
+		{"FlashProgramming", "address", true}, {"FlashProgramming", "typo", true},
+		{"FlashProgramming", "dry_run", false}, {"FlashProgramming", "start", false}, {"FlashProgramming", "partition", false},
+		{"FlashProgramming", "first_page", false}, {"FlashProgramming", "count", false}, {"FlashProgramming", "mode", false},
+		{"DeviceConfiguration", "dry_run", false}, {"DeviceConfiguration", "count", true},
+	} {
+		if err := CheckDeclared(c.capability, "m", schema, map[string]any{c.key: nil}); (err == nil) != c.ok {
+			t.Errorf("%s %s: %v", c.capability, c.key, err)
+		}
 	}
 }
 
@@ -222,7 +288,7 @@ func FuzzDetect(f *testing.F) {
 	f.Add([]byte("\x7fELF"))
 	f.Add([]byte("@80\n00 01\n"))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		if (CheckRaw("x", b, false) == nil) != (Detect(b) == Raw) {
+		if (CheckRaw("x", b) == nil) != (Detect(b) == Raw) {
 			t.Fatal("CheckRaw and Detect disagree")
 		}
 	})

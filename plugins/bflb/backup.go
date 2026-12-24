@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/faronov/hwlab/internal/progarg"
 	"github.com/faronov/hwlab/plugins/bflb/isp"
 )
 
@@ -154,11 +155,11 @@ func (d *device) loadGate(a map[string]any, id flashID) ([]byte, map[string]any,
 // flashRestore rewrites every sector that differs from the backup, then
 // requires the chip's hash of the whole flash to equal the backup's.
 func (d *device) flashRestore(a map[string]any) (map[string]any, error) {
-	if _, ok := a["backup"]; !ok {
-		if p, ok := a["path"].(string); ok {
-			a["backup"] = p
-		}
+	bpath, err := progarg.BackupPath(a)
+	if err != nil {
+		return nil, argErr(err)
 	}
+	a["backup"] = bpath
 	id, err := d.flashIdentity()
 	if err != nil {
 		return nil, err

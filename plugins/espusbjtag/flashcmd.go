@@ -360,7 +360,7 @@ func knownImageChips() string {
 // ---- helpers for images and ranges ----
 
 func imageArgs(args map[string]any) ([]byte, string, error) {
-	data, path, err := progarg.RawArgs(args, maxFlashFile, 0, args["raw"] == true)
+	data, path, err := progarg.RawArgs(args, maxFlashFile, 0)
 	if err != nil {
 		return nil, "", argErr(err)
 	}
@@ -869,9 +869,9 @@ func (s *session) flashProgram(ctx context.Context, args map[string]any) (map[st
 // ---- restore ----
 
 func (s *session) flashRestore(ctx context.Context, args map[string]any) (map[string]any, error) {
-	path, err := strArg(args, "path")
+	path, err := progarg.BackupPath(args)
 	if err != nil {
-		return nil, err
+		return nil, argErr(err)
 	}
 	if path == "" {
 		return nil, argErr(errors.New("path: the verified backup .bin is required"))

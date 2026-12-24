@@ -144,7 +144,7 @@ func (s *session) requireHalted(ctx context.Context) (wasRunning bool, err error
 }
 
 func imageArgs(args map[string]any) ([]byte, string, error) {
-	data, path, err := progarg.RawArgs(args, maxFlashFile, 0, false)
+	data, path, err := progarg.RawArgs(args, maxFlashFile, 0)
 	if err != nil {
 		return nil, "", argErr(err)
 	}
@@ -704,9 +704,9 @@ func (s *session) flashRestore(ctx context.Context, args map[string]any) (map[st
 	if err := tokenIs(args, "confirm", tokRestore, "restoring flash"); err != nil {
 		return nil, err
 	}
-	path, err := strArg(args, "path")
+	path, err := progarg.BackupPath(args)
 	if err != nil {
-		return nil, err
+		return nil, argErr(err)
 	}
 	if path == "" {
 		return nil, argErr(errors.New("path: the backup .bin is required"))

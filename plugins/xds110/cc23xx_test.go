@@ -1,13 +1,16 @@
 package xds110plugin
 
 import (
+	"bytes"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/faronov/hwlab/internal/ti/cc23xx/saci"
 	"github.com/faronov/hwlab/internal/ti/cc23xx/service"
 	"github.com/faronov/hwlab/plugins/xds110/xds"
 )
@@ -118,6 +121,31 @@ func TestCC23xxEraseRestoreThroughPlugin(t *testing.T) {
 	}
 	if r := mustInvoke(t, p, "DebugProbe", "halt", nil); r["halted"] != true {
 		t.Fatalf("%v", r)
+	}
+}
+
+// The merged schema declares dry_run for the cJTAG side; over SWD it was
+// ignored and the "plan" erased the chip.
+func TestCC23xxRefusesArgumentsOfTheOtherInterface(t *testing.T) {
+	p, sim := ccPlugin(t)
+	openSim(t, p, map[string]any{"allow_flash": true, "allow_erase": true, "allow_chip_erase": true})
+	bk := mustInvoke(t, p, "FlashProgramming", "backup", map[string]any{"dir": t.TempDir()})["path"].(string)
+	before := bytes.Clone(sim.CC23xx().SACI.Flash)
+	for _, c := range []struct {
+		method string
+		args   map[string]any
+	}{
+		{"program", map[string]any{"address": "0x4000", "data": "01020304", "confirm": service.TokProgram, "backup": bk, "dry_run": true}},
+		{"restore", map[string]any{"path": bk, "confirm": service.TokRestore, "dry_run": true}},
+		{"erase", map[string]any{"confirm": service.TokEraseChip, "backup": bk, "address": "0x2000", "length": 2048.0}},
+		{"erase", map[string]any{"confirm": service.TokEraseChip, "backup": bk, "mode": "region"}},
+	} {
+		_, err := invoke(t, p, SimID, "FlashProgramming", c.method, c.args)
+		wantErr(t, err, codes.InvalidArgument, "nothing was done")
+	}
+	log := sim.CC23xx().SACI.Log
+	if !bytes.Equal(sim.CC23xx().SACI.Flash, before) || slices.Contains(log, saci.CmdFlashEraseChip) || slices.Contains(log, saci.CmdFlashProgMain) {
+		t.Fatal("a refused call changed the flash")
 	}
 }
 

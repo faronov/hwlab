@@ -62,3 +62,22 @@ func ParseImage(b []byte) (*Image, error) {
 	}
 	return img, nil
 }
+
+// CheckBootHeader checks that a flash image starts with a complete BL702 boot
+// header: its three blocks at their places (boot "BFNP", flash configuration
+// "FCFG", clock configuration "PCFG") and something after them. The ROM
+// checks the CRCs itself.
+func CheckBootHeader(b []byte) error {
+	if len(b) <= bootHeaderLen {
+		return fmt.Errorf("%d bytes hold no boot header (%d bytes) and an image", len(b), bootHeaderLen)
+	}
+	for _, m := range []struct {
+		off   int
+		magic string
+	}{{0, "BFNP"}, {8, "FCFG"}, {100, "PCFG"}} {
+		if string(b[m.off:m.off+4]) != m.magic {
+			return fmt.Errorf("no %s at offset %d of the boot header", m.magic, m.off)
+		}
+	}
+	return nil
+}

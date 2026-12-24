@@ -172,6 +172,9 @@ func (p *Plugin) Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (*plug
 	if args == nil {
 		args = map[string]any{}
 	}
+	if err := progarg.CheckCall(p.Info().GetMethods(), req.GetCapability(), req.GetMethod(), args); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 	if strings.HasSuffix(method, ".info") && method != "FlashProgramming.info" {
 		if res, ok, err := p.staticInfo(id, args); err != nil {
 			return nil, err

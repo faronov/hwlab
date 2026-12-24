@@ -657,6 +657,20 @@ func TestAReadProtectedChipIsFlashedBlindOnlyWithoutABackup(t *testing.T) {
 	}
 }
 
+// The part id does not tell a JN5168 from a JN5164: what is erased could be
+// neither checked nor restored.
+func TestAReadProtectedJN5168IsNotFlashedBlind(t *testing.T) {
+	sim := jnbl.NewSim()
+	sim.ChipIDVal, sim.IndexProtected = 0x10408686, true
+	r := newRig(t, sim, Options{})
+	im := imageWith("JN5169-001-M00 ETSI")
+	copy(im, []byte{0x07, 0x03, 0x00, 0x08}) // the firmware id of a JN5168
+	_, err := r.s.Flash(im, FlashOptions{NoBackup: true, Board: "xiaomi,dgnwg05lm", SHA256: shaHex(im)})
+	if err == nil || !strings.Contains(err.Error(), "JN5164") || sim.ChipErases+len(sim.SectorErases) != 0 {
+		t.Fatalf("%v, %d erases", err, sim.ChipErases+len(sim.SectorErases))
+	}
+}
+
 func TestDetectBoard(t *testing.T) {
 	d := t.TempDir()
 	old := BoardFiles

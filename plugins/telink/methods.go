@@ -147,14 +147,7 @@ func loadAddr(a map[string]any) (uint32, error) {
 }
 
 func lengthArg(a map[string]any, max int) (int, error) {
-	n, ok, err := optNumber(a, "length")
-	if err != nil {
-		return 0, err
-	}
-	if !ok || n < 1 || n != math.Trunc(n) || n > float64(max) {
-		return 0, fmt.Errorf("length %v: want an integer 1..%d", n, max)
-	}
-	return int(n), nil
+	return progarg.NeedLength(a, max)
 }
 
 func msArg(a map[string]any, key string, def, min, max int) (int, error) {
@@ -179,7 +172,7 @@ func hexData(a map[string]any, key string, max int) ([]byte, error) {
 }
 
 func (d *device) image(a map[string]any) ([]byte, error) {
-	b, _, err := progarg.RawArgs(a, maxImageBytes, maxWriteBytes, false)
+	b, _, err := progarg.RawArgs(a, maxImageBytes, maxWriteBytes)
 	return b, err
 }
 
@@ -198,6 +191,9 @@ func (p *Plugin) Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (*plug
 	args := req.GetArgs().AsMap()
 	if args == nil {
 		args = map[string]any{}
+	}
+	if err := progarg.CheckCall(p.Info().GetMethods(), req.GetCapability(), req.GetMethod(), args); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	d, release, err := p.lease(req.GetDeviceId(), args)
 	if err != nil {

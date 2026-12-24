@@ -640,7 +640,7 @@ func (p *Plugin) flashVerify(ctx context.Context, id string, args map[string]any
 // file as address-sorted, non-overlapping runs. The content decides which.
 func readImage(path string, args map[string]any, def *uint64) ([]write, error) {
 	switch strings.ToLower(filepath.Ext(path)) {
-	case ".bin", ".hex", ".ihex":
+	case ".bin", ".hex", ".ihex", ".ihx":
 	case "":
 		if path == "" {
 			return nil, argErr("path: the image file is required")
@@ -829,7 +829,7 @@ func (p *Plugin) program(ctx context.Context, id string, args map[string]any) (m
 		if !strings.EqualFold(filepath.Ext(path), ".bin") {
 			return nil, argErr("flash_loader %s takes a .bin file", fl)
 		}
-		if _, err := progarg.ReadRawFile(path, maxFlashFile, false); err != nil {
+		if _, err := progarg.ReadRawFile(path, maxFlashFile, args["raw"] == true); err != nil {
 			return nil, argErr("%v", err)
 		}
 		t, err := p.needTarget(ctx, args)
@@ -1027,6 +1027,11 @@ func (p *Plugin) flashRestore(ctx context.Context, id string, args map[string]an
 	if err := g.needSectors(); err != nil {
 		return nil, err
 	}
+	bpath, err := progarg.BackupPath(args)
+	if err != nil {
+		return nil, argErr("%v", err)
+	}
+	args["path"] = bpath
 	path, b, m, err := backupFor(args, "path", g)
 	if err != nil {
 		if status.Code(err) == codes.PermissionDenied {

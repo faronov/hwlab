@@ -637,12 +637,12 @@ func TestMethodSpecsDangerLevels(t *testing.T) {
 }
 
 func TestModifyFailsClosedWithoutVerifiedLayout(t *testing.T) {
-	data := map[string]any{"address": "0x1000", "data": "01", "length": float64(16)}
+	data := map[string]any{"address": "0x1000", "data": "01"}
 	t.Run("default layout is unverified", func(t *testing.T) {
 		p, sim := armed(t)
 		before := append([]byte(nil), sim.Flash()...)
-		for _, m := range []string{"program", "erase"} {
-			_, err := inv(t, p, F, m, data)
+		for m, a := range map[string]map[string]any{"program": data, "erase": {"address": "0x1000", "length": 4096.0}} {
+			_, err := inv(t, p, F, m, a)
 			if status.Code(err) != codes.PermissionDenied || !strings.Contains(err.Error(), "allowed_on_current_target: false") {
 				t.Fatalf("%s: %v", m, err)
 			}

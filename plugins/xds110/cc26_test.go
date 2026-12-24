@@ -218,6 +218,10 @@ func TestCC26Erase(t *testing.T) {
 	p, sim := cc26Plugin(t)
 	openSim(t, p, cjtagCfg(allowAll))
 	bk := cc26Backup(t, p)
+	_, err := invoke(t, p, SimID, "FlashProgramming", "erase", map[string]any{"address": "0x0", "length": 8192.5, "confirm": tokErase, "backup": bk})
+	wantErr(t, err, codes.InvalidArgument, "8192.5")
+	_, err = invoke(t, p, SimID, "FlashProgramming", "erase", map[string]any{"mode": "bank", "retain": 1.0, "confirm": tokBankErase, "backup": bk, "confirm_config": tokCCFG})
+	wantErr(t, err, codes.InvalidArgument, "other interface") // SWD's sectors to keep
 	r := mustInvoke(t, p, "FlashProgramming", "erase", map[string]any{"address": "0x0", "length": 8192.0, "confirm": tokErase, "backup": bk})
 	if r["blank_verified"] != true || !cc26xx.Blank(sim.CC26Flash()[:8192]) {
 		t.Fatalf("%v", r)
@@ -225,7 +229,7 @@ func TestCC26Erase(t *testing.T) {
 	// Erasing the CCFG sector by region would leave it blank: refused
 	// without the override.
 	last := float64(xds.SimCC26Flash - 8192)
-	_, err := invoke(t, p, SimID, "FlashProgramming", "erase", map[string]any{"address": last, "length": 8192.0, "confirm": tokErase, "backup": bk, "confirm_config": tokCCFG})
+	_, err = invoke(t, p, SimID, "FlashProgramming", "erase", map[string]any{"address": last, "length": 8192.0, "confirm": tokErase, "backup": bk, "confirm_config": tokCCFG})
 	wantErr(t, err, codes.PermissionDenied, "blank")
 	// A bank erase keeps debug and the bootloader backdoor open.
 	r = mustInvoke(t, p, "FlashProgramming", "erase", map[string]any{"mode": "bank", "confirm": tokBankErase, "backup": bk, "confirm_config": tokCCFG})

@@ -100,7 +100,7 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 		spec(safe, pluginv1.CapDebugProbe, "info", "identify the debugger (native: adapter state, target id, session policy; backend=cc-tool: chip id, revision, flash/RAM size)", `{"type":"object","properties":{`+targetKV+`}}`),
 		spec(safe, pluginv1.CapDebugProbe, "read_mac", "read the primary and secondary IEEE (MAC) addresses (native: info page + flash, see read_ieee; or cc-tool)", obj),
 		spec(confirm, pluginv1.CapDebugProbe, "reset", "reset the target chip and let it run (cc-tool)", obj),
-		spec(safe, pluginv1.CapFlashProgramming, "read", "read flash into a new file; args: path, overwrite (default false). Native backend (allow_memory_access): also address, length for a range, atomic file write. backend=cc-tool: whole flash, fast (default true). Non-destructive", `{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"address":{},"length":{"type":"number"},"overwrite":{"type":"boolean"},"fast":{"type":"boolean"}}}`),
+		spec(safe, pluginv1.CapFlashProgramming, "read", "read flash into a new file; args: path, overwrite (default false). Native backend (allow_memory_access): also address, length for a range, atomic file write. backend=cc-tool: whole flash, fast (default true). Non-destructive", `{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"address":{},"length":{},"overwrite":{"type":"boolean"},"fast":{"type":"boolean"}}}`),
 		spec(safe, pluginv1.CapFlashProgramming, "read_info_page", "read the target's 2 KB information page into a new file; args: path, overwrite", `{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"overwrite":{"type":"boolean"}}}`),
 		spec(confirm, pluginv1.CapFlashProgramming, "erase", "erase the whole target flash, lock bits and secondary IEEE (destroys the firmware). Native: needs allow_chip_erase and confirm=\"erase-entire-chip\"; does not resume the target; not yet verified on real hardware", `{"type":"object","properties":{"confirm":{"type":"string"}}}`),
 		spec(confirm, pluginv1.CapFlashProgramming, "program", "program a .hex/.bin file. Native (allow_flash_program, not yet verified on real hardware): validates against the identified chip, erases only needed pages, programs and verifies; args: path, base (.bin), mode (preserve-device-config default|preserve-mac|full-chip-image), chip_erase (full-chip-image only), verify (readback default|crc|both|none), confirm=\"program-flash\", confirm_config=\"write-device-config\" if the lock page is touched. backend=cc-tool: args path, verify (crc|read), preserve_mac, reset, fast", `{"type":"object","required":["path"],"properties":{"path":{"type":"string"},`+progarg.LoadProps+`,"mode":{"type":"string","enum":["preserve-device-config","preserve-mac","full-chip-image"]},"chip_erase":{"type":"boolean"},"verify":{"type":"string","enum":["crc","read","readback","both","none"]},"confirm":{"type":"string"},"confirm_config":{"type":"string"},"preserve_mac":{"type":"boolean"},"reset":{"type":"boolean"},"fast":{"type":"boolean"}}}`),
@@ -273,6 +273,9 @@ func (p *Plugin) run(ctx context.Context, id string, args map[string]any, extra 
 // Invoke implements pluginsdk.Plugin.
 func (p *Plugin) Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (*pluginv1.InvokeResponse, error) {
 	id := req.GetDeviceId()
+	if err := progarg.CheckCall(p.Info().GetMethods(), req.GetCapability(), req.GetMethod(), req.GetArgs().AsMap()); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 	args := p.merged(id, req.GetArgs().AsMap())
 	var res map[string]any
 	var err error
@@ -477,14 +480,21 @@ func (p *Plugin) readFile(ctx context.Context, id string, args map[string]any, f
 // .hex by its name, everything else as raw bytes at 0, and knows neither a
 // load address nor the native modes. It erases the whole chip first.
 func toolImage(path string, args map[string]any) error {
-	if err := progarg.Unused(args, "backend=cc-tool", "address", "base", "mode"); err != nil {
+	if err := progarg.Unused(args, "backend=cc-tool", "address", "base", "mode", "chip_erase"); err != nil {
 		return err
 	}
 	b, err := progarg.ReadFile(path, 8<<20)
 	if err != nil {
 		return err
 	}
+	raw, _ := args["raw"].(bool)
 	hexName := strings.EqualFold(filepath.Ext(path), ".hex")
+	if raw {
+		if hexName {
+			return fmt.Errorf("%s: cc-tool reads a file named .hex as Intel HEX, whatever raw says: rename it to .bin", path)
+		}
+		return nil
+	}
 	if f := progarg.Detect(b); f == progarg.IntelHEX {
 		if !hexName {
 			return fmt.Errorf("%s is an Intel HEX file by its content but cc-tool would take it as raw bytes: name it .hex", path)
@@ -496,7 +506,7 @@ func toolImage(path string, args map[string]any) error {
 		_, err = progarg.ParseHex(b, 1<<20)
 		return err
 	}
-	return progarg.CheckRaw(path, b, false)
+	return progarg.CheckRaw(path, b)
 }
 
 func (p *Plugin) program(ctx context.Context, id string, args map[string]any) (map[string]any, error) {

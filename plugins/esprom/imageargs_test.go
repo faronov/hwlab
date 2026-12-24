@@ -34,6 +34,11 @@ func TestImageAndAddressContract(t *testing.T) {
 		},
 		Image:   readAll(t, appImage(t, rom.ESP32, "2.0.0")),
 		Address: 0x110000,
-		Writes:  func() int { return s.Commands[rom.CmdFlashBegin] + len(s.Erased) },
+		Flash:   func() []byte { return s.Flash },
+		Writes:  func() int { return s.Commands[rom.CmdFlashBegin] + s.Commands[rom.CmdFlashData] + len(s.Erased) },
+		Restore: func(a map[string]any) (map[string]any, error) {
+			a = argtest.With(map[string]any{"path": bk, "confirm": tokRestore}, a)
+			return call(t, p, "dut", "FlashProgramming.restore", a)
+		},
 	})
 }

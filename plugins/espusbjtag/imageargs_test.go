@@ -9,6 +9,7 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"github.com/faronov/hwlab/internal/progarg/argtest"
+	"github.com/faronov/hwlab/plugins/espusbjtag/esp"
 )
 
 func TestImageAndAddressContract(t *testing.T) {
@@ -18,7 +19,12 @@ func TestImageAndAddressContract(t *testing.T) {
 		Args:    map[string]any{"confirm": tokProgram, "backup": f.backup, "reset": "none"},
 		Image:   appImage(0x11),
 		Address: 0x20000,
+		Flash:   func() []byte { return f.fl.Mem },
 		Writes:  func() int { return f.fl.Erases + f.fl.Programs },
+		Restore: func(a map[string]any) (map[string]any, error) {
+			a = argtest.With(map[string]any{"path": f.backup, "confirm": tokRestore, "confirm_protected": tokProtected, "reset": "none"}, a)
+			return f.call("FlashProgramming", "restore", a)
+		},
 	})
 }
 
@@ -51,6 +57,17 @@ func TestFlashAbove16MiBIsRefused(t *testing.T) {
 		r.fail(t, codes.Unimplemented, why, "FlashProgramming", "program", map[string]any{"path": img, "address": addr, "confirm": tokProgram, "backup": "x", "reset": "none"})
 	}
 	r.fail(t, codes.Unimplemented, why, "FlashProgramming", "erase", map[string]any{"mode": "chip", "confirm": tokEraseChip, "backup": "x"})
+	// An id this driver cannot read a size from is no smaller risk.
+	fl.ID[2] = 0
+	for m, a := range map[string]map[string]any{"program": {"path": img, "address": 131072.0, "confirm": tokProgram}, "erase": {"mode": "region", "address": 131072.0, "length": 4096.0, "confirm": tokEraseReg}} {
+		a["backup"] = "x"
+		if _, err := r.call("FlashProgramming", m, a); err == nil {
+			t.Fatalf("%s on a flash of unknown size", m)
+		}
+	}
+	if new(esp.Flash).Reachable() == nil {
+		t.Fatal("a flash that was never identified is not reachable")
+	}
 	if fl.Erases+fl.Programs != 0 {
 		t.Fatal("a refused call changed the flash")
 	}

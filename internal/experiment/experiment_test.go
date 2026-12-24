@@ -87,10 +87,14 @@ func TestParseErrors(t *testing.T) {
 		}
 	}
 	step := "name: n\nduration: 1s\ndevices: {a: {plugin: x}}\nsteps:\n  - {name: s, at: 0s, device: a, call: MemoryAccess.read, args: {address: %s}}"
-	for addr, ok := range map[string]bool{"0100000": false, "00": false, "\"0100000\"": true, "0x8000": true, "32768": true, "0": true, "0.5": true} {
+	for addr, ok := range map[string]bool{"0100000": false, "00": false, "\"0100000\"": true, "0x8000": true, "32768": true, "0": true, "0.5": true,
+		"!!int \"0100\"": false, "0x1_0000": false, "1_024": false, "008": false, "0o10": false, "-4": false, "1_024.5": true, "&x 1_024": false} {
 		if _, err := Parse([]byte(fmt.Sprintf(step, addr))); (err == nil) != ok {
 			t.Errorf("address: %s: %v", addr, err)
 		}
+	}
+	if _, err := Parse([]byte(fmt.Sprintf(step, "16, note: &x 1_024, length: *x"))); err == nil {
+		t.Error("a length by reference is read as 1024")
 	}
 	_, err := Parse([]byte("name: n\nduration: 1s\nbogus: 1\ndevices: {a: {plugin: x}}"))
 	if err == nil || !strings.Contains(err.Error(), "bogus") {

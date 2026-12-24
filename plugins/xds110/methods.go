@@ -171,6 +171,9 @@ func (p *Plugin) Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (*plug
 	if args == nil {
 		args = map[string]any{}
 	}
+	if err := progarg.CheckCall(p.Info().GetMethods(), req.GetCapability(), req.GetMethod(), args); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 	d, o, release, err := p.lease(req.GetDeviceId(), args)
 	if err != nil {
 		return nil, err
@@ -246,6 +249,11 @@ func (p *Plugin) run(ctx context.Context, d *device, o options, method string, a
 			return nil, err
 		}
 		return map[string]any{"disconnected": true}, nil
+	}
+	if flash, ok := strings.CutPrefix(method, "FlashProgramming."); ok {
+		if err := checkSide(o.iface == ifaceCJTAG, flash, args); err != nil {
+			return nil, argErr(err)
+		}
 	}
 	err = d.attach(o)
 	if o.iface == ifaceCJTAG {

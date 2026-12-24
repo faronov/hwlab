@@ -234,9 +234,8 @@ func TestS3RISCVOnlyMethodsRefused(t *testing.T) {
 	// FlashProgramming works on the S3 (s3flash_test.go); on this rig without
 	// the watchdog peripherals it fails cleanly on the first access that
 	// faults and resumes the core it halted.
-	for _, m := range []string{"info", "read"} {
-		r.fail(t, codes.FailedPrecondition, "exception", "FlashProgramming", m, map[string]any{"address": "0x0", "length": 16.0})
-	}
+	r.fail(t, codes.FailedPrecondition, "exception", "FlashProgramming", "info", nil)
+	r.fail(t, codes.FailedPrecondition, "exception", "FlashProgramming", "read", map[string]any{"address": "0x0", "length": 16.0})
 	r.fail(t, codes.FailedPrecondition, "kind=hart", "DebugProbe", "reset", nil)
 	r.fail(t, codes.FailedPrecondition, "kind=hart", "DebugProbe", "reset", map[string]any{"kind": "system"})
 	r.fail(t, codes.FailedPrecondition, USJResetRefused, "DebugProbe", "reset", map[string]any{"kind": "soc", "confirm": "reset-soc"})

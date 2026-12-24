@@ -18,8 +18,14 @@ func TestImageAndAddressContract(t *testing.T) {
 			_, err := r.call(id, flash, "erase", a)
 			return err
 		},
-		Image:   []byte{1, 2, 3, 4},
-		Address: stm32.FlashBase + 0x4000,
-		Writes:  func() int { return f.Erases + f.Programs },
+		Image:     []byte{1, 2, 3, 4},
+		Address:   stm32.FlashBase + 0x4000,
+		Flash:     func() []byte { return f.Flash },
+		FlashBase: stm32.FlashBase,
+		Writes:    func() int { return f.Erases + f.Programs },
+		Restore: func(a map[string]any) (map[string]any, error) {
+			a = argtest.With(map[string]any{"path": bk, "confirm": tokRestore}, a)
+			return r.call(id, flash, "restore", a)
+		},
 	})
 }

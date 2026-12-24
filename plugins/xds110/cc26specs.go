@@ -2,8 +2,10 @@ package xds110plugin
 
 import (
 	"encoding/json"
+	"fmt"
 
 	"github.com/faronov/hwlab/internal/progarg"
+	"github.com/faronov/hwlab/internal/ti/cc23xx/service"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 )
 
@@ -44,19 +46,59 @@ func mergeCC26Specs(in []*pluginv1.MethodSpec) []*pluginv1.MethodSpec {
 			continue
 		}
 		m.Description = "SWD/CC23xx: " + m.Description + ". cJTAG/CC13x2-CC26x2 (interface=cjtag): " + cs.desc
-		props := `"path":{"type":"string"},"confirm":{"type":"string"},"dir":{"type":"string"},` + backupProp26
-		if cs.props != "" {
-			props += "," + cs.props
-		}
-		switch m.Name {
-		case "read", "erase":
-			props += `,"address":{}`
-		case "verify", "program":
-			props += "," + progarg.LoadProps
-		}
-		m.ArgsSchemaJson = mergeSchema(m.ArgsSchemaJson, props, cc26Required[m.Name])
+		m.ArgsSchemaJson = mergeSchema(m.ArgsSchemaJson, cc26Props(m.Name), cc26Required[m.Name])
 	}
 	return in
+}
+
+// cc26Props are the properties of the cJTAG side of a method.
+func cc26Props(method string) string {
+	props := `"path":{"type":"string"},"confirm":{"type":"string"},"dir":{"type":"string"},` + backupProp26
+	if p := cc26Specs[method].props; p != "" {
+		props += "," + p
+	}
+	switch method {
+	case "read", "erase":
+		props += `,"address":{}`
+	case "verify", "program":
+		props += "," + progarg.LoadProps
+	}
+	return props
+}
+
+// checkSide refuses an argument the merged schema declares for the other
+// interface: the chosen one would ignore it, and dry_run=true erased a CC23xx.
+func checkSide(cjtag bool, method string, args map[string]any) error {
+	if _, both := cc26Specs[method]; !both {
+		return nil
+	}
+	props := func(schema string) map[string]json.RawMessage {
+		var s struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+		}
+		_ = json.Unmarshal([]byte(schema), &s)
+		return s.Properties
+	}
+	var swd map[string]json.RawMessage
+	for _, m := range service.Specs(optProps) {
+		if m.Capability == pluginv1.CapFlashProgramming && m.Name == method {
+			swd = props(m.ArgsSchemaJson)
+		}
+	}
+	two := props(`{"properties":{` + optProps + "," + cc26Props(method) + `}}`)
+	takes, other, side := swd, two, "SWD (CC23xx)"
+	if cjtag {
+		takes, other, side = two, swd, "interface=cjtag (CC13xx/CC26xx)"
+	}
+	for k := range args {
+		if _, ok := takes[k]; ok {
+			continue
+		}
+		if _, ok := other[k]; ok {
+			return fmt.Errorf("FlashProgramming.%s over %s does not take %s, which belongs to the other interface: it would be ignored, so nothing was done", method, side, k)
+		}
+	}
+	return nil
 }
 
 // cc26Required lists what the CC13xx/CC26xx side requires.

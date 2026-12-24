@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -358,7 +359,7 @@ func (d *device) flashRead(ctx context.Context, a map[string]any) (map[string]an
 	if err != nil {
 		return nil, argErr(err)
 	}
-	nf, hasLen, err := optNumber(a, "length")
+	want, hasLen, err := progarg.OptLength(a, math.MaxInt32)
 	if err != nil {
 		return nil, argErr(err)
 	}
@@ -366,10 +367,7 @@ func (d *device) flashRead(ctx context.Context, a map[string]any) (map[string]an
 	if err != nil {
 		return nil, err
 	}
-	if hasLen && (nf < 1 || nf != float64(int(nf))) {
-		return nil, argErr(fmt.Errorf("length %v: want a positive integer", nf))
-	}
-	if path == "" && (!hasLen || nf > maxInline) {
+	if path == "" && (!hasLen || want > maxInline) {
 		return nil, argErr(fmt.Errorf("at most %d bytes inline: give length, or path to write a file", maxInline))
 	}
 	if path != "" {
@@ -380,7 +378,7 @@ func (d *device) flashRead(ctx context.Context, a map[string]any) (map[string]an
 	return d.withROM(ctx, func() (map[string]any, error) {
 		n := d.size - int(addr)
 		if hasLen {
-			n = int(nf)
+			n = want
 		}
 		if err := d.flashRange(addr, n); err != nil {
 			return nil, err
@@ -1063,11 +1061,9 @@ func (d *device) flashErase(ctx context.Context, a map[string]any) (map[string]a
 		if addr, ok, err = u32Arg(a, "address"); err != nil || !ok {
 			return nil, argErr(errors.New("mode=region needs address and length"))
 		}
-		nf, ok, err := optNumber(a, "length")
-		if err != nil || !ok || nf < 1 || nf != float64(int(nf)) {
-			return nil, argErr(errors.New("length: a positive multiple of 4096"))
+		if n, err = progarg.NeedLength(a, math.MaxInt32); err != nil {
+			return nil, argErr(err)
 		}
-		n = int(nf)
 		if addr%sector != 0 || n%sector != 0 {
 			return nil, argErr(fmt.Errorf("address 0x%X and length %d must be multiples of the 4096-byte sector", addr, n))
 		}
@@ -1154,7 +1150,7 @@ func unusedByErase(a map[string]any, mode string) error {
 	case "chip":
 		return progarg.Unused(a, "mode=chip", progarg.WholeFlash...)
 	case "app":
-		return progarg.Unused(a, "mode=app", "address", "base", "length")
+		return progarg.Unused(a, "mode=app", "address", "length")
 	}
 	return progarg.Unused(a, "mode="+mode, "partition")
 }
@@ -1172,7 +1168,7 @@ func restoreRange(a map[string]any, b []byte, parts []esp.Partition, ptErr error
 	if err != nil {
 		return 0, 0, "", argErr(err)
 	}
-	nf, hasLen, err := optNumber(a, "length")
+	n, hasLen, err := progarg.OptLength(a, math.MaxInt32)
 	if err != nil {
 		return 0, 0, "", argErr(err)
 	}
@@ -1195,9 +1191,8 @@ func restoreRange(a map[string]any, b []byte, parts []esp.Partition, ptErr error
 	case hasAddr != hasLen:
 		return 0, 0, "", argErr(errors.New("a region restore needs both address and length"))
 	case hasAddr:
-		n := int(nf)
-		if nf < 1 || nf != float64(n) || addr%sector != 0 || n%sector != 0 {
-			return 0, 0, "", argErr(fmt.Errorf("address 0x%X and length %v must be multiples of the 4096-byte sector", addr, nf))
+		if addr%sector != 0 || n%sector != 0 {
+			return 0, 0, "", argErr(fmt.Errorf("address 0x%X and length %d must be multiples of the 4096-byte sector", addr, n))
 		}
 		if uint64(addr)+uint64(n) > uint64(len(b)) {
 			return 0, 0, "", argErr(fmt.Errorf("0x%X+%d is outside the %d-byte backup", addr, n, len(b)))
@@ -1208,11 +1203,11 @@ func restoreRange(a map[string]any, b []byte, parts []esp.Partition, ptErr error
 }
 
 func (d *device) flashRestore(ctx context.Context, a map[string]any) (map[string]any, error) {
-	if _, ok := a["backup"]; !ok {
-		if p, ok := a["path"].(string); ok {
-			a["backup"] = p
-		}
+	bpath, err := progarg.BackupPath(a)
+	if err != nil {
+		return nil, argErr(err)
 	}
+	a["backup"] = bpath
 	dry, err := optBool(a, "dry_run")
 	if err != nil {
 		return nil, argErr(err)

@@ -30,31 +30,41 @@ loader and every programmer use it.
 
 **Numbers.** Decimal, or hex with `0x`. Anything else is refused, in
 particular a leading zero that is not `0x`. The core rewrites addresses and
-sizes given as text to `0x`-hex before a plugin sees them. An unquoted
-integer with a leading zero in an experiment file is an error.
+sizes given as text to `0x`-hex before a plugin sees them. In an experiment
+file addresses and sizes are checked as they are written, before YAML turns
+`0x1_0000` or `008` into a number; any other unquoted integer may not start
+with an ambiguous zero.
 
 **Load address.** `address` and `base` are two names of one argument in every
 `program` and `verify`: where a raw image goes. Different values are an
-error. A placement argument that would be ignored is an error: `base` for a
-method that loads nothing, an address with Intel HEX, a range with a
-whole-flash erase.
+error, and so is a name without a value.
+
+**Nothing is ignored.** An argument that says what is touched, or whether
+anything is (`dry_run`, an address, a range, `partition`, `mode`, ...), is an
+error where it has no effect: when the method does not declare it, when it
+belongs to the other interface of a probe (`dry_run` of the CC13xx/CC26xx
+side used to erase a CC23xx), an address with Intel HEX, a range with a
+whole-flash erase. The core checks this and each programmer checks it again.
+`path` and `backup` of a restore are one argument too.
 
 **Images.** The content decides what a file is, not its name. Backends that
 take Intel HEX get its segments and leave the gaps alone. ELF, Intel HEX
 where it is not supported, S-record, TI-TXT, UF2, DfuSe, Zigbee OTA, GBL, ZIP
-and gzip files are refused with their name. With `raw=true` the Espressif
-plugins write an archive or an OTA file (it may be the content of a data
-partition), never an ELF or hex file.
+and gzip files are refused with their name. A container is recognised by its
+structure, not by its first bytes, which any data may have. A file named like
+Intel HEX whose content is none is refused as well. `raw=true` takes any file
+as it is: whoever writes it says so.
 
 **Family checks before the first erase.** ESP: the appended SHA-256, when
 declared, must be there and match. JN516x: the application must match its
-header (`format=raw` writes a dump unchecked). BL702: an image at 0 needs its
-`BFNP` boot header, or `raw=true`.
+header (`raw=true`, or its older name `format=raw`, writes a dump unchecked).
+BL702: an image at 0 needs its complete boot header, or `raw=true`.
 
 **What cannot be known is refused.** `espusbjtag` refuses backup and
 modification of a flash above 16 MiB, and reads above that address, until
-4-byte addressing exists. `jn516x` `write_only` refuses a read-protected
-JN5161/JN5164/JN5168: they share one part id, and the settings that tell them
+4-byte addressing exists, and modification of a flash whose size it could not
+identify. `jn516x` `write_only` and `jn516x-tool flash --no-backup` refuse a
+read-protected JN5161/JN5164/JN5168: they share one part id, and the settings that tell them
 apart are hidden.
 
 A CAN identifier is hex text, with or without `0x`, as in candump: `123` is

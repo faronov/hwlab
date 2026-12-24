@@ -25,6 +25,7 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/faronov/hwlab/internal/decode"
+	"github.com/faronov/hwlab/internal/progarg"
 	"github.com/faronov/hwlab/internal/usbserial"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 	"github.com/faronov/hwlab/plugins/nrf802154/protocol"
@@ -295,6 +296,9 @@ func (p *Plugin) openSniffer(port string) (*protocol.Device, error) {
 
 // Invoke implements pluginsdk.Plugin.
 func (p *Plugin) Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (*pluginv1.InvokeResponse, error) {
+	if err := progarg.CheckCall(p.Info().GetMethods(), req.GetCapability(), req.GetMethod(), req.GetArgs().AsMap()); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 	var res map[string]any
 	var err error
 	switch req.GetCapability() + "." + req.GetMethod() {

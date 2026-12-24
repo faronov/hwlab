@@ -424,11 +424,11 @@ func (d *device) flashProgram(a map[string]any) (map[string]any, error) {
 }
 
 func (d *device) flashRestore(a map[string]any) (map[string]any, error) {
-	if _, ok := a["backup"]; !ok {
-		if p, ok := a["path"].(string); ok {
-			a["backup"] = p
-		}
+	bpath, err := progarg.BackupPath(a)
+	if err != nil {
+		return nil, argErr(err)
 	}
+	a["backup"] = bpath
 	dry, err := optBool(a, "dry_run")
 	if err != nil {
 		return nil, argErr(err)
@@ -524,14 +524,14 @@ func (d *device) flashErase(a map[string]any) (map[string]any, error) {
 		} else if !ok {
 			return nil, argErr(errors.New("mode=region needs address and length"))
 		}
-		nf, ok, err := optNumber(a, "length")
-		if err != nil || !ok || nf < 1 || nf > float64(c.FlashBytes) {
-			return nil, argErr(fmt.Errorf("length: want 1..%d", c.FlashBytes))
+		l, err := progarg.NeedLength(a, c.FlashBytes)
+		if err != nil {
+			return nil, argErr(err)
 		}
 		if (addr-c.FlashBase)%sec != 0 {
 			return nil, argErr(fmt.Errorf("address 0x%08X is not aligned to the %d-byte sector", addr, sec))
 		}
-		n = (int(nf) + int(sec) - 1) / int(sec) * int(sec)
+		n = (l + int(sec) - 1) / int(sec) * int(sec)
 		if err := d.flashRange(addr, n); err != nil {
 			return nil, err
 		}

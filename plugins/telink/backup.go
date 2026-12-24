@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/faronov/hwlab/internal/progarg"
 	"github.com/faronov/hwlab/plugins/telink/sws"
 	"github.com/faronov/hwlab/plugins/telink/target"
 )
@@ -234,12 +235,11 @@ func (d *device) flashRestore(a map[string]any) (map[string]any, error) {
 	if err := d.requireCaptured(); err != nil {
 		return nil, status.Error(codes.FailedPrecondition, err.Error())
 	}
-	if _, ok := a["backup"]; !ok {
-		// hwlab target flash restore --path BACKUP.bin
-		if p, ok := a["path"].(string); ok {
-			a["backup"] = p
-		}
+	bpath, err := progarg.BackupPath(a)
+	if err != nil {
+		return nil, argErr(err)
 	}
+	a["backup"] = bpath
 	pol, err := d.policy(a)
 	if err != nil {
 		return nil, argErr(err)

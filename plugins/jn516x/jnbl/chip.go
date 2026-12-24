@@ -151,14 +151,15 @@ func MACString(m [8]byte) string {
 // Sectors is the number of 32 KiB flash sectors.
 func (c *Chip) Sectors() int { return c.FlashBytes / SectorBytes }
 
-// AmbiguousVariant says why the part's sizes are only assumed: the JN5161,
-// JN5164 and JN5168 share one part id and differ in the ATE settings, which
-// code read protection hides. Empty when the variant is known.
-func (c *Chip) AmbiguousVariant() string {
-	if c.ATEReadable || c.Part != PartJN5168 {
-		return ""
+// CheckBlind refuses writing a part that cannot be read back unless it is a
+// JN5169, the only one its part id identifies: the JN5161 (64 KiB), JN5164
+// (160 KiB) and JN5168 (256 KiB) share one id and differ in settings that
+// read protection hides.
+func (c *Chip) CheckBlind() error {
+	if c.Part == PartJN5169 {
+		return nil
 	}
-	return "the part id is shared by the JN5161 (64 KiB), JN5164 (160 KiB) and JN5168 (256 KiB) and read protection hides the settings that tell them apart"
+	return fmt.Errorf("a read-protected %s is not written: the JN5161, JN5164 and JN5168 share one part id, so neither the flash size nor the firmware id of an image can be checked, and what is erased cannot be restored", c.Name)
 }
 
 // NativeEEPROM reports a bootloader that handles EEPROM requests itself.

@@ -1,8 +1,10 @@
 package progarg
 
 import (
+	"archive/zip"
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -27,7 +29,6 @@ const (
 	SRecord    Format = "Motorola S-record"
 	TITXT      Format = "TI-TXT hex"
 	ELF        Format = "ELF"
-	MachO      Format = "Mach-O"
 	Archive    Format = "ar library"
 	UF2        Format = "UF2"
 	DfuSe      Format = "DfuSe (.dfu)"
@@ -39,24 +40,50 @@ const (
 	headLength        = 4096
 )
 
-// packaged formats are ordinary data to a file partition, so a deliberate
-// raw write may carry them; the others are never what a flash address holds.
-func (f Format) packaged() bool { return f == ZigbeeOTA || f == ZIP || f == GZIP || f == GBL }
-
-var magics = []struct {
-	magic string
-	f     Format
+// binaries recognises a container by its structure. A magic number alone
+// proves nothing: any data may start with two or four bytes like these.
+var binaries = []struct {
+	f  Format
+	is func(b []byte) bool
 }{
-	{"\x7fELF", ELF},
-	{"\xcf\xfa\xed\xfe", MachO}, {"\xce\xfa\xed\xfe", MachO},
-	{"!<arch>\n", Archive},
-	{"UF2\n\x57\x51\x5d\x9e", UF2},
-	{"DfuSe", DfuSe},
-	{"\xeb\x17\xa6\x03", GBL},
-	{"\x1e\xf1\xee\x0b", ZigbeeOTA},
-	{"PK\x03\x04", ZIP},
-	{"\x1f\x8b\x08", GZIP},
+	{ELF, func(b []byte) bool { // class, byte order, version
+		return len(b) >= 52 && string(b[:4]) == "\x7fELF" && (b[4] == 1 || b[4] == 2) && (b[5] == 1 || b[5] == 2) && b[6] == 1
+	}},
+	{Archive, func(b []byte) bool { return bytes.HasPrefix(b, []byte("!<arch>\n")) }},
+	{UF2, func(b []byte) bool { // 512-byte blocks with three magic words
+		return len(b) >= 512 && len(b)%512 == 0 && string(b[:8]) == "UF2\n\x57\x51\x5d\x9e" && string(b[508:512]) == "\x30\x6f\xb1\x0a"
+	}},
+	{DfuSe, func(b []byte) bool { // version 1, image size without the suffix
+		return len(b) >= 11+16 && string(b[:6]) == "DfuSe\x01" && int64(le32(b, 6)) == int64(len(b))-16
+	}},
+	{DFUSuffix, func(b []byte) bool {
+		n := len(b)
+		return n > 16 && string(b[n-8:n-5]) == "UFD" && b[n-5] == 16 && le32(b, n-4) == ^crc32.ChecksumIEEE(b[:n-4])
+	}},
+	{GBL, func(b []byte) bool { // header tag of 8 bytes, format version 3
+		return len(b) >= 16 && le32(b, 0) == 0x03A617EB && le32(b, 4) == 8 && le32(b, 8)>>24 == 3
+	}},
+	{ZigbeeOTA, func(b []byte) bool { // header length and total size
+		return len(b) >= 56 && le32(b, 0) == 0x0BEEF11E && b[6] >= 56 && b[7] == 0 && int64(le32(b, 52)) == int64(len(b))
+	}},
+	{ZIP, func(b []byte) bool {
+		_, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
+		return err == nil && bytes.HasPrefix(b, []byte("PK\x03\x04"))
+	}},
+	{GZIP, func(b []byte) bool {
+		if len(b) < 18 || b[0] != 0x1F || b[1] != 0x8B {
+			return false
+		}
+		r, err := gzip.NewReader(bytes.NewReader(b))
+		if err != nil {
+			return false
+		}
+		_, err = io.CopyN(io.Discard, r, 64<<10)
+		return err == nil || errors.Is(err, io.EOF)
+	}},
 }
+
+func le32(b []byte, off int) uint32 { return binary.LittleEndian.Uint32(b[off:]) }
 
 var (
 	hexLine  = regexp.MustCompile(`^:(?:[0-9A-Fa-f]{2}){5,}$`)
@@ -67,14 +94,10 @@ var (
 
 // Detect names the container b is, by content.
 func Detect(b []byte) Format {
-	for _, m := range magics {
-		if bytes.HasPrefix(b, []byte(m.magic)) {
-			return m.f
+	for _, c := range binaries {
+		if c.is(b) {
+			return c.f
 		}
-	}
-	if n := len(b); n > 16 && string(b[n-8:n-5]) == "UFD" && b[n-5] == 16 &&
-		binary.LittleEndian.Uint32(b[n-4:]) == ^crc32.ChecksumIEEE(b[:n-4]) {
-		return DFUSuffix
 	}
 	return detectText(b)
 }
@@ -83,7 +106,7 @@ func Detect(b []byte) Format {
 // the first ones, so a comment, a byte-order mark or a damaged first record
 // does not turn a hex file into raw bytes.
 func detectText(b []byte) Format {
-	b = bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))
+	b = bytes.TrimLeft(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")), " \t\r\n")
 	if len(b) > headLength {
 		b = b[:headLength]
 	}
@@ -116,14 +139,26 @@ func detectText(b []byte) Format {
 	return Raw
 }
 
-// CheckRaw refuses a container where raw bytes are wanted. packages allows
-// archives (ZIP, gzip, OTA and GBL files): only for a deliberate raw write.
-func CheckRaw(name string, b []byte, packages bool) error {
+// hexName reports a file name that promises a hex text file.
+func hexName(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".hex", ".ihex", ".ihx":
+		return true
+	}
+	return false
+}
+
+// CheckRaw refuses a container, or a file named like one, where raw bytes are
+// wanted.
+func CheckRaw(name string, b []byte) error {
 	f := Detect(b)
-	if f == Raw || packages && f.packaged() {
+	if f == Raw {
+		if hexName(name) {
+			return fmt.Errorf("%s is named like an Intel HEX file but its content is none: check the file, or pass raw=true to take it as raw bytes", name)
+		}
 		return nil
 	}
-	return fmt.Errorf("%s is a %s file by its content, not raw flash bytes: writing it would put the container itself into flash; convert it to a raw .bin first (objcopy -O binary, or take the image out of the package)", name, f)
+	return fmt.Errorf("%s is a %s file by its content, not raw flash bytes: writing it would put the container itself into flash. Convert it to a raw .bin first (objcopy -O binary, or take the image out of the package); raw=true takes it as it is", name, f)
 }
 
 // ReadFile reads a regular file of 1..max bytes.
@@ -131,14 +166,22 @@ func ReadFile(path string, max int) ([]byte, error) {
 	return read(path, max, nil)
 }
 
-// ReadRawFile is ReadFile plus CheckRaw. The content is judged before the
-// size: a hex file is longer than the flash it describes.
-func ReadRawFile(path string, max int, packages bool) ([]byte, error) {
-	b, err := read(path, max, func(head []byte) error { return CheckRaw(path, head, packages) })
+// ReadRawFile is ReadFile plus CheckRaw unless raw. Hex text is judged before
+// the size: it is longer than the flash it describes.
+func ReadRawFile(path string, max int, raw bool) ([]byte, error) {
+	if raw {
+		return ReadFile(path, max)
+	}
+	b, err := read(path, max, func(head []byte) error {
+		if detectText(head) == Raw {
+			return nil
+		}
+		return CheckRaw(path, head)
+	})
 	if err != nil {
 		return nil, err
 	}
-	return b, CheckRaw(path, b, packages)
+	return b, CheckRaw(path, b)
 }
 
 func read(path string, max int, check func(head []byte) error) (_ []byte, err error) {
@@ -193,11 +236,16 @@ func HexBytes(key string, v any, max int) ([]byte, error) {
 }
 
 // RawArgs reads the raw image of a program or verify call: the file "path",
-// or the inline hex "data" when maxInline > 0, never both.
-func RawArgs(args map[string]any, maxFile, maxInline int, packages bool) ([]byte, string, error) {
+// or the inline hex "data" when maxInline > 0, never both. raw=true (or the
+// JN516x format=raw) takes the file whatever its content looks like.
+func RawArgs(args map[string]any, maxFile, maxInline int) ([]byte, string, error) {
 	path, isStr := args["path"].(string)
 	if !isStr && args["path"] != nil {
 		return nil, "", errors.New("path: want a string")
+	}
+	raw, err := rawArg(args)
+	if err != nil {
+		return nil, "", err
 	}
 	data := args["data"]
 	switch {
@@ -206,7 +254,7 @@ func RawArgs(args map[string]any, maxFile, maxInline int, packages bool) ([]byte
 	case path != "" && data != nil:
 		return nil, "", errors.New("give either path or data, not both")
 	case path != "":
-		b, err := ReadRawFile(path, maxFile, packages)
+		b, err := ReadRawFile(path, maxFile, raw)
 		return b, path, err
 	case data != nil:
 		b, err := HexBytes("data", data, min(maxFile, maxInline))
@@ -215,6 +263,15 @@ func RawArgs(args map[string]any, maxFile, maxInline int, packages bool) ([]byte
 		return nil, "", errors.New("path or data is required")
 	}
 	return nil, "", errors.New("path: the image file is required")
+}
+
+func rawArg(args map[string]any) (bool, error) {
+	v, given := args["raw"]
+	raw, isBool := v.(bool)
+	if given && !isBool {
+		return false, fmt.Errorf("raw: want true or false, got %v", v)
+	}
+	return raw || args["format"] == "raw", nil
 }
 
 // Segment is a run of bytes at an address.
@@ -239,13 +296,16 @@ func LoadSegments(path string, args map[string]any, def *uint64, max int) ([]Seg
 	if err != nil {
 		return nil, Raw, err
 	}
-	f, ext := Detect(b), strings.ToLower(filepath.Ext(path))
-	if f != IntelHEX {
-		if err := CheckRaw(path, b, false); err != nil {
-			return nil, f, err
-		}
+	raw, err := rawArg(args)
+	if err != nil {
+		return nil, Raw, err
 	}
-	if f == IntelHEX || ext == ".hex" || ext == ".ihex" {
+	f := Detect(b)
+	switch {
+	case raw:
+	case f != IntelHEX && f != Raw:
+		return nil, f, CheckRaw(path, b)
+	case f == IntelHEX || hexName(path):
 		if given {
 			return nil, f, fmt.Errorf("path %s: an Intel HEX file carries its own addresses; address/base 0x%x would be ignored, drop it", path, addr)
 		}

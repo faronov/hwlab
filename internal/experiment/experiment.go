@@ -140,7 +140,7 @@ func Parse(data []byte) (*Experiment, error) {
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("parse experiment: %w", err)
 	}
-	if err := checkNumbers(&doc); err != nil {
+	if err := checkNumbers(&doc, ""); err != nil {
 		return nil, fmt.Errorf("parse experiment: %w", err)
 	}
 	var raw rawExperiment

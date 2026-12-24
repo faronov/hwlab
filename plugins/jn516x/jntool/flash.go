@@ -176,6 +176,10 @@ func (s *Session) Flash(imageBytes []byte, o FlashOptions) (*FlashResult, error)
 			return nil, fmt.Errorf("%w: flashing it erases its firmware and network for good; only --no-backup goes on", ErrReadProtected)
 		}
 		return nil, fmt.Errorf("cannot write the chip: %s", s.Chip.ReadOnlyWhy)
+	case blind:
+		if err := s.Chip.CheckBlind(); err != nil {
+			return nil, err
+		}
 	case o.NoBackup:
 	case o.Backup == nil:
 		return nil, errors.New("flash needs this chip's backup (--backup DIR) or --no-backup")

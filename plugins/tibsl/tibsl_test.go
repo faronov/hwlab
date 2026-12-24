@@ -268,7 +268,9 @@ func TestEraseRegionAndBank(t *testing.T) {
 	if r["sectors"] != float64(1) || r["blank_verified"] != true || !bsl.Blank(s.Flash[0x2000:0x4000]) {
 		t.Fatalf("%v", r)
 	}
-	_, err := call(t, p, "dut", "FlashProgramming.erase", map[string]any{"address": "0x2001", "length": float64(4), "confirm": tokErase, "backup": bk})
+	_, err := call(t, p, "dut", "FlashProgramming.erase", map[string]any{"address": "0x2000", "length": 8192.5, "confirm": tokErase, "backup": bk})
+	wantCode(t, err, codes.InvalidArgument, "8192.5")
+	_, err = call(t, p, "dut", "FlashProgramming.erase", map[string]any{"address": "0x2001", "length": float64(4), "confirm": tokErase, "backup": bk})
 	wantCode(t, err, codes.InvalidArgument, "aligned")
 	_, err = call(t, p, "dut", "FlashProgramming.erase", map[string]any{"address": "0x56000", "length": float64(8192), "confirm": tokErase, "backup": bk})
 	wantCode(t, err, codes.PermissionDenied, "confirm_config")

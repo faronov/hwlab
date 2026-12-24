@@ -56,6 +56,21 @@ func TestParseImage(t *testing.T) {
 	}
 }
 
+func TestCheckBootHeader(t *testing.T) {
+	img := make([]byte, bootHeaderLen+1)
+	copy(img, "BFNP")
+	copy(img[8:], "FCFG")
+	copy(img[100:], "PCFG")
+	if err := CheckBootHeader(img); err != nil {
+		t.Fatal(err)
+	}
+	for name, b := range map[string][]byte{"magic only": []byte("BFNP"), "no image": img[:bootHeaderLen], "no clock block": append([]byte("BFNP\x01\x00\x00\x00FCFG"), make([]byte, 200)...)} {
+		if CheckBootHeader(b) == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}
+
 func TestConnectLoadHelperAndIdentify(t *testing.T) {
 	c, s := helperClient(t)
 	if !s.HelperRunning() {

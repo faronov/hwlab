@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -228,7 +227,7 @@ func (c *cc26) flashRange(addr uint32, n int) error {
 }
 
 func optAddr(a map[string]any, key string) (uint32, bool, error) {
-	if v, ok := a[key]; !ok || v == nil {
+	if _, ok := a[key]; !ok {
 		return 0, false, nil
 	}
 	v, err := u32(a, key)
@@ -256,16 +255,12 @@ func (c *cc26) flashRead(a map[string]any) (map[string]any, error) {
 		return nil, argErr(err)
 	}
 	path, _ := a["path"].(string)
-	nf, ok, err := optNumber(a, "length")
+	n, ok, err := progarg.OptLength(a, max(c.chip.FlashBytes, 1))
 	if err != nil {
 		return nil, argErr(err)
 	}
-	n := c.chip.FlashBytes - int(min(addr, uint32(c.chip.FlashBytes)))
-	if ok {
-		if nf < 1 || nf != math.Trunc(nf) || nf > float64(c.chip.FlashBytes) {
-			return nil, argErr(fmt.Errorf("length %v: want an integer 1..%d", nf, c.chip.FlashBytes))
-		}
-		n = int(nf)
+	if !ok {
+		n = c.chip.FlashBytes - int(min(addr, uint32(c.chip.FlashBytes)))
 	}
 	if err := c.flashRange(addr, n); err != nil {
 		return nil, err
@@ -292,7 +287,7 @@ func (c *cc26) flashRead(a map[string]any) (map[string]any, error) {
 }
 
 func readImage(a map[string]any, max int) ([]byte, string, error) {
-	return progarg.RawArgs(a, max, inlineBytes, false)
+	return progarg.RawArgs(a, max, inlineBytes)
 }
 
 func (c *cc26) flashVerify(a map[string]any) (map[string]any, error) {
@@ -773,11 +768,11 @@ func (c *cc26) flashProgram(a map[string]any) (map[string]any, error) {
 }
 
 func (c *cc26) flashRestore(a map[string]any) (map[string]any, error) {
-	if _, ok := a["backup"]; !ok {
-		if p, ok := a["path"].(string); ok {
-			a["backup"] = p
-		}
+	bpath, err := progarg.BackupPath(a)
+	if err != nil {
+		return nil, argErr(err)
 	}
+	a["backup"] = bpath
 	dry, _, err := optBool(a, "dry_run")
 	if err != nil {
 		return nil, argErr(err)
@@ -882,14 +877,14 @@ func (c *cc26) flashErase(a map[string]any) (map[string]any, error) {
 		} else if !ok {
 			return nil, argErr(errors.New("mode=region needs address and length"))
 		}
-		nf, ok, err := optNumber(a, "length")
-		if err != nil || !ok || nf < 1 || nf > float64(c.chip.FlashBytes) {
-			return nil, argErr(fmt.Errorf("length: want 1..%d", c.chip.FlashBytes))
+		l, err := progarg.NeedLength(a, c.chip.FlashBytes)
+		if err != nil {
+			return nil, argErr(err)
 		}
 		if addr%sec != 0 {
 			return nil, argErr(fmt.Errorf("address 0x%08X is not aligned to the %d-byte sector", addr, sec))
 		}
-		n = (int(nf) + int(sec) - 1) / int(sec) * int(sec)
+		n = (l + int(sec) - 1) / int(sec) * int(sec)
 		if err := c.flashRange(addr, n); err != nil {
 			return nil, err
 		}

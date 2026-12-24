@@ -235,7 +235,7 @@ func TestPreparedArgsAreCanonical(t *testing.T) {
 		return &pluginv1.MethodSpec{Capability: pluginv1.CapFlashProgramming, Name: method, ArgsSchemaJson: schema}
 	}
 	args := map[string]any{"address": " 100000 ", "length": 64.0, "note": "0100", "list": []any{map[string]any{"offset": "0X0010"}}}
-	if err := a.prepareArgs(spec("read", `{"type":"object"}`), &args, false); err != nil {
+	if err := a.prepareArgs(spec("read", `{"type":"object","properties":{"address":{},"length":{}}}`), &args, false); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]any{"address": "0x186a0", "length": 64.0, "note": "0100", "list": []any{map[string]any{"offset": "0x10"}}}

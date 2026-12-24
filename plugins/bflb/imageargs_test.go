@@ -1,7 +1,6 @@
 package bflbplugin
 
 import (
-	"bytes"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -21,7 +20,12 @@ func TestImageAndAddressContract(t *testing.T) {
 		Args:    map[string]any{"backup": bk},
 		Image:   []byte{1, 2, 3, 4},
 		Address: 0x10000,
-		Writes:  func() int { return len(bytes.TrimRight(sim.Flash, "\xff")) },
+		Flash:   func() []byte { return sim.Flash },
+		Writes:  func() int { return sim.Erases + sim.Writes },
+		Restore: func(a map[string]any) (map[string]any, error) {
+			a = argtest.With(map[string]any{"path": bk}, a)
+			return inv(t, p, "FlashProgramming", "restore", a)
+		},
 	})
 }
 

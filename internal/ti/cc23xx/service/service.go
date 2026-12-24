@@ -242,6 +242,11 @@ func toMap(v any) map[string]any {
 
 // Invoke runs one method.
 func (e *Env) Invoke(ctx context.Context, capability, method string, args map[string]any) (map[string]any, error) {
+	// xds110 declares more: what only its cJTAG side knows must not be
+	// ignored here (dry_run=true erased the chip).
+	if err := progarg.CheckCall(Specs(`"timeout_ms":{}`), capability, method, args); err != nil {
+		return nil, argErr("%v (CC23xx over SWD)", err)
+	}
 	res, err := e.invoke(ctx, capability+"."+method, args)
 	return res, Err(err)
 }
@@ -478,7 +483,7 @@ func (e *Env) flashRead(ctx context.Context, a map[string]any) (map[string]any, 
 }
 
 func readImage(a map[string]any) ([]byte, string, error) {
-	b, path, err := progarg.RawArgs(a, maxFile, 0, false)
+	b, path, err := progarg.RawArgs(a, maxFile, 0)
 	if err != nil {
 		return nil, "", argErr("%v", err)
 	}
@@ -795,12 +800,6 @@ func (e *Env) flashErase(ctx context.Context, a map[string]any) (map[string]any,
 	if err := tokenIs(a, "confirm", TokEraseChip, "erasing the chip"); err != nil {
 		return nil, err
 	}
-	if m, _ := strArg(a, "mode"); m != "" && m != "bank" {
-		return nil, argErr("mode %q: SACI has no sector erase, every erase of a CC23xx covers the whole chip", m)
-	}
-	if err := progarg.Unused(a, "a SACI erase (always the whole chip)", progarg.WholeFlash...); err != nil {
-		return nil, argErr("%v", err)
-	}
 	retain := 0.0
 	if v, ok := a["retain"]; ok && v != nil {
 		f, isNum := v.(float64)
@@ -921,6 +920,11 @@ func (e *Env) flashRestore(ctx context.Context, a map[string]any) (map[string]an
 	if err != nil {
 		return nil, err
 	}
+	path, err := progarg.BackupPath(a)
+	if err != nil {
+		return nil, argErr("%v", err)
+	}
+	a["path"] = path
 	b, err := loadGate(a, "path")
 	if err != nil {
 		return nil, err

@@ -390,6 +390,9 @@ func (p *Plugin) needTarget(ctx context.Context, cfg map[string]any) (Target, er
 // Invoke implements pluginsdk.Plugin.
 func (p *Plugin) Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (*pluginv1.InvokeResponse, error) {
 	id := req.GetDeviceId()
+	if err := progarg.CheckCall(p.Info().GetMethods(), req.GetCapability(), req.GetMethod(), req.GetArgs().AsMap()); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 	args := p.merged(id, req.GetArgs().AsMap())
 	var res map[string]any
 	var err error

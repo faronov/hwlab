@@ -57,7 +57,7 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 		return `{"type":"object","required":[` + r + `],"properties":{` + optProps + props + `}}`
 	}
 	backup := `,"backup":{"type":"string","description":"a FlashProgramming.backup .bin of this chip (required)"}`
-	image := `,"path":{"type":"string","description":"NXP .bin (4-byte firmware id + image, checked against the chip) or a raw flash image"},"data":{"type":"string","description":"hex bytes instead of path"},"format":{"type":"string","enum":["auto","raw"],"description":"raw: write the file as-is at address"}`
+	image := `,"path":{"type":"string","description":"NXP .bin (4-byte firmware id + image, checked against the chip) or a raw flash image"},"data":{"type":"string","description":"hex bytes instead of path"},"format":{"type":"string","enum":["auto","raw"],"description":"raw: the same as raw=true"}`
 	return &pluginv1.PluginInfo{
 		Id: "jn516x", Name: "NXP JN516x serial bootloader (UART)", Vendor: "hwlab", Version: "0.1.0",
 		Capabilities: caps(map[string]string{"validated": "synthetic"}),
@@ -137,14 +137,8 @@ func optBool(a map[string]any, key string) (bool, error) {
 
 // u32Arg reads an address-like argument (number or "0x.." string).
 func u32Arg(a map[string]any, key string) (uint32, bool, error) {
-	f, ok, err := optNumber(a, key)
-	if err != nil || !ok {
-		return 0, ok, err
-	}
-	if f < 0 || f != math.Trunc(f) || f > math.MaxUint32 {
-		return 0, false, fmt.Errorf("%s %v: want an integer 0..0xFFFFFFFF", key, f)
-	}
-	return uint32(f), true, nil
+	n, given, err := progarg.OptUint(a, key, math.MaxUint32)
+	return uint32(n), given, err
 }
 
 func tokenIs(a map[string]any, key, want, what string) error {
@@ -155,7 +149,7 @@ func tokenIs(a map[string]any, key, want, what string) error {
 }
 
 func readFile(a map[string]any, max int) ([]byte, string, error) {
-	return progarg.RawArgs(a, max, maxInline, false)
+	return progarg.RawArgs(a, max, maxInline)
 }
 
 func writeNew(path string, b []byte) error {
@@ -185,6 +179,9 @@ func (p *Plugin) Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (*plug
 	args := req.GetArgs().AsMap()
 	if args == nil {
 		args = map[string]any{}
+	}
+	if err := progarg.CheckCall(p.Info().GetMethods(), req.GetCapability(), req.GetMethod(), args); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	d, release, err := p.lease(ctx, req.GetDeviceId(), args)
 	if err != nil {
@@ -373,11 +370,10 @@ func (d *device) memRead(a map[string]any) (map[string]any, error) {
 	if path != "" {
 		max = maxMemFile
 	}
-	nf, ok, err := optNumber(a, "length")
-	if err != nil || !ok || nf < 1 || nf > float64(max) || nf != math.Trunc(nf) {
-		return nil, argErr(fmt.Errorf("length: want an integer 1..%d", max))
+	n, err := progarg.NeedLength(a, max)
+	if err != nil {
+		return nil, argErr(err)
 	}
-	n := int(nf)
 	if uint64(addr)+uint64(n) > math.MaxUint32+1 {
 		return nil, argErr(errors.New("address+length wraps"))
 	}
@@ -472,13 +468,10 @@ func (d *device) flashRead(a map[string]any) (map[string]any, error) {
 		return nil, argErr(fmt.Errorf("address 0x%X is outside the %d-byte %s", addr, size, space))
 	}
 	n := size - int(addr)
-	if nf, ok, err := optNumber(a, "length"); err != nil {
+	if v, ok, err := progarg.OptLength(a, n); err != nil {
 		return nil, argErr(err)
 	} else if ok {
-		if nf < 1 || nf != math.Trunc(nf) || int(addr)+int(nf) > size {
-			return nil, argErr(fmt.Errorf("length %v: want an integer 1..%d", nf, size-int(addr)))
-		}
-		n = int(nf)
+		n = v
 	}
 	path, _ := a["path"].(string)
 	if path == "" && n > maxInline {
@@ -523,11 +516,12 @@ func (d *device) loadImage(a map[string]any) (*jnbl.Image, uint32, string, error
 	if err != nil {
 		return nil, 0, "", argErr(err)
 	}
-	im, err := jnbl.ParseImage(b, format == "raw")
+	raw := format == "raw" || a["raw"] == true
+	im, err := jnbl.ParseImage(b, raw)
 	if err != nil {
 		return nil, 0, "", argErr(err)
 	}
-	if format == "raw" && im.Prefixed {
+	if raw && im.Prefixed {
 		im = &jnbl.Image{Data: b, Raw: true}
 	}
 	if im.Prefixed {

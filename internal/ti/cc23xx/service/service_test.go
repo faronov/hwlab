@@ -403,7 +403,7 @@ func TestEraseRefusesARange(t *testing.T) {
 	for _, a := range []map[string]any{{"address": "0x2000", "length": 2048}, {"mode": "region"}} {
 		a["confirm"], a["backup"] = service.TokEraseChip, bk
 		_, err := r.call(t, "FlashProgramming", "erase", a)
-		wantCode(t, err, codes.InvalidArgument, "whole chip")
+		wantCode(t, err, codes.InvalidArgument, "nothing was done")
 	}
 	r.run(t)
 	r.must(t, "FlashProgramming", "read", map[string]any{"address": 0, "length": 16})

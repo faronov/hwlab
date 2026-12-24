@@ -422,6 +422,11 @@ func TestDfuProgram(t *testing.T) {
 	if _, err := call("F1E2D3", map[string]any{"path": zip}); codeOf(err) != codes.FailedPrecondition {
 		t.Fatalf("missing confirm token: %v", err)
 	}
+	for _, k := range []string{"dry_run", "address"} {
+		if _, err := call("F1E2D3", map[string]any{"path": zip, "confirm_token": dfuConfirm, k: true}); codeOf(err) != codes.InvalidArgument {
+			t.Fatalf("%s would be ignored: %v", k, err)
+		}
+	}
 	if _, err := call("4A6D", map[string]any{"path": zip, "confirm_token": dfuConfirm}); codeOf(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "RESET") {
 		t.Fatalf("DFU on the running sniffer: %v", err)
 	}

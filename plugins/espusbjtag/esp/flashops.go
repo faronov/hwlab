@@ -114,6 +114,9 @@ func (f *Flash) SetSize(n int) { f.size, f.large = n, n > addr24Top }
 // backup of it would repeat the lower 16 MiB and look verified, and a write
 // above them would land in the bootloader.
 func (f *Flash) Reachable() error {
+	if f.size <= 0 {
+		return fmt.Errorf("%w: the flash size is not identified", ErrAddr4)
+	}
 	if f.large {
 		return fmt.Errorf("%w; this flash has %d bytes", ErrAddr4, f.size)
 	}

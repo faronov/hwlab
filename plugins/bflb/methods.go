@@ -54,7 +54,7 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 			spec(F, confirm, "erase", "erase the 4 KiB sectors covering address..address+length (address 4 KiB aligned). Requires backup=",
 				`{"type":"object","required":["address","length","backup"],"properties":{`+optProps+`,"address":{},"length":{"type":"number"},`+backup+`}}`),
 			spec(F, confirm, "program", "erase the covering sectors, write an image (path .bin or hex data) at a 4 KiB aligned address, run the helper's write check and compare the chip's SHA-256 of the range. For a BL702 firmware write the full image with its BFNP boot header at 0. Requires backup=",
-				`{"type":"object","required":["backup"],`+progarg.LoadRequired+`,"properties":{`+optProps+`,`+progarg.LoadProps+`,"path":{"type":"string"},"data":{"type":"string"},"raw":{"type":"boolean","description":"write bytes at 0 that carry no BFNP boot header; the ROM will not boot them"},`+backup+`}}`),
+				`{"type":"object","required":["backup"],`+progarg.LoadRequired+`,"properties":{`+optProps+`,`+progarg.LoadProps+`,"path":{"type":"string"},"data":{"type":"string"},`+backup+`}}`),
 			spec(F, confirm, "restore", "rewrite every sector that differs from a backup of this board, then require the chip's SHA-256 of the whole flash to equal the backup. Restoring an old NV/security journal rolls back frame counters: do not do it on a board that was on a live network. path is an alias of backup",
 				obj(optProps+`,"path":{"type":"string"},`+backup)),
 			spec(F, confirm, "reset", "restart the chip through the helper (or the ROM). With BOOT released it boots the firmware in flash and leaves ISP mode; the USB ISP port disappears", obj(optProps)),
@@ -91,10 +91,17 @@ func optBool(a map[string]any, key string, def bool) (bool, error) {
 	return b, nil
 }
 
-// address reads a flash address given as a number or a "0x.." string.
+// address reads the flash address of a read or an erase.
 func address(a map[string]any) (uint32, error) {
-	// base is an alias only where an image is loaded; the schemas of the
-	// other methods do not take it.
+	n, given, err := progarg.OptUint(a, "address", maxFlashBytes-1)
+	if err == nil && !given {
+		err = errors.New("address is required")
+	}
+	return uint32(n), err
+}
+
+// loadAddr is the flash address of an image.
+func loadAddr(a map[string]any) (uint32, error) {
 	n, given, err := progarg.LoadAddress(a, maxFlashBytes-1)
 	if err == nil && !given {
 		err = errors.New("address is required")
@@ -103,18 +110,11 @@ func address(a map[string]any) (uint32, error) {
 }
 
 func lengthArg(a map[string]any, max int) (int, error) {
-	n, ok, err := optNumber(a, "length")
-	if err != nil {
-		return 0, err
-	}
-	if !ok || n < 1 || n != math.Trunc(n) || n > float64(max) {
-		return 0, fmt.Errorf("length %v: want an integer 1..%d", n, max)
-	}
-	return int(n), nil
+	return progarg.NeedLength(a, max)
 }
 
 func image(a map[string]any, max int) ([]byte, error) {
-	b, _, err := progarg.RawArgs(a, max, maxHexData, false)
+	b, _, err := progarg.RawArgs(a, max, maxHexData)
 	return b, err
 }
 
@@ -137,6 +137,9 @@ func (p *Plugin) Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (*plug
 	args := req.GetArgs().AsMap()
 	if args == nil {
 		args = map[string]any{}
+	}
+	if err := progarg.CheckCall(p.Info().GetMethods(), req.GetCapability(), req.GetMethod(), args); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	d, release, err := p.lease(req.GetDeviceId(), args)
 	if err != nil {
@@ -328,7 +331,7 @@ func (d *device) flashVerify(a map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	addr, err := address(a)
+	addr, err := loadAddr(a)
 	if err != nil {
 		return nil, argErr(err)
 	}
@@ -426,7 +429,7 @@ func (d *device) flashProgram(a map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	addr, err := address(a)
+	addr, err := loadAddr(a)
 	if err != nil {
 		return nil, argErr(err)
 	}
@@ -441,9 +444,9 @@ func (d *device) flashProgram(a map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, argErr(err)
 	}
-	unbootable := addr == 0 && (len(img) < 4 || string(img[:4]) != "BFNP")
+	unbootable := addr == 0 && isp.CheckBootHeader(img) != nil
 	if unbootable && !raw {
-		return nil, argErr(errors.New("the image at 0 does not start with a BFNP boot header: the ROM would not boot it (nothing was erased). Write the full image with its boot header, or pass raw=true to write these bytes anyway"))
+		return nil, argErr(errors.New("the image at 0 does not start with a complete BFNP boot header: the ROM would not boot it (nothing was erased). Write the full image with its boot header, or pass raw=true to write these bytes anyway"))
 	}
 	bk, err := d.backupGate(a, id)
 	if err != nil {
@@ -455,7 +458,7 @@ func (d *device) flashProgram(a map[string]any) (map[string]any, error) {
 	}
 	res["backup"] = bk
 	if unbootable {
-		res["warning"] = "the image at 0 does not start with a BFNP boot header: the ROM will not boot it"
+		res["warning"] = "the image at 0 does not start with a complete BFNP boot header: the ROM will not boot it"
 	}
 	res["next"] = "release BOOT, then FlashProgramming.reset (or replug) to boot the new firmware"
 	return res, nil

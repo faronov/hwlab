@@ -21,7 +21,12 @@ func TestImageAndAddressContract(t *testing.T) {
 		},
 		Image:   []byte{1, 2, 3, 4},
 		Address: 0xF0000,
+		Flash:   func() []byte { return sim.main },
 		Writes:  func() int { return len(sim.loads) + len(sim.erases) },
-		HEX:     true,
+		Restore: func(a map[string]any) (map[string]any, error) {
+			a = argtest.With(map[string]any{"path": bk, "confirm": tokRestore}, a)
+			return invoke(t, p, "FlashProgramming", "restore", a)
+		},
+		HEX: true,
 	})
 }

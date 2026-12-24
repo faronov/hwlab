@@ -68,13 +68,13 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 			spec(F, safe, "read", "READ_FLASH through the stub (each 256 KiB checked by the stub's MD5): address (default 0), length (default to the end); max 4096 bytes inline, or any length to a new file with path",
 				obj(`,"address":{},"length":{"type":"number"},"path":{"type":"string"}`)),
 			spec(F, safe, "verify", "compare flash with a file (path) or hex data at address by SPI_FLASH_MD5 (the chip hashes, nothing is written); a mismatch reports the first differing 4 KiB sector",
-				obj(`,`+progarg.LoadProps+`,"path":{"type":"string"},"data":{"type":"string"},"raw":{"type":"boolean"}`)),
+				obj(`,`+progarg.LoadProps+`,"path":{"type":"string"},"data":{"type":"string"}`)),
 			spec(F, safe, "backup", "read the WHOLE flash twice (READ_FLASH, stub MD5 per 256 KiB), require identical SHA-256 and the chip's SPI_FLASH_MD5 of the whole flash to equal the host MD5, store it 0600 with a manifest bound to the MAC, JEDEC id and size, the decoded partition table and app descriptors; default dir $HWLAB_HOME/artifacts/esprom-flash. Never writes flash",
 				obj(`,"dir":{"type":"string"}`)),
 			spec(F, confirm, "erase", "erase flash: mode=region (address,length, 4 KiB aligned; confirm=\""+tokEraseReg+"\"), app (an app partition by label; \""+tokEraseApp+"\") or chip (\""+tokEraseChip+"\", needs allow_chip_erase). All need allow_flash+allow_erase and backup=; protected ranges need confirm_protected. The result is checked blank by SPI_FLASH_MD5",
 				req(`"mode","confirm","backup"`, `,"mode":{"type":"string","enum":["region","app","chip"]},"address":{},"length":{"type":"number"},"partition":{"type":"string"},"confirm":{"type":"string","enum":["`+tokEraseReg+`","`+tokEraseApp+`","`+tokEraseChip+`"]}`+backup+prot)),
 			spec(F, confirm, "program", "program an image (path, or hex data up to 4096 bytes) at address: ESP images (0xE9) are parsed first (truncated/corrupt refused; chip id must match; must lie inside one region: the bootloader slot or one partition); anything else needs raw=true. Only 4 KiB sectors whose SPI_FLASH_MD5 differs are erased and rewritten, edge bytes are preserved, each run and the image are verified by MD5. Needs allow_flash, confirm=\""+tokProgram+"\", backup= (confirm_protected for protected ranges); dry_run=true plans without writing or any gate",
-				obj(`,`+progarg.LoadProps+`,"path":{"type":"string"},"data":{"type":"string"},"raw":{"type":"boolean"},"confirm":{"type":"string","enum":["`+tokProgram+`"]}`+dry+backup+prot+reset)),
+				obj(`,`+progarg.LoadProps+`,"path":{"type":"string"},"data":{"type":"string"},"confirm":{"type":"string","enum":["`+tokProgram+`"]}`+dry+backup+prot+reset)),
 			spec(F, confirm, "restore", "rewrite every 4 KiB sector that differs from a verified backup of this chip (path or backup) and require the chip's MD5 of the restored range to equal the backup's: the whole flash, one partition of the backup's table (partition=label) or address+length (4 KiB aligned) - a region restore needs no fresh backup after a program. Needs allow_flash, confirm=\""+tokRestore+"\" and confirm_protected when a differing sector is protected in the backup's or the chip's layout. Restoring an old nvs rolls back keys, counters and network state: never restore onto a device that was used since",
 				obj(`,"path":{"type":"string"},"partition":{"type":"string"},"address":{},"length":{"type":"number"},"confirm":{"type":"string","enum":["`+tokRestore+`"]}`+dry+backup+prot+reset)),
 			spec(F, confirm, "reset", "drive the reset lines only (no ROM needed, works on a hung application): mode=run (default) resets the chip into its application (classic: RTS pulse with DTR released; usj: the USB-Serial/JTAG chip reset, TRM table 33.4-4), mode=bootloader resets it into ROM download mode and checks it answers SYNC. console_ms captures the application's console at 115200 after a run reset. Needs allow_reset",
@@ -134,14 +134,8 @@ func optBool(a map[string]any, key string) (bool, error) {
 }
 
 func u32Arg(a map[string]any, key string) (uint32, bool, error) {
-	f, ok, err := optNumber(a, key)
-	if err != nil || !ok {
-		return 0, ok, err
-	}
-	if f < 0 || f != math.Trunc(f) || f > math.MaxUint32 {
-		return 0, false, fmt.Errorf("%s %v: want an integer 0..0xFFFFFFFF", key, f)
-	}
-	return uint32(f), true, nil
+	n, given, err := progarg.OptUint(a, key, math.MaxUint32)
+	return uint32(n), given, err
 }
 
 func strArg(a map[string]any, key string) (string, error) {
@@ -168,11 +162,7 @@ func tokenIs(a map[string]any, key, want, what string) error {
 }
 
 func readImage(a map[string]any) ([]byte, string, error) {
-	raw, err := optBool(a, "raw")
-	if err != nil {
-		return nil, "", err
-	}
-	return progarg.RawArgs(a, maxImageFile, maxInline, raw)
+	return progarg.RawArgs(a, maxImageFile, maxInline)
 }
 
 func shaHex(b []byte) string {
@@ -191,6 +181,9 @@ func (p *Plugin) Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (*plug
 	args := req.GetArgs().AsMap()
 	if args == nil {
 		args = map[string]any{}
+	}
+	if err := progarg.CheckCall(p.Info().GetMethods(), req.GetCapability(), req.GetMethod(), args); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	d, release, err := p.lease(req.GetDeviceId(), args)
 	if err != nil {

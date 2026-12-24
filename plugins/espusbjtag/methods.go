@@ -80,9 +80,9 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 	usjArg := `"allow_usj_wedge":{"type":"boolean","description":"run a debug-module/system reset (kind=system/soc, reset=run|halt after program/restore) although the chip is attached through its own USB-Serial/JTAG: it can restart the USB controller without a disconnect and wedge the host's USB until a replug (ADR 0044). Default false: refused"}`
 	resetArgs := obj(devProps + `,"kind":{"type":"string","enum":["hart","system","soc"]},"halt":{"type":"boolean"},"confirm":{"type":"string"},` + usjArg)
 	flashReadArgs := `{"type":"object","required":["address","length"],"properties":{` + devProps + `,"address":{},"length":{"type":"number"},"path":{"type":"string"},"overwrite":{"type":"boolean"}}}`
-	flashImgArgs := `{"type":"object","required":["path"],` + progarg.LoadRequired + `,"properties":{` + devProps + `,"path":{"type":"string"},"raw":{"type":"boolean","description":"write or compare the file as unvalidated bytes"},` + progarg.LoadProps + `}}`
+	flashImgArgs := `{"type":"object","required":["path"],` + progarg.LoadRequired + `,"properties":{` + devProps + `,"path":{"type":"string"},` + progarg.LoadProps + `}}`
 	eraseArgs := `{"type":"object","required":["mode","confirm","backup"],"properties":{` + devProps + `,"mode":{"type":"string","enum":["region","app","chip"]},"address":{},"length":{"type":"number"},"partition":{"type":"string"},"confirm":{"type":"string"},"confirm_protected":{"type":"string"},"backup":{"type":"string"}}}`
-	progArgs := `{"type":"object","required":["path","confirm","backup"],` + progarg.LoadRequired + `,"properties":{` + devProps + `,"path":{"type":"string"},"raw":{"type":"boolean","description":"write or compare the file as unvalidated bytes"},` + progarg.LoadProps + `,"confirm":{"type":"string"},"confirm_protected":{"type":"string"},"backup":{"type":"string"},"reset":{"type":"string","enum":["run","halt","none"]},` + usjArg + `}}`
+	progArgs := `{"type":"object","required":["path","confirm","backup"],` + progarg.LoadRequired + `,"properties":{` + devProps + `,"path":{"type":"string"},` + progarg.LoadProps + `,"confirm":{"type":"string"},"confirm_protected":{"type":"string"},"backup":{"type":"string"},"reset":{"type":"string","enum":["run","halt","none"]},` + usjArg + `}}`
 	restoreArgs := `{"type":"object","required":["path","confirm"],"properties":{` + devProps + `,"path":{"type":"string"},"confirm":{"type":"string"},"confirm_protected":{"type":"string"},"reset":{"type":"string","enum":["run","halt","none"]},"allow_other_device":{"type":"boolean"},` + usjArg + `}}`
 	_ = hartP
 	return &pluginv1.PluginInfo{
@@ -169,6 +169,9 @@ func (p *Plugin) Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (*plug
 	args := req.GetArgs().AsMap()
 	if args == nil {
 		args = map[string]any{}
+	}
+	if err := progarg.CheckCall(p.Info().GetMethods(), req.GetCapability(), req.GetMethod(), args); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	if strings.HasSuffix(method, ".info") {
 		if res, ok, err := p.staticInfo(id, args); err != nil {

@@ -24,24 +24,8 @@ const maxExactInt = 1 << 53
 // in the artifacts directory instead.
 const maxStringArg = 2 << 20
 
-// addressKeys name arguments that carry target addresses or sizes. They may
-// be given as a hex/decimal string (full 64-bit range) or as an integer below
-// 2^53.
-var addressKeys = map[string]bool{
-	"address": true, "addr": true, "base": true, "start": true, "end": true,
-	"offset": true, "length": true, "size": true, "count": true,
-}
-
 // fileKeys name arguments that are host file or directory paths.
 var fileKeys = map[string]bool{"path": true, "backup": true, "backup_path": true, "dir": true, "file": true}
-
-// placementKeys are the arguments that say where in flash or which image
-// file; a FlashProgramming method that does not declare one of them would
-// ignore it, so giving it is an error.
-var placementKeys = map[string]bool{
-	"address": true, "addr": true, "base": true, "offset": true, "length": true, "size": true,
-	"path": true, "mode": true, "verify": true,
-}
 
 // ParseUint64 parses "0x.." hex or plain decimal; nothing else (no octal, no
 // leading zero, no underscores, no sign) so an address means one thing
@@ -149,7 +133,7 @@ func walkArgs(path string, v any, numeric map[string]bool) error {
 			p := path + "." + k
 			// Only top-level arguments can be re-typed by the schema; a
 			// nested "offset" is still an address.
-			if addressKeys[k] && (path != "args" || !numeric[k]) {
+			if progarg.AddressKeys[k] && (path != "args" || !numeric[k]) {
 				if err := checkAddress(p, x[k]); err != nil {
 					return err
 				}
@@ -181,7 +165,7 @@ func canonicalAddresses(v any, numeric map[string]bool, top bool) {
 	switch x := v.(type) {
 	case map[string]any:
 		for k, e := range x {
-			if s, ok := e.(string); ok && addressKeys[k] && (!top || !numeric[k]) {
+			if s, ok := e.(string); ok && progarg.AddressKeys[k] && (!top || !numeric[k]) {
 				if n, err := ParseUint64(s); err == nil {
 					x[k] = progarg.Canonical(n)
 				}
@@ -194,31 +178,6 @@ func canonicalAddresses(v any, numeric map[string]bool, top bool) {
 			canonicalAddresses(e, numeric, false)
 		}
 	}
-}
-
-// refuseIgnored refuses a placement argument that a FlashProgramming method
-// does not declare: silently dropping --base would program the start of flash.
-func refuseIgnored(capability, method, schema string, args map[string]any) error {
-	if capability != pluginv1.CapFlashProgramming {
-		return nil
-	}
-	var s struct {
-		Properties map[string]json.RawMessage `json:"properties"`
-	}
-	if json.Unmarshal([]byte(schema), &s) != nil || s.Properties == nil {
-		return nil
-	}
-	keys := make([]string, 0, len(args))
-	for k := range args {
-		if _, declared := s.Properties[k]; placementKeys[k] && !declared && args[k] != nil {
-			keys = append(keys, k)
-		}
-	}
-	if len(keys) == 0 {
-		return nil
-	}
-	sort.Strings(keys)
-	return apperr.Newf(apperr.InvalidArgument, "%s.%s does not take %s: it would be ignored, so nothing was done", capability, method, strings.Join(keys, ", "))
 }
 
 func checkNumber(path string, f float64) error {
@@ -234,7 +193,7 @@ func checkNumber(path string, f float64) error {
 func checkAddress(path string, v any) error {
 	switch x := v.(type) {
 	case nil:
-		return nil
+		return apperr.Newf(apperr.InvalidArgument, "%s: given without a value", path)
 	case string:
 		if _, err := ParseUint64(x); err != nil {
 			return apperr.Newf(apperr.InvalidArgument, "%s: want a 0x-hex or decimal unsigned number below 2^64: %v", path, err)
@@ -455,7 +414,7 @@ func ResolveCLIText(schema string, args map[string]any) {
 			args[k] = t.Text
 			continue
 		}
-		if addressKeys[k] && !numeric[k] {
+		if progarg.AddressKeys[k] && !numeric[k] {
 			args[k] = t.Text
 			if n, err := ParseUint64(t.Text); err == nil && n < maxExactInt {
 				args[k] = float64(n)
@@ -483,8 +442,8 @@ func (a *App) prepareArgs(spec interface {
 	if err := ValidateArgsWithSchema(spec.GetArgsSchemaJson(), *args); err != nil {
 		return err
 	}
-	if err := refuseIgnored(spec.GetCapability(), spec.GetName(), spec.GetArgsSchemaJson(), *args); err != nil {
-		return err
+	if err := progarg.CheckDeclared(spec.GetCapability(), spec.GetName(), spec.GetArgsSchemaJson(), *args); err != nil {
+		return apperr.Newf(apperr.InvalidArgument, "%v", err)
 	}
 	if err := validateSchema(spec.GetArgsSchemaJson(), *args); err != nil {
 		return err

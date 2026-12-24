@@ -21,6 +21,15 @@ func NewSimulatorFor(a Adapter) Transport {
 	return s
 }
 
+// SimulatorFlash returns the flash of a transport made by [NewSimulator] and
+// the number of erase and write operations its controller was given.
+func SimulatorFlash(t Transport) ([]byte, int) {
+	s := t.(*sim)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.flash, s.eraseCount + s.writeCount
+}
+
 // sim records all USB traffic so tests can assert on exactly what was sent.
 type sim struct {
 	mu sync.Mutex

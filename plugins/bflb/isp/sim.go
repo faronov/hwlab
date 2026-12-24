@@ -25,6 +25,8 @@ type Sim struct {
 	SignRequired bool
 	// ErasePending is the number of PD answers before an erase completes.
 	ErasePending int
+	// Erases and Writes count the erase and write commands, refused or not.
+	Erases, Writes int
 	// Resets counts helper reset commands.
 	Resets int
 	// USBPacketLoss models the helper losing host writes of 64 bytes or
@@ -259,6 +261,7 @@ func (s *Sim) helperCmd(cmd byte, d []byte) {
 		}
 		s.okData(s.Flash[u32(0) : u32(0)+u32(4)])
 	case cmdErase:
+		s.Erases++
 		if len(d) != 8 || u32(0) > u32(4) || u32(4) >= size {
 			s.fail(0x0002)
 			return
@@ -271,6 +274,7 @@ func (s *Sim) helperCmd(cmd byte, d []byte) {
 		}
 		s.ok()
 	case cmdWrite:
+		s.Writes++
 		if len(d) < 5 || len(d)-4 > IOChunk || u32(0)+uint32(len(d)-4) > size {
 			s.fail(0x0004)
 			return

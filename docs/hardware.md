@@ -693,7 +693,8 @@ interface 2. Only interface 2 is claimed and no kernel driver is detached, so
   options `allow_flash` / `allow_erase` (`allow_chip_erase` additionally for a whole-chip erase) and a verified
   backup; the bootloader slot, partition table and data partitions need `confirm_protected=modify-protected-region`;
   raw data (no 0xE9 image magic) needs `raw=true`. An image that declares an appended SHA-256 must carry it and match
-  it. A flash above 16 MiB is refused for backup and modification: the driver sends 24-bit addresses. eFuses are
+  it. A flash above 16 MiB, or one whose size is not identified, is refused for backup and modification: the driver
+  sends 24-bit addresses. eFuses are
   never written. Backups are local files and must not be committed.
 * Unplug: operations on a vanished device fail with `DEVICE_GONE` (bounded, about 8 s); the session recovers when
   the same serial reappears.
@@ -1276,8 +1277,8 @@ Safety:
   is accepted: the JN5161, JN5164 and JN5168 share one part id and their
   protection hides which one it is. Level 2 parts are identify-only.
 * An application (NXP .bin or a dump with its boot record) must be complete by
-  its own header before anything is erased; `format=raw` writes a dump
-  unchecked.
+  its own header before anything is erased; `raw=true` (or `format=raw`) writes a
+  dump unchecked.
 
 Flashing the zigate-jn5169-firmware HUB_NCP image (CI artifact
 `zigate-jn5169-gp-proxy-hub-ncp-<sha>`, file

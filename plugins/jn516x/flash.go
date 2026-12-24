@@ -424,8 +424,8 @@ func (d *device) programBlind(ctx context.Context, a map[string]any, im *jnbl.Im
 	switch {
 	case !d.chip.WriteOnly:
 		return nil, status.Errorf(codes.FailedPrecondition, "write_only is for parts with code read protection level 1; this %s is %s: use a normal program with a backup", d.chip.Name, d.chip.Settings.CRP)
-	case d.chip.AmbiguousVariant() != "":
-		return nil, status.Errorf(codes.FailedPrecondition, "write_only refused: %s, so neither the flash size nor the firmware id of an image can be checked, and what is erased cannot be restored", d.chip.AmbiguousVariant())
+	case d.chip.CheckBlind() != nil:
+		return nil, status.Error(codes.FailedPrecondition, d.chip.CheckBlind().Error())
 	case mode != "chip":
 		return nil, argErr(errors.New("write_only needs erase=chip: sectors cannot be compared or kept without reading them"))
 	case !im.Prefixed:
@@ -591,11 +591,11 @@ func (d *device) flashRestore(ctx context.Context, a map[string]any) (map[string
 	if err := d.needSupported(); err != nil {
 		return nil, err
 	}
-	if _, ok := a["backup"]; !ok {
-		if p, ok := a["path"].(string); ok {
-			a["backup"] = p
-		}
+	bpath, err := progarg.BackupPath(a)
+	if err != nil {
+		return nil, argErr(err)
 	}
+	a["backup"] = bpath
 	dry, err := optBool(a, "dry_run")
 	if err != nil {
 		return nil, argErr(err)
@@ -692,14 +692,14 @@ func (d *device) flashErase(a map[string]any) (map[string]any, error) {
 		} else if !ok {
 			return nil, argErr(errors.New("mode=sectors needs address and length"))
 		}
-		nf, ok, err := optNumber(a, "length")
-		if err != nil || !ok || nf < 1 || nf > float64(c.FlashBytes) {
-			return nil, argErr(fmt.Errorf("length: want 1..%d", c.FlashBytes))
+		l, err := progarg.NeedLength(a, c.FlashBytes)
+		if err != nil {
+			return nil, argErr(err)
 		}
 		if addr%jnbl.SectorBytes != 0 {
 			return nil, argErr(fmt.Errorf("address 0x%08X is not aligned to the %d-byte sector", addr, jnbl.SectorBytes))
 		}
-		first, count = int(addr)/jnbl.SectorBytes, (int(nf)+jnbl.SectorBytes-1)/jnbl.SectorBytes
+		first, count = int(addr)/jnbl.SectorBytes, (l+jnbl.SectorBytes-1)/jnbl.SectorBytes
 		if err := d.flashRange(addr, count*jnbl.SectorBytes); err != nil {
 			return nil, err
 		}

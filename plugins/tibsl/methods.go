@@ -132,14 +132,8 @@ func optBool(a map[string]any, key string) (bool, error) {
 
 // u32Arg reads an address-like argument (number or "0x.." string).
 func u32Arg(a map[string]any, key string) (uint32, bool, error) {
-	f, ok, err := optNumber(a, key)
-	if err != nil || !ok {
-		return 0, ok, err
-	}
-	if f < 0 || f != math.Trunc(f) || f > math.MaxUint32 {
-		return 0, false, fmt.Errorf("%s %v: want an integer 0..0xFFFFFFFF", key, f)
-	}
-	return uint32(f), true, nil
+	n, given, err := progarg.OptUint(a, key, math.MaxUint32)
+	return uint32(n), given, err
 }
 
 func tokenIs(a map[string]any, key, want, what string) error {
@@ -150,7 +144,7 @@ func tokenIs(a map[string]any, key, want, what string) error {
 }
 
 func readImage(a map[string]any, max int) ([]byte, string, error) {
-	return progarg.RawArgs(a, max, maxInline, false)
+	return progarg.RawArgs(a, max, maxInline)
 }
 
 func writeNew(path string, b []byte) error {
@@ -182,6 +176,9 @@ func (p *Plugin) Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (*plug
 	args := req.GetArgs().AsMap()
 	if args == nil {
 		args = map[string]any{}
+	}
+	if err := progarg.CheckCall(p.Info().GetMethods(), req.GetCapability(), req.GetMethod(), args); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	d, release, err := p.lease(ctx, req.GetDeviceId(), args)
 	if err != nil {
@@ -384,11 +381,10 @@ func (d *device) memRead(a map[string]any) (map[string]any, error) {
 	if path != "" {
 		max = maxMemFile
 	}
-	nf, ok, err := optNumber(a, "length")
-	if err != nil || !ok || nf < 1 || nf > float64(max) || nf != math.Trunc(nf) {
-		return nil, argErr(fmt.Errorf("length: want an integer 1..%d", max))
+	n, err := progarg.NeedLength(a, max)
+	if err != nil {
+		return nil, argErr(err)
 	}
-	n := int(nf)
 	if uint64(addr)+uint64(n) > math.MaxUint32+1 {
 		return nil, argErr(errors.New("address+length wraps"))
 	}
@@ -462,16 +458,12 @@ func (d *device) flashRead(a map[string]any) (map[string]any, error) {
 		addr = c.FlashBase
 	}
 	path, _ := a["path"].(string)
-	nf, ok, err := optNumber(a, "length")
+	n, ok, err := progarg.OptLength(a, max(c.FlashBytes, 1))
 	if err != nil {
 		return nil, argErr(err)
 	}
-	n := c.FlashBytes - int(addr-c.FlashBase)
-	if ok {
-		if nf < 1 || nf != math.Trunc(nf) || nf > float64(c.FlashBytes) {
-			return nil, argErr(fmt.Errorf("length %v: want an integer 1..%d", nf, c.FlashBytes))
-		}
-		n = int(nf)
+	if !ok {
+		n = c.FlashBytes - int(addr-c.FlashBase)
 	}
 	if err := d.flashRange(addr, n); err != nil {
 		return nil, err

@@ -23,7 +23,12 @@ func TestImageAndAddressContract(t *testing.T) {
 		},
 		Image:   []byte{1, 2, 3, 4},
 		Address: 0x2000,
-		Writes:  func() int { return len(s.Erased) },
+		Flash:   func() []byte { return s.Flash },
+		Writes:  func() int { return len(s.Erased) + s.Commands[bsl.CmdSendData] },
+		Restore: func(a map[string]any) (map[string]any, error) {
+			a = argtest.With(map[string]any{"path": bk, "confirm": tokRestore}, a)
+			return call(t, p, "dut", "FlashProgramming.restore", a)
+		},
 		Default: true,
 	})
 }

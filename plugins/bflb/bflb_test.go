@@ -68,8 +68,8 @@ func TestIdentifyLoadsHelperOnce(t *testing.T) {
 func TestModificationNeedsBackupOfThisBoard(t *testing.T) {
 	p, sim := newPlugin(t)
 	t.Setenv("HWLAB_HOME", t.TempDir())
-	_, err := inv(t, p, "FlashProgramming", "program", map[string]any{"address": 0, "data": "42464e50"})
-	if status.Code(err) != codes.PermissionDenied || sim.Flash[0] != 0xff {
+	_, err := inv(t, p, "FlashProgramming", "program", map[string]any{"address": 0x10000, "data": "42464e50"})
+	if status.Code(err) != codes.PermissionDenied || sim.Flash[0x10000] != 0xff {
 		t.Fatalf("program without backup: %v", err)
 	}
 	bk := mustInv(t, p, "FlashProgramming", "backup", nil)
@@ -78,7 +78,7 @@ func TestModificationNeedsBackupOfThisBoard(t *testing.T) {
 	other := isp.NewSim()
 	other.MAC[7] ^= 1
 	po := NewWith(func() []Entry { return []Entry{{ID: SimID, Sim: other, USBCDC: true}} }, defaultOpen, defaultHelper)
-	_, err = inv(t, po, "FlashProgramming", "program", map[string]any{"address": 0, "data": "42464e50", "backup": path})
+	_, err = inv(t, po, "FlashProgramming", "program", map[string]any{"address": 0x10000, "data": "42464e50", "backup": path})
 	if status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("backup of another board accepted: %v", err)
 	}
@@ -123,6 +123,16 @@ func TestProgramVerifyRestore(t *testing.T) {
 	v = mustInv(t, p, "FlashProgramming", "verify", map[string]any{"address": 0, "path": f})
 	if v["match"] != false {
 		t.Fatalf("verify at the wrong address matched: %v", v)
+	}
+
+	// base is where an image goes; a read or an erase has only address.
+	now := append([]byte(nil), sim.Flash...)
+	for _, k := range []string{"base", "start"} {
+		for m, a := range map[string]map[string]any{"read": {k: "0x1000", "length": 4096.0}, "erase": {k: "0x1000", "length": 4096.0, "backup": bk["path"]}} {
+			if _, err := inv(t, p, "FlashProgramming", m, a); status.Code(err) != codes.InvalidArgument || !bytes.Equal(sim.Flash, now) {
+				t.Fatalf("%s with %s: %v", m, k, err)
+			}
+		}
 	}
 
 	res := mustInv(t, p, "FlashProgramming", "restore", map[string]any{"path": bk["path"]})
