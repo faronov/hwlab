@@ -62,3 +62,18 @@ func TestClockMapDetectsReboot(t *testing.T) {
 		t.Errorf("timestamp went backwards after reboot: %d", ts)
 	}
 }
+
+// Messages can be minutes apart. The offset seen before a pause says nothing
+// about the time after it, and used to stamp events before they happened.
+func TestClockMapForgetsOldOffsets(t *testing.T) {
+	for _, gapS := range []int64{1, 5, 9, 60, 600} {
+		c := NewClockMap()
+		const ppm, transit = 100e-6, 1_000_000
+		for _, at := range []int64{0, gapS * 1e9} {
+			dev := int64(float64(at)*(1-ppm)) / 1000
+			if early := at - c.Map(dev, at+transit); early > c.EarlyNs(200) {
+				t.Errorf("after %d s stamped %d ns early, the bound is %d", gapS, early, c.EarlyNs(200))
+			}
+		}
+	}
+}

@@ -454,8 +454,8 @@ func (c *ptiCapture) finishFile() {
 func (c *ptiCapture) buildResult() {
 	s := c.cm.Stats()
 	ci := &pluginv1.ClockInfo{Source: "kit debug-channel timestamps mapped by minimum-offset estimator", ResolutionNs: 1000,
-		ErrorMinNs: 0, ErrorMinBounded: true, DriftPpm: s.DriftPPM,
-		Note: "relative timing between frames follows the kit timer; absolute alignment is late by the unknown minimum network transit"}
+		ErrorMinNs: -c.cm.EarlyNs(pluginsdk.AssumedDriftPPM), ErrorMinBounded: true, DriftPpm: s.DriftPPM,
+		Note: "relative timing between frames follows the kit timer; absolute alignment is late by the unknown minimum network transit" + c.cm.EarlyNote(pluginsdk.AssumedDriftPPM)}
 	if s.Samples > 0 {
 		ci.JitterNs = s.LatencyMaxNs - s.LatencyMinNs
 	}

@@ -399,7 +399,8 @@ func (c *aemCapture) emitLog(level, msg string) {
 // clockInfo: the kit's queue time has millisecond resolution and is never
 // later than the send, and the host receives after the send, so the offset
 // estimate (host minus kit time) is too large, never too small: stamps can
-// be late (by up to 1 ms plus the minimum USB transit), never early.
+// be late (by up to 1 ms plus the minimum USB transit), and early only by the
+// drift within the horizon of the estimator.
 func (c *aemCapture) clockInfo() *pluginv1.ClockInfo {
 	s := c.cm.Stats()
 	note := "sample spacing is the kit's 10 kHz AEM clock; absolute alignment is late by up to 1 ms (millisecond queue-time resolution) plus the unknown minimum USB transit; that the message time is the queue time is inferred from observation"
@@ -408,7 +409,7 @@ func (c *aemCapture) clockInfo() *pluginv1.ClockInfo {
 			float64(s.LatencyAvgNs)/1e6, float64(s.LatencyMaxNs)/1e6, s.Samples)
 	}
 	ci := &pluginv1.ClockInfo{Source: "kit timer (AEM buffer start, us; message queue time, ms) mapped by minimum-offset estimator",
-		ResolutionNs: samplePeriodNs, ErrorMinNs: 0, ErrorMinBounded: true, DriftPpm: s.DriftPPM, Note: note}
+		ResolutionNs: samplePeriodNs, ErrorMinNs: -c.cm.EarlyNs(pluginsdk.AssumedDriftPPM), ErrorMinBounded: true, DriftPpm: s.DriftPPM, Note: note + c.cm.EarlyNote(pluginsdk.AssumedDriftPPM)}
 	if s.Samples > 0 {
 		ci.JitterNs = s.LatencyMaxNs - s.LatencyMinNs
 	}

@@ -2,7 +2,10 @@
 // per-message host receive times (shared by the nrf802154 and wstk plugins).
 package clockmap
 
-import "math"
+import (
+	"fmt"
+	"math"
+)
 
 // ClockMap maps a device timer (µs since boot) onto the hwlab session
 // timeline.
@@ -12,13 +15,14 @@ import "math"
 // the best estimate of the true offset is a running minimum. A minimum over
 // the whole capture would ignore crystal drift between the device and the
 // host, so minima are kept per one-second window and the estimate is the
-// minimum over the most recent windows only.
+// minimum over the windows of the last seconds only. Until a new minimum is
+// seen the drift of these seconds is in the result: see EarlyNs.
 //
 // What this does and does not give you: timestamps between two frames of this
 // device are accurate to the device timer (1 µs resolution, ppm-level drift).
 // The absolute alignment to the session timeline is biased late by the
-// unknown minimum transit latency of the fastest path (never negative), and
-// jittered by the estimator. Latency statistics are reported so callers can
+// unknown minimum transit latency of the fastest path, early by at most
+// EarlyNs, and jittered by the estimator. Latency statistics are reported so callers can
 // state that uncertainty instead of assuming synchronization.
 type ClockMap struct {
 	windowNs int64
@@ -80,9 +84,9 @@ func (c *ClockMap) Map(devUs, hostNs int64) int64 {
 		}
 	} else {
 		c.wins = append(c.wins, clockWin{idx: idx, min: off, at: idx * c.windowNs})
-		if len(c.wins) > c.keep {
-			c.wins = c.wins[len(c.wins)-c.keep:]
-		}
+	}
+	for c.wins[0].idx <= idx-int64(c.keep) { // by age: messages can be rare
+		c.wins = c.wins[1:]
 	}
 	if n := len(c.all); n > 0 && c.all[n-1].idx == idx {
 		if off < c.all[n-1].min {
@@ -115,6 +119,17 @@ func (c *ClockMap) Map(devUs, hostNs int64) int64 {
 	s.Samples++
 	s.OffsetNs = est
 	return ts
+}
+
+// EarlyNs is how much too early a mapped timestamp can be when the two clocks
+// drift apart by at most ppm: the minimum in use can be as old as the horizon.
+func (c *ClockMap) EarlyNs(ppm float64) int64 {
+	return int64(float64(int64(c.keep)*c.windowNs) * ppm * 1e-6)
+}
+
+// EarlyNote is the assumption behind EarlyNs, for ClockInfo.note.
+func (c *ClockMap) EarlyNote(ppm float64) string {
+	return fmt.Sprintf("; the early side assumes a clock drift of at most %g ppm, not measured", ppm)
 }
 
 // Stats returns the mapping summary so far.

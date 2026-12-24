@@ -306,8 +306,8 @@ func (c *capture) decode() {
 
 // clockInfo reports the timing quality. Stamped times are the device timer
 // mapped by a minimum-offset estimator, so they are late by the (unknown)
-// minimum USB transit and never early; the late side cannot be bounded
-// without a shared trigger.
+// minimum USB transit and early only by the drift within the horizon of the
+// estimator; the late side cannot be bounded without a shared trigger.
 func (c *capture) clockInfo() *pluginv1.ClockInfo {
 	s := c.cm.Stats()
 	note := "relative timing between frames is device-timer accurate (1 us); absolute alignment is late by the unknown minimum USB transit latency"
@@ -315,10 +315,11 @@ func (c *capture) clockInfo() *pluginv1.ClockInfo {
 		note += fmt.Sprintf("; host receive minus stamped time was %.1f ms mean, %.1f ms max (not a bound)",
 			float64(s.LatencyAvgNs)/1e6, float64(s.LatencyMaxNs)/1e6)
 	}
+	note += c.cm.EarlyNote(pluginsdk.AssumedDriftPPM)
 	ci := &pluginv1.ClockInfo{
 		Source:          "device timer (us since boot), mapped by minimum-offset estimator",
 		ResolutionNs:    1000,
-		ErrorMinNs:      0,
+		ErrorMinNs:      -c.cm.EarlyNs(pluginsdk.AssumedDriftPPM),
 		ErrorMinBounded: true,
 		DriftPpm:        s.DriftPPM,
 		Note:            note,
