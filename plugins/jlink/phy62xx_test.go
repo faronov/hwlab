@@ -12,6 +12,9 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/faronov/hwlab/internal/flashbackup"
+	"github.com/faronov/hwlab/internal/flashbackup/clonetest"
 )
 
 // phySim plays a PHY6252 behind J-Link Commander: 512 KiB flash, the ROM
@@ -215,5 +218,49 @@ func TestProgramPHY62xxROMRefuses(t *testing.T) {
 		if _, err := invoke(t, p, "FlashProgramming", "program", tc.a); status.Code(err) != tc.code {
 			t.Errorf("%s: %v, want %v", name, err, tc.code)
 		}
+	}
+}
+
+// This loader has no restore: programming the backup is the way back, and is
+// judged like one.
+func TestPHY62xxBackupGoesBackThroughProgram(t *testing.T) {
+	sim := newPhySim()
+	for i := 0x2000; i < 0x3000; i++ {
+		sim.flash[i] = byte(i)
+	}
+	f := &fakeCmd{reply: sim.reply}
+	p := NewWith(t.TempDir(), f)
+	allowFlash(t, p, "allow_flash")
+	dir := t.TempDir()
+	fw := filepath.Join(dir, "fw.bin")
+	if err := os.WriteFile(fw, []byte{1, 2, 3, 4}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prog := func(path, addr, backup string, extra map[string]any) (map[string]any, error) {
+		return invoke(t, p, "FlashProgramming", "program", clonetest.With(map[string]any{"target": "Cortex-M0", "path": path, "address": addr, "flash_loader": "phy62xx-rom",
+			"backup": filepath.Join(dir, backup), "confirm": tokProgram}, extra))
+	}
+	orig := bytes.Clone(sim.flash)
+	if _, err := prog(fw, "0x2000", "orig.bin", nil); err != nil {
+		t.Fatal(err)
+	}
+	now := bytes.Clone(sim.flash)
+	back := filepath.Join(dir, "orig.bin")
+	yes := map[string]any{"confirm_clone": flashbackup.CloneToken}
+	if _, err := prog(back, "0x0", "x.bin", nil); status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "confirm_clone") {
+		t.Fatalf("without the token: %v", err)
+	}
+	if _, err := prog(back, "0x4000", "x.bin", yes); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("at another address: %v", err)
+	}
+	if !bytes.Equal(sim.flash, now) {
+		t.Fatal("a refused call changed the flash")
+	}
+	r, err := prog(back, "0x0", "now.bin", yes)
+	if err != nil || !bytes.Equal(sim.flash, orig) || r["receiver_backup"] != filepath.Join(dir, "now.bin") {
+		t.Fatalf("%v %v", r, err)
+	}
+	if b, _, err := loadBackup(filepath.Join(dir, "now.bin")); err != nil || !bytes.Equal(b, now) {
+		t.Fatalf("the connected chip was not saved: %v", err)
 	}
 }

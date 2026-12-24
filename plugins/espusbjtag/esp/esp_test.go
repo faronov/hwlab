@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/faronov/hwlab/internal/flashbackup"
 	"github.com/faronov/hwlab/internal/jtag"
 	"github.com/faronov/hwlab/internal/riscv"
 	"github.com/faronov/hwlab/internal/riscv/rvsim"
@@ -307,7 +308,7 @@ func TestBackupFindsBootloaderAtC5Offset(t *testing.T) {
 	r := newRig(t, 64<<10, false)
 	copy(r.fl.Mem[0x2000:], esp.BuildImage(esp.ChipIDESP32C5, 0x40800000, map[uint32][]byte{0x40800000: {1, 2, 3, 4}}, []uint32{0x40800000}))
 	f, info := r.flash(t)
-	m, _, err := f.Backup(ctx, t.TempDir(), "S", info, nil)
+	m, _, err := f.Backup(ctx, t.TempDir(), "S", simChip, info, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +344,7 @@ func TestBackupTwiceAndMismatch(t *testing.T) {
 	copy(r.fl.Mem[0:], esp.BuildImage(esp.ChipIDESP32C6, 0x40800000, map[uint32][]byte{0x40800000: {1, 2, 3, 4}}, []uint32{0x40800000}))
 	f, info := r.flash(t)
 	dir := t.TempDir()
-	m, path, err := f.Backup(ctx, dir, "SERIAL", info, nil)
+	m, path, err := f.Backup(ctx, dir, "SERIAL", simChip, info, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,13 +369,13 @@ func TestBackupTwiceAndMismatch(t *testing.T) {
 	}
 	// A flash that changes between the two reads must fail loudly.
 	dir2 := t.TempDir()
-	_, bad, err := f.Backup(ctx, dir2, "S", info, func(done, total int) {
+	_, _, err = f.Backup(ctx, dir2, "S", simChip, info, func(done, total int) {
 		if done == total {
 			r.fl.Mem[100] ^= 0x40
 		}
 	})
-	if !errors.Is(err, esp.ErrBackupMismatch) || !strings.HasSuffix(bad, ".mismatch") {
-		t.Fatalf("%v %v", bad, err)
+	if !errors.Is(err, esp.ErrBackupMismatch) {
+		t.Fatal(err)
 	}
 	if ents, _ := filepath.Glob(filepath.Join(dir2, "*.bin")); len(ents) != 0 {
 		t.Fatal("a mismatching backup must not be left as a usable .bin")
@@ -540,6 +541,8 @@ func TestImageAppendedHash(t *testing.T) {
 		t.Errorf("changed header: %v", err)
 	}
 }
+
+var simChip = flashbackup.Chip{Kind: "ESP32-C6", UID: "02:00:00:00:00:42", Source: "test"}
 
 func FuzzParseImage(f *testing.F) {
 	img := esp.BuildImage(esp.ChipIDESP32C6, 0x40850000, map[uint32][]byte{0x40850000: {1, 2, 3, 4}}, []uint32{0x40850000})

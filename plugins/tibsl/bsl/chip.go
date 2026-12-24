@@ -89,6 +89,24 @@ func Identify(c *Client) (*Chip, error) {
 	return identify26xx(c, id)
 }
 
+// ReadIEEE reads the factory address of the chip that answers now.
+func ReadIEEE(c *Client, f Family) (ieee [8]byte, err error) {
+	if f != FamilyCC2538 {
+		return cc26xx.ReadIEEE(c)
+	}
+	raw, err := c.Read(CC2538IEEE, 8, nil)
+	if err != nil {
+		return ieee, fmt.Errorf("IEEE address: %w", err)
+	}
+	r0, r1 := reverse(raw[:4]), reverse(raw[4:])
+	if r0[0] == 0x00 && r0[1] == 0x12 && r0[2] == 0x4B {
+		copy(ieee[:], append(r0, r1...))
+	} else {
+		copy(ieee[:], append(r1, r0...))
+	}
+	return ieee, nil
+}
+
 func identify2538(c *Client, id uint32) (*Chip, error) {
 	ch := &Chip{Family: FamilyCC2538, ChipID: id, Name: "CC2538", Series: "CC2538", FlashBase: CC2538FlashBase, SectorBytes: CC2538Page, Writable: true}
 	die, err := c.Word(CC2538DieCfg0)
@@ -100,15 +118,8 @@ func identify2538(c *Client, id uint32) (*Chip, error) {
 	} else {
 		ch.FlashBytes = 64 << 10
 	}
-	raw, err := c.Read(CC2538IEEE, 8, nil)
-	if err != nil {
-		return nil, fmt.Errorf("IEEE address: %w", err)
-	}
-	r0, r1 := reverse(raw[:4]), reverse(raw[4:])
-	if r0[0] == 0x00 && r0[1] == 0x12 && r0[2] == 0x4B {
-		copy(ch.IEEE[:], append(r0, r1...))
-	} else {
-		copy(ch.IEEE[:], append(r1, r0...))
+	if ch.IEEE, err = ReadIEEE(c, FamilyCC2538); err != nil {
+		return nil, err
 	}
 	ch.ConfigLen = CC2538CCALen
 	ch.ConfigAddr = ch.FlashBase + uint32(ch.FlashBytes) - CC2538CCALen

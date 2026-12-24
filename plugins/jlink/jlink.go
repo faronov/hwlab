@@ -30,6 +30,7 @@ import (
 
 	"github.com/faronov/hwlab/internal/adiv5"
 	"github.com/faronov/hwlab/internal/cortexm"
+	"github.com/faronov/hwlab/internal/flashbackup"
 	"github.com/faronov/hwlab/internal/ownedtemp"
 	"github.com/faronov/hwlab/internal/progarg"
 	"github.com/faronov/hwlab/internal/usb"
@@ -137,8 +138,8 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 			safe(pluginv1.CapFlashProgramming, "verify", "compare flash with a .bin (at address, default the flash base) or Intel .hex file; VERIFY_FAILED names the first differing address", `{"type":"object","required":["path"],"properties":{`+targetProps+flashGeomProps+`,"path":{"type":"string"},`+progarg.LoadProps+`}}`),
 			confirm(pluginv1.CapFlashProgramming, "backup", "read the WHOLE main flash bank twice in one halted session, require identical SHA-256 and store it (mode 0600) with a .json manifest in dir (default $HWLAB_HOME/artifacts/jlink-flash); never modifies flash; the core runs again afterwards if it was running", `{"type":"object","properties":{`+targetProps+flashGeomProps+`,"dir":{"type":"string"}}}`),
 			confirm(pluginv1.CapFlashProgramming, "erase", "erase flash: mode=region (sector-aligned address+length, confirm=\"erase-flash-region\") or mode=chip (the whole main bank, confirm=\"erase-entire-chip\", needs allow_chip_erase); needs allow_flash+allow_erase in the device config and backup=<verified backup .bin> still matching the affected sectors; read back as 0xFF. reset=none (default: the core keeps its state)|run|halt", `{"type":"object","required":["mode","confirm","backup"],"properties":{`+targetProps+flashGeomProps+`,"mode":{"type":"string","enum":["region","chip"]},"address":{},"length":{"type":"number"},"confirm":{"type":"string"},"backup":{"type":"string"},"reset":{"type":"string","enum":["run","halt","none"]}}}`),
-			confirm(pluginv1.CapFlashProgramming, "program", "program a .bin (address required) or Intel .hex file with SEGGER's flash loader: needs allow_flash in the device config (allow_erase too when a bit must go from 0 to 1), confirm=\"program-flash\" and backup=<verified backup .bin> still matching the affected sectors; bytes outside the image in the touched sectors are preserved, only changed sectors are written and every covering sector is read back. reset=run (default)|halt|none; run=false means halt. flash_loader=\"phy62xx-rom\" (target \"Cortex-M0\", .bin only) programs PHY6222/PHY6252 flash through the boot ROM routines instead; its backup path gets a fresh double read when it does not exist yet", `{"type":"object","required":["path","confirm","backup"],"properties":{`+targetProps+flashGeomProps+`,"path":{"type":"string"},`+progarg.LoadProps+`,"confirm":{"type":"string"},"backup":{"type":"string"},"reset":{"type":"string","enum":["run","halt","none"]},"run":{"type":"boolean"},"flash_loader":{"type":"string","enum":["phy62xx-rom"]}}}`),
-			confirm(pluginv1.CapFlashProgramming, "restore", "write a backup made by FlashProgramming.backup back (path=<backup .bin>; its manifest must name this device, flash base and size); needs allow_flash+allow_erase in the device config and confirm=\"restore-flash\"; only differing sectors are written and the whole-bank SHA-256 must match afterwards. reset=run (default)|halt|none", `{"type":"object","required":["path","confirm"],"properties":{`+targetProps+flashGeomProps+`,"path":{"type":"string"},"confirm":{"type":"string"},"reset":{"type":"string","enum":["run","halt","none"]}}}`),
+			confirm(pluginv1.CapFlashProgramming, "program", "program a .bin (address required) or Intel .hex file with SEGGER's flash loader: needs allow_flash in the device config (allow_erase too when a bit must go from 0 to 1), confirm=\"program-flash\" and backup=<verified backup .bin> still matching the affected sectors; bytes outside the image in the touched sectors are preserved, only changed sectors are written and every covering sector is read back. reset=run (default)|halt|none; run=false means halt. flash_loader=\"phy62xx-rom\" (target \"Cortex-M0\", .bin only) programs PHY6222/PHY6252 flash through the boot ROM routines instead; its backup path gets a fresh double read when it does not exist yet", `{"type":"object","required":["path","confirm","backup"],"properties":{`+targetProps+flashGeomProps+`,"path":{"type":"string"},`+progarg.LoadProps+`,"confirm":{"type":"string"},"backup":{"type":"string"},"reset":{"type":"string","enum":["run","halt","none"]},"run":{"type":"boolean"},`+flashbackup.CloneProps+`,"flash_loader":{"type":"string","enum":["phy62xx-rom"]}}}`),
+			confirm(pluginv1.CapFlashProgramming, "restore", "write a backup made by FlashProgramming.backup back (path=<backup .bin>; its manifest must name this device, flash base and size); needs allow_flash+allow_erase in the device config and confirm=\"restore-flash\"; only differing sectors are written and the whole-bank SHA-256 must match afterwards. reset=run (default)|halt|none", `{"type":"object","required":["path","confirm"],"properties":{`+targetProps+flashGeomProps+`,"path":{"type":"string"},"confirm":{"type":"string"},`+flashbackup.CloneProps+`,"reset":{"type":"string","enum":["run","halt","none"]}}}`),
 		},
 	}
 }
@@ -284,6 +285,9 @@ func (p *Plugin) merged(id string, args map[string]any) map[string]any {
 			// reset: true asks for a reset at capture start; it is not the
 			// reset=run|halt|none argument of the flash methods.
 			continue
+		}
+		if k == "confirm" || k == "confirm_clone" {
+			continue // a confirmation is given with the call it confirms
 		}
 		m[k] = v
 	}

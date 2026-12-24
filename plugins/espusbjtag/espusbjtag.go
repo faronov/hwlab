@@ -111,6 +111,7 @@ func SimConfigFlash() (sim.Config, *esp.SimFlash) {
 	for i := 0; i < 256; i++ {
 		fl.Mem[i] = byte(i)
 	}
+	fl.MAC = 0x020000000042
 	sram := make([]byte, 64<<10)
 	for i := 0; i < 256; i++ {
 		sram[i] = byte(i)
@@ -118,7 +119,17 @@ func SimConfigFlash() (sim.Config, *esp.SimFlash) {
 	magic := binary.LittleEndian.AppendUint32(nil, esp.ChipMagicC6)
 	regs := func(base uint32) rvsim.Device {
 		m := map[uint32]uint32{}
-		return rvsim.Device{Base: base, Size: 0x100, Read: func(o uint32) uint32 { return m[o] }, Write: func(o, v uint32) { m[o] = v }}
+		if base == 0x600B0800 || base == 0x600B4800 {
+			m[0x44], m[0x48] = 0, 0 // the factory MAC, see below
+		}
+		return rvsim.Device{Base: base, Size: 0x100, Read: func(o uint32) uint32 {
+			if _, efuse := m[0x44]; efuse && o == 0x44 {
+				return uint32(fl.MAC)
+			} else if efuse && o == 0x48 {
+				return 0xFFFE0000 | uint32(fl.MAC>>32)&0xFFFF
+			}
+			return m[o]
+		}, Write: func(o, v uint32) { m[o] = v }}
 	}
 	return sim.Config{
 		Target: rvsim.Config{

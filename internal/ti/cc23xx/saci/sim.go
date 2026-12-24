@@ -11,6 +11,8 @@ type Sim struct {
 	Flash   []byte // MAIN flash, SectorSize multiple
 	CCFG    []byte // the CCFG sector
 	UserRec []byte
+	DieID   [4]uint32
+	NoDieID bool // GET_DIE_ID fails
 
 	// Permissions.
 	AllowErase, AllowProgram, AllowVerify bool
@@ -33,6 +35,7 @@ type Sim struct {
 func NewSim(flashBytes int) *Sim {
 	s := &Sim{Flash: make([]byte, flashBytes), CCFG: make([]byte, SectorSize), UserRec: make([]byte, 128),
 		AllowErase: true, AllowProgram: true, AllowVerify: true, DebugAuth: 0x5A, CCFGValid: true,
+		DieID:            [4]uint32{0xD1E1D001, 0xD1E1D002, 0xD1E1D003, 0xD1E1D004},
 		ProtectedSectors: map[int]bool{}}
 	for i := range s.Flash {
 		s.Flash[i] = 0xFF
@@ -132,7 +135,11 @@ func (s *Sim) exec(w []uint32) {
 	case CmdNop:
 		s.respond(w0, ok)
 	case CmdGetDieID:
-		s.respond(w0, ok, 0xD1E1D001, 0xD1E1D002, 0xD1E1D003, 0xD1E1D004)
+		if s.NoDieID {
+			s.respond(w0, ResNotAllowed)
+			return
+		}
+		s.respond(w0, ok, s.DieID[:]...)
 	case CmdGetCCFGUserRec:
 		if !s.CCFGValid {
 			s.respond(w0, ResNotAllowed)

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/faronov/hwlab/internal/flashbackup"
 	"github.com/faronov/hwlab/internal/progarg"
 	"github.com/faronov/hwlab/internal/ti/cc23xx/service"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
@@ -62,6 +63,8 @@ func cc26Props(method string) string {
 		props += `,"address":{}`
 	case "verify", "program":
 		props += "," + progarg.LoadProps
+	case "restore":
+		props += "," + flashbackup.CloneProps
 	}
 	return props
 }

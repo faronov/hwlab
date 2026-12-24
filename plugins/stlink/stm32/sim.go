@@ -19,6 +19,8 @@ type SimF4 struct {
 	DevID   uint32 // DBGMCU_IDCODE
 	FlashKB int
 	Flash   []byte // the flash array, base 0x08000000
+	// UID is the 96-bit unique id at 0x1FFF7A10.
+	UID [3]uint32
 	// NWRP is OPTCR[27:16] (a clear bit write-protects the sector).
 	NWRP uint32
 	// RDP is OPTCR[15:8] (0xAA = level 0).
@@ -40,7 +42,7 @@ type SimF4 struct {
 
 // NewSimF4 returns a controller with kb KiB of erased flash.
 func NewSimF4(kb int) *SimF4 {
-	s := &SimF4{Sim: cortexm.NewSim(), DevID: 0x20006413, FlashKB: kb, Flash: make([]byte, kb<<10), NWRP: 0xFFF, RDP: 0xAA, locked: true}
+	s := &SimF4{Sim: cortexm.NewSim(), DevID: 0x20006413, FlashKB: kb, Flash: make([]byte, kb<<10), NWRP: 0xFFF, RDP: 0xAA, locked: true, UID: [3]uint32{0x00F40001, 0x51525354, 0x20202020}}
 	for i := range s.Flash {
 		s.Flash[i] = 0xFF
 	}
@@ -59,6 +61,8 @@ func (s *SimF4) hook(addr uint32, write bool, v uint32) (uint32, bool, error) {
 	switch {
 	case addr == AddrDBGMCUIDCode && !write:
 		return s.DevID, true, nil
+	case addr >= addrUIDF4 && addr < addrUIDF4+12 && !write:
+		return s.UID[(addr-addrUIDF4)/4], true, nil
 	case addr == AddrFlashSizeF4&^3 && !write:
 		return uint32(s.FlashKB) << 16, true, nil
 	case addr >= FlashBase && addr < FlashBase+uint32(len(s.Flash)):

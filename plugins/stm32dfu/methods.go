@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/faronov/hwlab/internal/flashbackup"
 	"github.com/faronov/hwlab/internal/progarg"
 	"github.com/faronov/hwlab/internal/usb"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
@@ -42,7 +43,7 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 	flashImgArgs := `{"type":"object","required":["path"],` + progarg.LoadRequired + `,"properties":{` + devProps + `,"path":{"type":"string"},` + progarg.LoadProps + `}}`
 	eraseArgs := `{"type":"object","required":["mode","address","length","confirm","backup"],"properties":{` + devProps + `,"mode":{"type":"string","enum":["region"]},"address":{},"length":{"type":"number"},"confirm":{"type":"string"},"backup":{"type":"string"}}}`
 	progArgs := `{"type":"object","required":["path","confirm","backup"],` + progarg.LoadRequired + `,"properties":{` + devProps + `,"path":{"type":"string"},` + progarg.LoadProps + `,"confirm":{"type":"string"},"backup":{"type":"string"}}}`
-	restoreArgs := `{"type":"object","required":["path","confirm"],"properties":{` + devProps + `,"path":{"type":"string"},"confirm":{"type":"string"}}}`
+	restoreArgs := `{"type":"object","required":["path","confirm"],"properties":{` + devProps + `,"path":{"type":"string"},"confirm":{"type":"string"},` + flashbackup.CloneProps + `}}`
 	leaveArgs := `{"type":"object","required":["confirm"],"properties":{` + devProps + `,"confirm":{"type":"string","enum":["leave-dfu"]},` +
 		`"address":{"description":"vector table base, default 0x08000000: the user flash below SFSA*4K or SRAM1 0x20004000..0x2002FFFF, aligned to 0x200"},` +
 		`"vector_sp":{"description":"initial SP the caller asserts (word 0 of the image); used only when the bootloader refuses UPLOAD from SRAM, else it must match"},` +

@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/faronov/hwlab/internal/flashbackup"
 	"github.com/faronov/hwlab/internal/progarg"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 	"github.com/faronov/hwlab/pkg/pluginsdk"
@@ -77,7 +78,7 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 			spec(F, confirm, "program", "program an image (path, or hex data up to 4096 bytes) at address: ESP images (0xE9) are parsed first (truncated/corrupt refused; chip id must match; must lie inside one region: the bootloader slot or one partition); anything else needs raw=true. Only 4 KiB sectors whose SPI_FLASH_MD5 differs are erased and rewritten, edge bytes are preserved, each run and the image are verified by MD5. Needs allow_flash, confirm=\""+tokProgram+"\", backup= (confirm_protected for protected ranges); dry_run=true plans without writing or any gate",
 				obj(`,`+progarg.LoadProps+`,"path":{"type":"string"},"data":{"type":"string"},"confirm":{"type":"string","enum":["`+tokProgram+`"]}`+dry+backup+prot+reset)),
 			spec(F, confirm, "restore", "rewrite every 4 KiB sector that differs from a verified backup of this chip (path or backup) and require the chip's MD5 of the restored range to equal the backup's: the whole flash, one partition of the backup's table (partition=label) or address+length (4 KiB aligned) - a region restore needs no fresh backup after a program. Needs allow_flash, confirm=\""+tokRestore+"\" and confirm_protected when a differing sector is protected in the backup's or the chip's layout. Restoring an old nvs rolls back keys, counters and network state: never restore onto a device that was used since",
-				obj(`,"path":{"type":"string"},"partition":{"type":"string"},"address":{},"length":{"type":"number"},"confirm":{"type":"string","enum":["`+tokRestore+`"]}`+dry+backup+prot+reset)),
+				obj(`,"path":{"type":"string"},"partition":{"type":"string"},"address":{},"length":{"type":"number"},"confirm":{"type":"string","enum":["`+tokRestore+`"]},`+flashbackup.CloneProps+dry+backup+prot+reset)),
 			spec(F, confirm, "reset", "drive the reset lines only (no ROM needed, works on a hung application): mode=run (default) resets the chip into its application (classic: RTS pulse with DTR released; usj: the USB-Serial/JTAG chip reset, TRM table 33.4-4), mode=bootloader resets it into ROM download mode and checks it answers SYNC. console_ms captures the application's console at 115200 after a run reset. Needs allow_reset",
 				obj(`,"mode":{"type":"string","enum":["run","bootloader"]},"console_ms":{"type":"number","description":"0..10000"}`)),
 		},

@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/faronov/hwlab/internal/flashbackup"
 	"github.com/faronov/hwlab/internal/progarg"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 	"github.com/faronov/hwlab/pkg/pluginsdk"
@@ -75,7 +76,7 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 			spec(F, confirm, "program", "program an image (path .bin or hex data) at address (default flash start): only sectors whose content changes are erased and rewritten, bytes outside the image are preserved, each sector and the whole range are checked by the ROM's CRC32. The CCFG/CCA sector is written last and only with confirm_config; the resulting CCFG is checked for lockout. dry_run=true plans without writing. reset_after=true starts the application. Requires confirm=\""+tokProgram+"\" and backup=",
 				obj(`,`+progarg.LoadProps+`,"path":{"type":"string"},"data":{"type":"string"},"confirm":{"type":"string","enum":["`+tokProgram+`"]},"dry_run":{"type":"boolean"},"reset_after":{"type":"boolean"}`+backup+ccfg)),
 			spec(F, confirm, "restore", "rewrite every sector that differs from a backup of this chip (path or backup), CCFG sector last, then require the ROM's CRC32 of the whole flash to equal the backup's. Restoring an old Zigbee NV area rolls back frame counters: never restore onto a device that joined a network since. Requires confirm=\""+tokRestore+"\"",
-				obj(`,"path":{"type":"string"},"confirm":{"type":"string","enum":["`+tokRestore+`"]},"dry_run":{"type":"boolean"},"reset_after":{"type":"boolean"}`+backup+ccfg)),
+				obj(`,"path":{"type":"string"},"confirm":{"type":"string","enum":["`+tokRestore+`"]},`+flashbackup.CloneProps+`,"dry_run":{"type":"boolean"},"reset_after":{"type":"boolean"}`+backup+ccfg)),
 			spec(F, confirm, "reset", "leave the bootloader: release DTR/RTS (RESET and backdoor pin) and send COMMAND_RESET; the chip boots its flash image (a manual board: release the BSL button first)", obj("")),
 		},
 	}

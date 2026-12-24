@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/faronov/hwlab/internal/targetaccept"
+	"github.com/faronov/hwlab/internal/ti/cc23xx/service"
 	cmsisdapplugin "github.com/faronov/hwlab/plugins/cmsisdap"
 	xds110plugin "github.com/faronov/hwlab/plugins/xds110"
 )
@@ -41,7 +42,9 @@ func TestCC2340FlashDestructive(t *testing.T) {
 	if cid := probeID(t, c); cid != id {
 		t.Fatalf("the two plugins see different probes: %s vs %s", id, cid)
 	}
-	perms := map[string]any{"allow_flash": true, "allow_erase": true, "allow_chip_erase": true}
+	// The chip has no CCFG between the erase and the program or restore: writing
+	// one there needs allow_ccfg_write and security_ack.
+	perms := map[string]any{"allow_flash": true, "allow_erase": true, "allow_chip_erase": true, "allow_ccfg_write": true}
 	xcfg := map[string]any{}
 	for k, v := range perms {
 		xcfg[k] = v
@@ -85,6 +88,9 @@ func TestCC2340FlashDestructive(t *testing.T) {
 	if bk["identical_reads"] != true || backup == "" {
 		t.Fatal("the backup is not verified; refusing to erase")
 	}
+	if uid, _ := bk["chip_uid"].(string); uid == "" {
+		t.Fatalf("the backup is not tied to this chip (%v), so it would not restore without a clone token; refusing to erase", bk["chip_uid_source"])
+	}
 	orig, err := os.ReadFile(backup)
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +100,7 @@ func TestCC2340FlashDestructive(t *testing.T) {
 	timing["backup_ms"] = bk["elapsed_ms"]
 
 	restored := false
-	restoreArgs := map[string]any{"path": backup, "confirm": "restore-flash"}
+	restoreArgs := map[string]any{"path": backup, "confirm": "restore-flash", "security_ack": service.TokSecurity}
 	defer func() {
 		if restored {
 			return
@@ -119,7 +125,7 @@ func TestCC2340FlashDestructive(t *testing.T) {
 	timing["xds110_erase_ms"] = er["elapsed_ms"]
 
 	// 6-11: program the acceptance image on a blank device and boot it.
-	pr := must(xinv, "FlashProgramming", "program", map[string]any{"path": imgPath, "address": "0x0", "confirm": "program-flash", "backup": backup, "reset": "run"})
+	pr := must(xinv, "FlashProgramming", "program", map[string]any{"path": imgPath, "address": "0x0", "confirm": "program-flash", "security_ack": service.TokSecurity, "backup": backup, "reset": "run"})
 	t.Logf("program: %v", pr)
 	if pr["merged_over"] != "blank" || pr["main_verified"] != true || pr["ccfg_verified"] != true {
 		t.Errorf("program did not start from a verified blank device or did not verify: %v", pr)

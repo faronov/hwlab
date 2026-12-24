@@ -59,6 +59,10 @@ type Sim struct {
 	Boots        []string
 	// EEPROMWriteFails refuses every EEPROM write.
 	EEPROMWriteFails bool
+	// FlashWriteFails refuses every flash write.
+	FlashWriteFails bool
+	// OnErase, when set, is called after a sector erase.
+	OnErase func()
 	// FlipReadAt flips a bit in the data of the n-th flash read (1-based; 0 off).
 	FlipReadAt int
 
@@ -427,6 +431,9 @@ func (s *Sim) flash(typ byte, p []byte) {
 		}
 		s.SectorErases = append(s.SectorErases, n)
 		copy(s.Flash[n*SectorBytes:], fill(SectorBytes, 0xFF))
+		if s.OnErase != nil {
+			s.OnErase()
+		}
 		s.reply(typ, StatusOK, nil)
 	case MsgFlashRead:
 		a, n := int(binary.LittleEndian.Uint32(p)), int(p[4])
@@ -445,6 +452,10 @@ func (s *Sim) flash(typ byte, p []byte) {
 		}
 		s.reply(typ, StatusOK, d)
 	case MsgFlashProgram:
+		if s.FlashWriteFails {
+			s.reply(typ, StatusFailed, nil)
+			return
+		}
 		a, d := int(binary.LittleEndian.Uint32(p)), p[4:]
 		if a+len(d) > len(s.Flash) {
 			s.reply(typ, StatusInvalid, nil)

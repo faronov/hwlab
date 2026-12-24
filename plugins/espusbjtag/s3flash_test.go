@@ -58,13 +58,15 @@ func newS3Flash(t *testing.T, cfg map[string]any, core1Running bool) *s3FlashRig
 	for o := uint32(0x6C); o <= 0x84; o += 4 {
 		io.regs[o] = 0x1b00
 	}
+	efuse := make([]byte, 0x100)
+	efuse[0x44], efuse[0x49] = 0x42, 0x02 // factory MAC 02:00:00:00:00:42
 	mk := func(prid uint32, held bool) *xtsim.Target {
 		return xtsim.New(xtsim.Config{IDCode: 0x120034e5, OCDID: 0x0b339fd2, PRID: prid, Held: held, Loop: s3Loop,
 			Regions: []xtsim.Region{
 				{Base: 0x40000000, Data: rom, ReadOnly: true},
 				{Base: 0x3FC88000, Data: make([]byte, 0x10000)},
 				{Base: 0x3C000000, Data: make([]byte, 0x100), ReadOnly: true},
-				{Base: 0x60007000, Data: make([]byte, 0x100)},
+				{Base: 0x60007000, Data: efuse},
 				{Base: 0x60008000, Data: make([]byte, 0x100)},
 				{Base: 0x6001F000, Data: make([]byte, 0x100)},
 				{Base: 0x60020000, Data: make([]byte, 0x100)},

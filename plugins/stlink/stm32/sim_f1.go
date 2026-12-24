@@ -171,7 +171,9 @@ type SimF1 struct {
 	FlashKB int
 	// SizeReg is what 0x1FFFF7E0 reads (low 16 bits are the size in KB).
 	SizeReg uint32
-	Flash   []byte
+	// UID is the 96-bit unique id at 0x1FFFF7E8.
+	UID   [3]uint32
+	Flash []byte
 	// WRPR is FLASH_WRPR (a clear bit write-protects 4 KiB). RDP is the
 	// option-byte RDP byte (0xA5 = level 0).
 	WRPR uint32
@@ -198,7 +200,7 @@ type SimF1 struct {
 // NewSimF1 returns an F1 medium-density simulator with kb KiB of erased flash
 // and a 20 KiB SRAM.
 func NewSimF1(kb int) *SimF1 {
-	s := &SimF1{Sim: cortexm.NewSim(), DevID: 0x20036410, FlashKB: kb, SizeReg: uint32(kb), Flash: make([]byte, kb<<10), WRPR: 0xFFFFFFFF, HiddenWRPR: 0xFFFFFFFF, RDP: 0xA5, locked: true}
+	s := &SimF1{Sim: cortexm.NewSim(), DevID: 0x20036410, FlashKB: kb, SizeReg: uint32(kb), Flash: make([]byte, kb<<10), WRPR: 0xFFFFFFFF, HiddenWRPR: 0xFFFFFFFF, RDP: 0xA5, locked: true, UID: [3]uint32{0x00F10001, 0x41424344, 0x30303030}}
 	for i := range s.Flash {
 		s.Flash[i] = 0xFF
 	}
@@ -262,6 +264,8 @@ func (s *SimF1) hook(addr uint32, write bool, v uint32) (uint32, bool, error) {
 	switch {
 	case addr == AddrDBGMCUIDCode && !write:
 		return s.DevID, true, nil
+	case addr >= addrUIDF1 && addr < addrUIDF1+12 && !write:
+		return s.UID[(addr-addrUIDF1)/4], true, nil
 	case addr == AddrFlashSizeF1&^3 && !write:
 		return s.SizeReg, true, nil
 	case addr >= 0x1FFFF800 && addr < 0x1FFFF810 && !write:

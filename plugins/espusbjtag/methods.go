@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/faronov/hwlab/internal/flashbackup"
 	"github.com/faronov/hwlab/internal/ownedtemp"
 	"github.com/faronov/hwlab/internal/progarg"
 	"math"
@@ -83,7 +84,7 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 	flashImgArgs := `{"type":"object","required":["path"],` + progarg.LoadRequired + `,"properties":{` + devProps + `,"path":{"type":"string"},` + progarg.LoadProps + `}}`
 	eraseArgs := `{"type":"object","required":["mode","confirm","backup"],"properties":{` + devProps + `,"mode":{"type":"string","enum":["region","app","chip"]},"address":{},"length":{"type":"number"},"partition":{"type":"string"},"confirm":{"type":"string"},"confirm_protected":{"type":"string"},"backup":{"type":"string"}}}`
 	progArgs := `{"type":"object","required":["path","confirm","backup"],` + progarg.LoadRequired + `,"properties":{` + devProps + `,"path":{"type":"string"},` + progarg.LoadProps + `,"confirm":{"type":"string"},"confirm_protected":{"type":"string"},"backup":{"type":"string"},"reset":{"type":"string","enum":["run","halt","none"]},` + usjArg + `}}`
-	restoreArgs := `{"type":"object","required":["path","confirm"],"properties":{` + devProps + `,"path":{"type":"string"},"confirm":{"type":"string"},"confirm_protected":{"type":"string"},"reset":{"type":"string","enum":["run","halt","none"]},"allow_other_device":{"type":"boolean"},` + usjArg + `}}`
+	restoreArgs := `{"type":"object","required":["path","confirm"],"properties":{` + devProps + `,"path":{"type":"string"},"confirm":{"type":"string"},"confirm_protected":{"type":"string"},"reset":{"type":"string","enum":["run","halt","none"]},` + flashbackup.CloneProps + `,` + usjArg + `}}`
 	_ = hartP
 	return &pluginv1.PluginInfo{
 		Id: "espusbjtag", Name: "Espressif USB Serial/JTAG (native)", Vendor: "hwlab", Version: "0.2.0",

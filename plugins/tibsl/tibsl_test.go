@@ -42,7 +42,9 @@ func call(t *testing.T, p *Plugin, dev, method string, args map[string]any) (map
 	if args == nil {
 		args = map[string]any{}
 	}
-	args["timeout_ms"] = float64(300)
+	if p.devs[dev] == nil { // an open device has its own
+		args["timeout_ms"] = float64(300)
+	}
 	st, err := structpb.NewStruct(args)
 	if err != nil {
 		t.Fatal(err)

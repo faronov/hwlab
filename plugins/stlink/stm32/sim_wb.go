@@ -433,6 +433,8 @@ func (s *SimWB) hook(addr uint32, write bool, v uint32) (uint32, bool, error) {
 		return 0, false, nil // the core model performs the reset
 	case addr == AddrDBGMCUIDCode && !write:
 		return 0x20016495, true, nil
+	case (addr == addrUID64WB || addr == addrUID64WB+4) && !write:
+		return []uint32{0x00000001, 0x0080E125}[(addr-addrUID64WB)/4], true, nil
 	case addr == AddrFlashSizeWB && !write:
 		return uint32(s.FlashKB), true, nil
 	case addr >= FlashBase && addr < FlashBase+uint32(len(s.Flash)):

@@ -51,6 +51,9 @@ func extensionFits(ext *jnbl.Extension, chip *jnbl.Chip) bool {
 
 // parsedExtension reads the extension and checks it fits this chip.
 func (d *device) parsedExtension() (*jnbl.Extension, []byte, error) {
+	if d.ext != nil {
+		return d.ext, d.extBytes, nil
+	}
 	path := d.extensionPath()
 	b, err := os.ReadFile(path)
 	if err != nil {

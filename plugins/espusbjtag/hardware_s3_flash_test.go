@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/faronov/hwlab/internal/flashbackup"
 	"github.com/faronov/hwlab/internal/riscv"
 	"github.com/faronov/hwlab/plugins/espusbjtag/esp"
 )
@@ -238,7 +239,8 @@ func TestHWS3PluginFlashBackup(t *testing.T) {
 // protected range, puts the original bytes back, and (with
 // HWLAB_ESPJTAG_S3_FLASH_RESTORE=1) restores the whole backup and compares
 // the whole-flash SHA-256. Opt-in: HWLAB_ESPJTAG_S3_FLASH_WRITE=1 and
-// HWLAB_ESPJTAG_S3_BACKUP=<verified backup .bin of this board>.
+// HWLAB_ESPJTAG_S3_BACKUP=<verified backup .bin of this board>. A backup of an
+// earlier version names no chip, hence the clone token.
 func TestHWS3PluginFlashSectorCycle(t *testing.T) {
 	bk := os.Getenv("HWLAB_ESPJTAG_S3_BACKUP")
 	if os.Getenv("HWLAB_ESPJTAG_S3_FLASH_WRITE") != "1" || bk == "" {
@@ -303,7 +305,7 @@ func TestHWS3PluginFlashSectorCycle(t *testing.T) {
 	if !full {
 		t.Fatal("the sector now holds the test pattern: rerun with HWLAB_ESPJTAG_S3_FLASH_RESTORE=1 or call FlashProgramming.restore to put the backup back")
 	}
-	rs := h.call(t, "FlashProgramming", "restore", map[string]any{"path": bk, "confirm": "restore-flash", "confirm_protected": "modify-protected-region"})
+	rs := h.call(t, "FlashProgramming", "restore", map[string]any{"path": bk, "confirm": "restore-flash", "confirm_protected": "modify-protected-region", "confirm_clone": flashbackup.CloneToken})
 	t.Logf("restore: verified %v sha256 after %v (backup %v) %v ms report %v", rs["verified"], rs["flash_sha256_after"], m.SHA256, rs["elapsed_ms"], rs["write_report"])
 	if rs["flash_sha256_after"] != m.SHA256 {
 		t.Fatal("whole-flash SHA-256 differs from the backup after the restore")

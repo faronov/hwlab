@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/faronov/hwlab/internal/adiv5"
 	"github.com/faronov/hwlab/internal/cortexm"
+	"github.com/faronov/hwlab/internal/flashbackup"
 	"github.com/faronov/hwlab/internal/ti/cc23xx"
 	"github.com/faronov/hwlab/internal/ti/cc23xx/ccfg"
 	"github.com/faronov/hwlab/internal/ti/cc23xx/service"
@@ -166,7 +168,7 @@ func TestModifyingCallsAreGated(t *testing.T) {
 	}{
 		{"erase", map[string]any{"confirm": service.TokEraseChip, "backup": bk}},
 		{"program", map[string]any{"path": img, "address": 0, "confirm": service.TokProgram, "backup": bk}},
-		{"restore", map[string]any{"path": bk, "confirm": service.TokRestore}},
+		{"restore", map[string]any{"path": bk, "confirm": service.TokRestore, "security_ack": service.TokSecurity}},
 	} {
 		_, err := r.call(t, "FlashProgramming", c.m, c.a)
 		wantCode(t, err, codes.PermissionDenied, cc23xx.CodePermissionDenied)
@@ -214,7 +216,7 @@ func TestEraseThenRestoreFromSACI(t *testing.T) {
 	if res["already_blank"] != true {
 		t.Fatalf("%v", res)
 	}
-	res = r.must(t, "FlashProgramming", "restore", map[string]any{"path": bk, "confirm": service.TokRestore})
+	res = r.must(t, "FlashProgramming", "restore", map[string]any{"path": bk, "confirm": service.TokRestore, "security_ack": service.TokSecurity})
 	if res["restored"] != true || res["already_matched"] != false || res["main_verified"] != true || res["ccfg_verified"] != true {
 		t.Fatalf("%v", res)
 	}
@@ -228,7 +230,7 @@ func TestEraseThenRestoreFromSACI(t *testing.T) {
 		t.Fatal("flash differs after restore")
 	}
 	// Restoring a device that already matches changes nothing.
-	res = r.must(t, "FlashProgramming", "restore", map[string]any{"path": bk, "confirm": service.TokRestore})
+	res = r.must(t, "FlashProgramming", "restore", map[string]any{"path": bk, "confirm": service.TokRestore, "security_ack": service.TokSecurity})
 	if res["already_matched"] != true {
 		t.Fatalf("%v", res)
 	}
@@ -266,7 +268,7 @@ func TestProgramMergesOverBackupAndKeepsCCFG(t *testing.T) {
 	_, err = r.call(t, "FlashProgramming", "program", map[string]any{"path": path, "address": at, "confirm": service.TokProgram, "backup": bk})
 	wantCode(t, err, codes.FailedPrecondition, "does not match")
 	// Restoring the old backup brings the original back.
-	r.must(t, "FlashProgramming", "restore", map[string]any{"path": bk, "confirm": service.TokRestore})
+	r.must(t, "FlashProgramming", "restore", map[string]any{"path": bk, "confirm": service.TokRestore, "security_ack": service.TokSecurity})
 	nb = r.must(t, "FlashProgramming", "backup", map[string]any{"dir": filepath.Join(r.dir, "third")})
 	got, _ = os.ReadFile(nb["path"].(string))
 	if !bytes.Equal(got, orig) {
@@ -285,7 +287,7 @@ func TestProgramFailureReportsRecovery(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 	r.sim.CC23xx().SACI.ProtectedSectors[1] = false
-	r.must(t, "FlashProgramming", "restore", map[string]any{"path": bk, "confirm": service.TokRestore})
+	r.must(t, "FlashProgramming", "restore", map[string]any{"path": bk, "confirm": service.TokRestore, "security_ack": service.TokSecurity})
 }
 
 func TestCCFGProgramGates(t *testing.T) {
@@ -347,7 +349,7 @@ func TestCCFGProgramGates(t *testing.T) {
 		t.Fatal("no sha")
 	}
 	// Restoring the original brings the CCFG back too.
-	r.must(t, "FlashProgramming", "restore", map[string]any{"path": bk, "confirm": service.TokRestore})
+	r.must(t, "FlashProgramming", "restore", map[string]any{"path": bk, "confirm": service.TokRestore, "security_ack": service.TokSecurity})
 	ci, _ := r.sim.CC23xx().SACI.CCFG, 0
 	if !bytes.Equal(ci, cur) {
 		t.Fatal("restore did not bring the CCFG back")
@@ -407,4 +409,264 @@ func TestEraseRefusesARange(t *testing.T) {
 	}
 	r.run(t)
 	r.must(t, "FlashProgramming", "read", map[string]any{"address": 0, "length": 16})
+}
+
+func (r *rig) restoreErr(t *testing.T, a map[string]any, c codes.Code, text string) {
+	t.Helper()
+	a["confirm"] = service.TokRestore
+	_, err := r.call(t, "FlashProgramming", "restore", a)
+	wantCode(t, err, c, text)
+}
+
+func newCCFG(t *testing.T, cur []byte, at int, v byte) []byte {
+	t.Helper()
+	b := append([]byte(nil), cur...)
+	b[at] ^= v
+	if err := ccfg.Finalize(b); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// The CCFG is part of the state: with an unchanged MAIN the second backup used
+// to overwrite the first one's CCFG, and so did another board's.
+func TestBackupsWithEqualMainDoNotReplaceEachOther(t *testing.T) {
+	r := newRig(t, all)
+	first := r.backup(t)
+	cc, _ := os.ReadFile(first + ".ccfg")
+	copy(r.sim.CC23xx().SACI.CCFG, newCCFG(t, cc, 0x100, 0xFF))
+	second := r.backup(t)
+	other := newRig(t, all)
+	other.env.Dir = r.dir
+	other.sim.CC23xx().SACI.DieID[3]++
+	third := other.backup(t)
+	if first == second || first == third || second == third {
+		t.Fatalf("%s\n%s\n%s", first, second, third)
+	}
+	if b, _ := os.ReadFile(first + ".ccfg"); !bytes.Equal(b, cc) {
+		t.Fatal("the original CCFG was overwritten")
+	}
+	if again := r.must(t, "FlashProgramming", "backup", nil); again["path"] != second || again["already_present"] != true || again["restarted"] != true {
+		t.Fatalf("%v", again)
+	}
+	for _, p := range []string{first, second, third} {
+		if _, err := service.LoadBackup(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestRestoreNeedsTheCCFGPermissions(t *testing.T) {
+	r := newRig(t, all)
+	bk := r.backup(t)
+	cc, _ := os.ReadFile(bk + ".ccfg")
+	other := newCCFG(t, cc, 0x100, 0xFF)
+	copy(r.sim.CC23xx().SACI.CCFG, other)
+	r.run(t)
+	r.env.Perm.CCFGWrite = false
+	r.restoreErr(t, map[string]any{"path": bk, "security_ack": service.TokSecurity}, codes.PermissionDenied, "missing: allow_ccfg_write")
+	// Both flags are named at once, with the reason.
+	for _, want := range []string{"allow_ccfg_write=true", service.TokSecurity, "missing: both", "security-relevant fields"} {
+		r.restoreErr(t, map[string]any{"path": bk}, codes.PermissionDenied, want)
+	}
+	r.env.Perm.CCFGWrite = true
+	r.restoreErr(t, map[string]any{"path": bk}, codes.PermissionDenied, "missing: security_ack")
+	if !bytes.Equal(r.sim.CC23xx().SACI.CCFG, other) {
+		t.Fatal("the CCFG changed")
+	}
+	// MAIN alone needs neither: the CCFG stays what it is.
+	bk = r.backup(t)
+	img := filepath.Join(r.dir, "img.bin")
+	_ = os.WriteFile(img, bytes.Repeat([]byte{1, 2}, 100), 0o600)
+	r.env.Perm.CCFGWrite = false
+	r.must(t, "FlashProgramming", "program", map[string]any{"path": img, "address": 0x2000, "confirm": service.TokProgram, "backup": bk})
+	r.must(t, "FlashProgramming", "restore", map[string]any{"path": bk, "confirm": service.TokRestore})
+	// Into an erased device both restore and program install a CCFG.
+	r.must(t, "FlashProgramming", "erase", map[string]any{"confirm": service.TokEraseChip, "backup": bk})
+	r.restoreErr(t, map[string]any{"path": bk, "security_ack": service.TokSecurity}, codes.PermissionDenied, "allow_ccfg_write")
+	_, err := r.call(t, "FlashProgramming", "program", map[string]any{"path": img, "address": 0x2000, "confirm": service.TokProgram, "backup": bk})
+	wantCode(t, err, codes.PermissionDenied, "allow_ccfg_write")
+	r.env.Perm.CCFGWrite = true
+	r.must(t, "FlashProgramming", "restore", map[string]any{"path": bk, "confirm": service.TokRestore, "security_ack": service.TokSecurity})
+}
+
+var yes = map[string]any{"confirm_clone": flashbackup.CloneToken, "security_ack": service.TokSecurity}
+
+func with(a, extra map[string]any) map[string]any {
+	out := maps.Clone(a)
+	maps.Copy(out, extra)
+	return out
+}
+
+func TestRestoreIntoAnotherDeviceIsAConfirmedClone(t *testing.T) {
+	donor := newRig(t, all)
+	bk := donor.backup(t)
+	r := newRig(t, all)
+	s := r.sim.CC23xx().SACI
+	s.DieID[0]++
+	s.Flash[0x3000] ^= 0xFF
+	mine, ccfgMine := bytes.Clone(s.Flash), bytes.Clone(s.CCFG)
+	r.run(t)
+	img := filepath.Join(r.dir, "img.bin")
+	_ = os.WriteFile(img, []byte{1, 2}, 0o600)
+	for m, a := range map[string]map[string]any{
+		"erase":   {"confirm": service.TokEraseChip, "backup": bk},
+		"program": {"path": img, "address": 0, "confirm": service.TokProgram, "backup": bk},
+	} {
+		_, err := r.call(t, "FlashProgramming", m, a)
+		wantCode(t, err, codes.FailedPrecondition, "another chip")
+	}
+	r.restoreErr(t, map[string]any{"path": bk}, codes.FailedPrecondition, "confirm_clone")
+	if !bytes.Equal(s.Flash, mine) {
+		t.Fatal("a refused call changed the flash")
+	}
+
+	// The connected chip is saved without its application running in between.
+	// The refused restore left it in SACI, the next one starts from there.
+	for _, running := range []bool{false, true} {
+		if running {
+			r.run(t)
+		}
+		starts := r.sim.CC23xx().AppStarts
+		res := r.must(t, "FlashProgramming", "restore", with(yes, map[string]any{"path": bk, "confirm": service.TokRestore, "reset": "none"}))
+		own, err := service.LoadBackup(res["receiver_backup"].(string))
+		if err != nil || res["cloned"] != true || !bytes.Equal(own.Main, mine) || !bytes.Equal(own.CCFG, ccfgMine) || r.sim.CC23xx().AppStarts != starts {
+			t.Fatalf("%v %v", res, err)
+		}
+		r.must(t, "FlashProgramming", "restore", map[string]any{"path": own.Path, "confirm": service.TokRestore, "security_ack": service.TokSecurity})
+		if !bytes.Equal(s.Flash, mine) {
+			t.Fatal("the way back")
+		}
+	}
+
+	// A clone that fails names what it saved; the half-programmed chip cannot
+	// be read any more, and the restore is the way out all the same.
+	r.run(t)
+	s.ProtectedSectors[1] = true
+	_, err := r.call(t, "FlashProgramming", "restore", with(yes, map[string]any{"path": bk, "confirm": service.TokRestore}))
+	wantCode(t, err, codes.DataLoss, "What the chip held before is in ")
+	s.ProtectedSectors[1] = false
+	res := r.must(t, "FlashProgramming", "restore", with(yes, map[string]any{"path": bk, "confirm": service.TokRestore}))
+	if res["receiver_backup"] != "" || !strings.Contains(res["receiver_note"].(string), "CCFG is erased") {
+		t.Fatalf("%v", res)
+	}
+}
+
+// A backup of an earlier version has no die id: it loads, still serves as the
+// backup= of a change, and restores with the token, also when that change
+// stopped halfway.
+func TestOldBackupsStayUsable(t *testing.T) {
+	r := newRig(t, all)
+	p := r.backup(t)
+	orig := bytes.Clone(r.sim.CC23xx().SACI.Flash)
+	var doc map[string]any
+	b, _ := os.ReadFile(p + ".json")
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"identity", "regions", "key"} {
+		delete(doc, k)
+	}
+	b, _ = json.Marshal(doc)
+	if err := os.WriteFile(p+".json", b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	img := filepath.Join(r.dir, "img.bin")
+	_ = os.WriteFile(img, []byte{1, 2}, 0o600)
+	prog := map[string]any{"path": img, "address": 0x3000, "confirm": service.TokProgram, "backup": p}
+	r.sim.CC23xx().SACI.ProtectedSectors[6] = true
+	_, err := r.call(t, "FlashProgramming", "program", prog)
+	wantCode(t, err, codes.DataLoss, "restore")
+	r.sim.CC23xx().SACI.ProtectedSectors[6] = false
+	r.restoreErr(t, map[string]any{"path": p, "security_ack": service.TokSecurity}, codes.FailedPrecondition, "earlier version")
+	r.must(t, "FlashProgramming", "restore", with(yes, map[string]any{"path": p, "confirm": service.TokRestore}))
+	if !bytes.Equal(r.sim.CC23xx().SACI.Flash, orig) {
+		t.Fatal("not restored")
+	}
+	// Into an erased device program takes a CCFG only from its own backup.
+	r.must(t, "FlashProgramming", "erase", map[string]any{"confirm": service.TokEraseChip, "backup": p})
+	_, err = r.call(t, "FlashProgramming", "program", with(prog, map[string]any{"security_ack": service.TokSecurity}))
+	wantCode(t, err, codes.FailedPrecondition, "confirm_clone")
+}
+
+// A CCFG that hwlab could not get past again is no way back: no erase with
+// such a backup, and it is never written, except into the chip it came from
+// when that one has lost it.
+func TestACCFGWithoutAWayBack(t *testing.T) {
+	for name, at := range map[string]int{"chip erase": 0x19, "program": 0x1A, "verify": 0x1A} {
+		r := newRig(t, all)
+		s := r.sim.CC23xx().SACI
+		mask := byte(0xF0)
+		if name == "program" {
+			mask = 0x0F
+		}
+		open := bytes.Clone(s.CCFG)
+		s.CCFG[at] &^= mask
+		if err := ccfg.Finalize(s.CCFG); err != nil {
+			t.Fatal(err)
+		}
+		bk := r.backup(t)
+		_, err := r.call(t, "FlashProgramming", "erase", map[string]any{"confirm": service.TokEraseChip, "backup": bk})
+		wantCode(t, err, codes.PermissionDenied, "forbids")
+		copy(s.CCFG, open)
+		r.run(t)
+		r.restoreErr(t, with(yes, map[string]any{"path": bk}), codes.PermissionDenied, "forbids")
+		// Another tool erased the chip.
+		for i := range s.CCFG {
+			s.CCFG[i] = 0xFF
+		}
+		s.CCFGValid = false
+		r.restoreErr(t, map[string]any{"path": bk}, codes.PermissionDenied, "missing: security_ack")
+		res := r.must(t, "FlashProgramming", "restore", map[string]any{"path": bk, "confirm": service.TokRestore, "security_ack": service.TokSecurity})
+		if !strings.Contains(res["ccfg_note"].(string), "cannot change this chip again") {
+			t.Fatalf("%s: %v", name, res)
+		}
+		s.DieID[2]++
+		r.restoreErr(t, with(yes, map[string]any{"path": bk}), codes.PermissionDenied, "")
+	}
+}
+
+// Two debug bytes are in no decoded field: a CCFG that differs only there is
+// another one, and nobody knows what it changes.
+func TestCCFGIsComparedByteByByte(t *testing.T) {
+	r := newRig(t, all)
+	bk := r.backup(t)
+	s := r.sim.CC23xx().SACI
+	copy(s.CCFG, newCCFG(t, s.CCFG, 0x7D2, 0x01))
+	r.run(t)
+	r.restoreErr(t, map[string]any{"path": bk}, codes.PermissionDenied, "missing: security_ack")
+}
+
+// A die id that cannot be read is an error, not a chip without one: the token
+// for an unknown chip does not help.
+func TestAnUnreadableDieIDIsAnError(t *testing.T) {
+	r := newRig(t, all)
+	bk := r.backup(t)
+	s := r.sim.CC23xx().SACI
+	s.NoDieID = true
+	before := bytes.Clone(s.Flash)
+	for _, c := range []struct {
+		m string
+		a map[string]any
+	}{ // the last two leave the device in SACI
+		{"backup", nil},
+		{"restore", map[string]any{"path": bk, "confirm": service.TokRestore, "confirm_clone": flashbackup.CloneToken}},
+		{"erase", map[string]any{"confirm": service.TokEraseChip, "backup": bk}},
+	} {
+		if _, err := r.call(t, "FlashProgramming", c.m, c.a); err == nil || !strings.Contains(err.Error(), "die id") || !bytes.Equal(s.Flash, before) {
+			t.Fatalf("%s: %v", c.m, err)
+		}
+	}
+}
+
+func TestNoBackupWithoutTheCfgAPID(t *testing.T) {
+	r := newRig(t, all)
+	r.run(t)
+	r.sim.CC23xx().NoCfgID = true
+	if _, err := r.call(t, "FlashProgramming", "backup", nil); err == nil || !strings.Contains(err.Error(), "CFG-AP device id") {
+		t.Fatalf("%v", err)
+	}
+	if ents, _ := os.ReadDir(r.dir); len(ents) != 0 {
+		t.Fatalf("stored %v", ents)
+	}
 }

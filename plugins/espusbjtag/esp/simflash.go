@@ -15,6 +15,7 @@ type SimFlash struct {
 	mu   sync.Mutex
 	Mem  []byte
 	ID   [3]byte
+	MAC  uint64 // the chip's factory MAC in eFuse
 	regs [0x100 / 4]uint32
 	sr   byte
 	busy int // status polls that still read WIP

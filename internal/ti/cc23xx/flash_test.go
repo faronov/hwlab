@@ -169,7 +169,9 @@ func TestPermissionDenied(t *testing.T) {
 	r := newRig(t, sim)
 	ctx := context.Background()
 	geometry(t, r)
-	sim.CC23xx().SACI.AllowErase = false
+	c := sim.CC23xx().SACI.CCFG
+	c[0x19] &^= 0xF0 // permissions.allowChipErase, applied at the next reset
+	_ = ccfg.Finalize(c)
 	tx, err := r.s.BeginFlash(ctx)
 	if err != nil {
 		t.Fatal(err)

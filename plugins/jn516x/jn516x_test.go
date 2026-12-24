@@ -313,7 +313,7 @@ func TestEEPROMThroughExtension(t *testing.T) {
 	_, err = call(t, p, "dut", "FlashProgramming.restore", map[string]any{"path": bk, "confirm": tokRestore, "include_eeprom": true})
 	wantCode(t, err, codes.PermissionDenied, tokRestoreEEPROM)
 	r = must(t, p, "dut", "FlashProgramming.restore", map[string]any{"path": bk, "confirm": tokRestore, "include_eeprom": true, "confirm_config": tokRestoreEEPROM})
-	if r["eeprom_matches_backup"] != true || !bytes.Equal(s.EEPROM, eep) || r["sectors_changed"] != float64(0) {
+	if r["eeprom_matches_backup"] != true || !bytes.Equal(s.EEPROM, eep) || r["sectors_changed"] != float64(1) {
 		t.Fatalf("%v", r)
 	}
 	// The link is back at speed with the flash selected after the extension.

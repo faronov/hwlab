@@ -2,8 +2,13 @@ package espusbjtag
 
 import (
 	"bytes"
+	"encoding/json"
+	"github.com/faronov/hwlab/internal/flashbackup"
+	"github.com/faronov/hwlab/internal/flashbackup/clonetest"
+	"google.golang.org/grpc/status"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -78,4 +83,69 @@ func TestEraseRefusesARangeItWouldIgnore(t *testing.T) {
 	f.fail(t, codes.InvalidArgument, "ignore address", "FlashProgramming", "erase", map[string]any{"mode": "chip", "address": 0.0, "length": 4096.0, "confirm": tokEraseChip, "backup": "x"})
 	f.fail(t, codes.InvalidArgument, "ignore length", "FlashProgramming", "erase", map[string]any{"mode": "app", "partition": "app0", "length": 4096.0, "confirm": tokEraseApp, "backup": "x"})
 	f.fail(t, codes.InvalidArgument, "ignore partition", "FlashProgramming", "erase", map[string]any{"mode": "region", "partition": "app0", "address": 0.0, "length": 4096.0, "confirm": tokEraseReg, "backup": "x"})
+}
+
+func TestRestoreIntoAnotherChip(t *testing.T) {
+	f := newFlash(t)
+	img := f.image(t, "i.bin", appImage(0x11))
+	clonetest.Run(t, clonetest.Plugin{
+		Backup: func(dir string) (string, error) {
+			m, err := f.call("FlashProgramming", "backup", map[string]any{"dir": dir})
+			path, _ := m["path"].(string)
+			return path, err
+		},
+		Restore: func(path string, extra map[string]any) (map[string]any, error) {
+			return f.call("FlashProgramming", "restore", clonetest.With(map[string]any{"path": path, "confirm": tokRestore, "confirm_protected": tokProtected, "reset": "none"}, extra))
+		},
+		Program: func(bk string) error {
+			_, err := f.call("FlashProgramming", "program", map[string]any{"path": img, "address": "0x20000", "confirm": tokProgram, "backup": bk, "reset": "none"})
+			return err
+		},
+		Flash:   func() []byte { return f.fl.Mem },
+		Flip:    func(off int) { f.fl.Mem[off] ^= 0xFF },
+		ID:      func(last byte) { f.fl.MAC = uint64(last) },
+		Blank:   func() { f.fl.MAC = ^uint64(0) },
+		Corrupt: func(on bool) { f.fl.CorruptProgram = on },
+	})
+}
+
+// The bootloader image tells the family of a backup of an earlier version.
+func TestOldBackupOfAnotherFamilyIsRefused(t *testing.T) {
+	t.Setenv("HWLAB_HOME", t.TempDir())
+	for name, c := range map[string]struct {
+		boot  func(mem []byte)
+		wants string // in the refusal; empty: the token is enough
+	}{
+		"C5 bootloader": {func(mem []byte) {
+			copy(mem[0x2000:], esp.BuildImage(esp.ChipIDESP32C5, 0x40800000, map[uint32][]byte{0x40800000: make([]byte, 64)}, []uint32{0x40800000}))
+		}, "another chip type"},
+		"no bootloader": {func([]byte) {}, ""},
+	} {
+		f := newFlash(t)
+		for i := range f.fl.Mem[:0x8000] {
+			f.fl.Mem[i] = 0xFF
+		}
+		c.boot(f.fl.Mem)
+		bk := f.must(t, "FlashProgramming", "backup", map[string]any{"dir": t.TempDir()})["path"].(string)
+		b, _ := os.ReadFile(bk + ".json")
+		var doc map[string]any
+		if err := json.Unmarshal(b, &doc); err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range []string{"identity", "regions", "key"} {
+			delete(doc, k)
+		}
+		b, _ = json.Marshal(doc)
+		if err := os.WriteFile(bk+".json", b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r, err := f.call("FlashProgramming", "restore", map[string]any{"path": bk, "confirm": tokRestore, "confirm_protected": tokProtected, "reset": "none", "confirm_clone": flashbackup.CloneToken})
+		if c.wants != "" {
+			if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), c.wants) {
+				t.Errorf("%s: %v", name, err)
+			}
+		} else if err != nil || !strings.Contains(r["receiver_note"].(string), "family") {
+			t.Errorf("%s: %v %v", name, r, err)
+		}
+	}
 }

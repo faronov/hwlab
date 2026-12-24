@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/faronov/hwlab/internal/cortexm"
+	"github.com/faronov/hwlab/internal/flashbackup"
 	"github.com/faronov/hwlab/internal/progarg"
 	"github.com/faronov/hwlab/internal/usb"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
@@ -66,7 +67,7 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 	fusParkArgs := `{"type":"object","required":["confirm","backup"],"properties":{` + devProps + `,"confirm":{"type":"string"},"backup":{"type":"string"}}}`
 	fusDelArgs := `{"type":"object","required":["expect_stack_version","confirm"],"properties":{` + devProps + `,"expect_stack_version":{"type":"string"},"confirm":{"type":"string"}}}`
 	fusStartWSArgs := `{"type":"object","required":["confirm"],"properties":{` + devProps + `,"expect_stack_version":{"type":"string"},"confirm":{"type":"string"}}}`
-	restoreArgs := `{"type":"object","required":["path","confirm"],"properties":{` + devProps + `,"path":{"type":"string"},"confirm":{"type":"string"},"reset":{"type":"string","enum":["run","halt","none"]}}}`
+	restoreArgs := `{"type":"object","required":["path","confirm"],"properties":{` + devProps + `,"path":{"type":"string"},"confirm":{"type":"string"},` + flashbackup.CloneProps + `,"reset":{"type":"string","enum":["run","halt","none"]}}}`
 	return &pluginv1.PluginInfo{
 		Id: "stlink", Name: "ST-Link (native USB, SWD/JTAG)", Vendor: "hwlab", Version: "0.1.0",
 		Capabilities:        deviceCaps(),

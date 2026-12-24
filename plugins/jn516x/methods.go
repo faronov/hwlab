@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/faronov/hwlab/internal/flashbackup"
 	"github.com/faronov/hwlab/internal/progarg"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 	"github.com/faronov/hwlab/pkg/pluginsdk"
@@ -78,7 +79,7 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 			spec(F, confirm, "program", "program an image at address (default 0): with erase=sectors (default) only the 32 KiB sectors whose content changes are erased and rewritten, highest first, every other byte (data sectors past the image, the EEPROM, the index sector) is kept, and each sector is read back; erase=chip erases the whole flash first like NXP's programmer (everything outside the image is lost; needs confirm_config=\""+tokEraseChip+"\"). dry_run=true plans without writing. reset_after=true starts the application. write_only=true with erase=chip and confirm_config=\""+tokBlind+"\" programs a read-protected part (level 1) without backup and read back. Requires confirm=\""+tokProgram+"\" and otherwise backup=",
 				obj(`,`+progarg.LoadProps+image+`,"erase":{"type":"string","enum":["sectors","chip"]},"confirm":{"type":"string","enum":["`+tokProgram+`"]},"confirm_config":{"type":"string","enum":["`+tokEraseChip+`","`+tokBlind+`"]},"write_only":{"type":"boolean"},"dry_run":{"type":"boolean"},"reset_after":{"type":"boolean"}`+backup)),
 			spec(F, confirm, "restore", "rewrite every flash sector that differs from a backup of this chip (path or backup) and read it back; include_eeprom=true also writes the backup's EEPROM (confirm_config=\""+tokRestoreEEPROM+"\"). Restoring an old Zigbee PDM rolls back frame counters: never restore onto a device that joined a network since. Requires confirm=\""+tokRestore+"\"",
-				obj(`,"path":{"type":"string"},"erase":{"type":"string","enum":["sectors","chip"]},"include_eeprom":{"type":"boolean"},"confirm":{"type":"string","enum":["`+tokRestore+`"]},"confirm_config":{"type":"string","enum":["`+tokRestoreEEPROM+`","`+tokEraseChip+`"]},"dry_run":{"type":"boolean"},"reset_after":{"type":"boolean"}`+backup)),
+				obj(`,"path":{"type":"string"},"erase":{"type":"string","enum":["sectors","chip"]},"include_eeprom":{"type":"boolean"},"confirm":{"type":"string","enum":["`+tokRestore+`"]},`+flashbackup.CloneProps+`,"confirm_config":{"type":"string","enum":["`+tokRestoreEEPROM+`","`+tokEraseChip+`"]},"dry_run":{"type":"boolean"},"reset_after":{"type":"boolean"}`+backup)),
 			spec(F, confirm, "reset", "leave the bootloader: release the program pin and send RESET (with wired lines a RESET_N pulse follows if the request is not answered); the chip boots its flash image (manual: release MISO first)", obj("")),
 			spec(F, confirm, "mac_write", "program the customer MAC (index sector page 5 word 7, ONE-TIME PROGRAMMABLE: it can never be changed or erased again) through the flash programmer extension; only when that word is still blank. dry_run=true shows the request. Requires confirm=\""+tokMAC+"\"",
 				req(`"mac"`, `,"mac":{"type":"string","description":"8-byte EUI-64, e.g. 00:15:8D:00:12:34:56:78"},"confirm":{"type":"string","enum":["`+tokMAC+`"]},"dry_run":{"type":"boolean"}`)),

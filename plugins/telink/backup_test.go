@@ -3,15 +3,14 @@ package telinkplugin
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/faronov/hwlab/internal/flashbackup"
 	"github.com/faronov/hwlab/plugins/telink/sws"
 )
 
@@ -87,9 +86,14 @@ func TestModifyRequiresMatchingBackup(t *testing.T) {
 		}
 	})
 	t.Run("other board", func(t *testing.T) {
-		bad := copyBackup(t, bk, func(b []byte, m *backupManifest) { m.FlashUID = "0102030405060708" })
-		if _, err := inv(t, p, F, "program", with(bad)); status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "another board") {
-			t.Fatalf("%v", err)
+		sim.FlashUID[0]++
+		defer func() { sim.FlashUID[0]-- }()
+		// A backup of an earlier version says it with its own fields.
+		old := copyBackup(t, bk, func(b []byte, m *backupManifest) { m.Meta = flashbackup.Meta{} })
+		for _, path := range []string{bk, old} {
+			if _, err := inv(t, p, F, "program", with(path)); status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "another chip") {
+				t.Fatalf("%s: %v", path, err)
+			}
 		}
 	})
 	t.Run("single read manifest", func(t *testing.T) {
@@ -286,22 +290,16 @@ func TestScratchLayoutNeedsTheBackupAndRestoresEverything(t *testing.T) {
 	}
 	bk := must(t, p, F, "backup", map[string]any{"dir": t.TempDir()})["path"].(string)
 
-	other := filepath.Join(t.TempDir(), "other.bin")
-	manifest, err := os.ReadFile(bk + ".json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	manifest = bytes.Replace(manifest, []byte(`"flash_uid": "53594e5448455449"`), []byte(`"flash_uid": "0102030405060708"`), 1)
-	if err := errors.Join(os.WriteFile(other, orig, 0o600), os.WriteFile(other+".json", manifest, 0o600)); err != nil {
-		t.Fatal(err)
-	}
+	sim.FlashUID[0]++
+	other := must(t, p, F, "backup", map[string]any{"dir": t.TempDir()})["path"]
+	sim.FlashUID[0]--
 	for method, args := range map[string]map[string]any{
 		"program": {"address": "0x77000", "data": "0102"},
 		"erase":   {"address": "0x77000", "length": float64(4096)},
 		"restore": {},
 	} {
 		args["backup"] = other
-		if _, err := inv(t, p, F, method, scratch(args)); status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "another board") {
+		if _, err := inv(t, p, F, method, scratch(args)); status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "another chip") {
 			t.Errorf("%s with the backup of another board: %v", method, err)
 		}
 	}

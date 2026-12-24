@@ -50,9 +50,11 @@ type flashSim struct {
 	mu          sync.Mutex
 	main, user  []byte
 	startHalted bool
-	drift       bool // the second savebin of a session sees a changed byte
-	corrupt     bool // loadbin leaves one bit wrong
-	failLoad    bool // loadbin reports a failure
+	drift       bool    // the second savebin of a session sees a changed byte
+	onWrite     func()  // called once when the next write session starts
+	corrupt     bool    // loadbin leaves one bit wrong
+	failLoad    bool    // loadbin reports a failure
+	uid         [8]byte // DEVINFO.EUI64
 	loads       []string
 	erases      []string
 }
@@ -60,7 +62,7 @@ type flashSim struct {
 const userBase = 0x0FE00000
 
 func newFlashSim() *flashSim {
-	s := &flashSim{main: make([]byte, 1<<20), user: bytes.Repeat([]byte{0xFF}, 0x400)}
+	s := &flashSim{uid: [8]byte{1, 2, 3, 4, 5, 6, 7, 8}, main: make([]byte, 1<<20), user: bytes.Repeat([]byte{0xFF}, 0x400)}
 	for i := range s.main {
 		s.main[i] = byte(i*13 + i>>8)
 	}
@@ -74,6 +76,8 @@ func (s *flashSim) mem(addr, n uint64) []byte {
 	switch {
 	case addr+n <= uint64(len(s.main)):
 		return s.main[addr : addr+n]
+	case addr == 0x0FE08048 && n == 8:
+		return s.uid[:]
 	case addr >= userBase && addr+n <= userBase+uint64(len(s.user)):
 		return s.user[addr-userBase : addr-userBase+n]
 	}
@@ -89,6 +93,10 @@ func (s *flashSim) reply(script []string) string {
 	num := func(v string) uint64 {
 		n, _ := strconv.ParseUint(strings.TrimPrefix(v, "0x"), 16, 64)
 		return n
+	}
+	if s.onWrite != nil && strings.Contains(strings.Join(script, "|"), "loadbin") {
+		s.onWrite()
+		s.onWrite = nil
 	}
 	for _, l := range script {
 		fmt.Fprintf(&out, "J-Link>%s\n", l)
@@ -329,7 +337,7 @@ func TestFlashBackupReadsTwiceAndVerifies(t *testing.T) {
 	want := sha(sim.main)
 	path := res["path"].(string)
 	if res["sha256"] != want || res["identical_reads"] != true || res["resumed"] != true ||
-		filepath.Base(path) != "jlink-flash-EFR32MG21AxxxF1024-00000000-100000-"+want[:12]+".bin" {
+		!strings.HasPrefix(filepath.Base(path), "jlink-flash-EFR32MG21AxxxF1024-0102030405060708-"+want[:12]+"-") {
 		t.Errorf("backup %+v", res)
 	}
 	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o600 {
@@ -340,8 +348,8 @@ func TestFlashBackupReadsTwiceAndVerifies(t *testing.T) {
 	if err := json.Unmarshal(mb, &m); err != nil || m.SHA256 != want || m.SecondRead != want || m.Device != "EFR32MG21AxxxF1024" || !m.Halted {
 		t.Errorf("manifest %+v %v", m, err)
 	}
-	// One halted session reads the bank twice, then resumes.
-	if got := scripts(f, 1); strings.Count(got, "savebin") != 2 || !strings.HasPrefix(got, "h|IsHalted|") || !strings.HasSuffix(got, "|g|IsHalted") {
+	// One halted session reads the id and the bank twice, then resumes.
+	if got := scripts(f, 1); strings.Count(got, "savebin") != 3 || !strings.HasPrefix(got, "h|IsHalted|") || !strings.HasSuffix(got, "|g|IsHalted") {
 		t.Errorf("backup session %s", got)
 	}
 	if _, err := invoke(t, p, "FlashProgramming", "verify", map[string]any{"path": path}); err != nil {
@@ -478,7 +486,7 @@ func TestFlashProgramMergesWritesChangedSectorsAndVerifies(t *testing.T) {
 	if strings.Join(sim.loads, ",") != "0x12000+0x2000" || res["verified"] != true || res["sectors_written"] != float64(1) || res["address"] != "0x00012345" {
 		t.Errorf("loads %v result %+v", sim.loads, res)
 	}
-	if got := scripts(f, n); !strings.Contains(got, "h|IsHalted|loadbin ") || !strings.HasSuffix(got, "|r|g|IsHalted") {
+	if got := scripts(f, n); !strings.Contains(got, "h|IsHalted|savebin ") || !strings.Contains(got, "|loadbin ") || !strings.HasSuffix(got, "|r|g|IsHalted") {
 		t.Errorf("program scripts:\n%s", got)
 	}
 

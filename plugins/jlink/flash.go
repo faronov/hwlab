@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -19,6 +18,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/faronov/hwlab/internal/cortexm"
+	"github.com/faronov/hwlab/internal/flashbackup"
 	"github.com/faronov/hwlab/internal/ownedtemp"
 	"github.com/faronov/hwlab/internal/progarg"
 )
@@ -59,6 +59,7 @@ type manifest struct {
 	Halted      bool    `json:"halted_during_read"`
 	FlashJEDEC  string  `json:"flash_jedec_id,omitempty"` // PHY62xx SPI flash
 	ProbeSerial string  `json:"probe_serial,omitempty"`   // local artifact only
+	flashbackup.Meta
 }
 
 func sha(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
@@ -432,14 +433,27 @@ type write struct {
 // writeSpans programs every write with loadbin (SEGGER's flash loader erases
 // and programs the touched sectors) or erases ranges, then reads back
 // [rbAddr, rbAddr+rbLen) in the same halted session.
-func (p *Plugin) writeSession(ctx context.Context, id string, t Target, wasHalted bool, writes []write, erases []span, rbAddr, rbLen uint64, mode string) (rb []byte, out string, err error) {
+// A commander script cannot stop on a condition, so the id of the chip, and
+// for a restore its whole flash, are saved at the start of the script and
+// compared with what the plan was made for when it has ended.
+func (p *Plugin) writeSession(ctx context.Context, id string, g *geom, live flashbackup.Chip, before *preimage, wasHalted bool, writes []write, erases []span, rbAddr, rbLen uint64, mode string) (rb []byte, out string, err error) {
 	dir, err := ownedtemp.New("hwlab-jlink-write-")
 	if err != nil {
 		return nil, "", err
 	}
 	defer func() { err = errors.Join(err, dir.Close()) }()
+	t := g.t
 	script := []string{"h", "IsHalted"}
 	total := rbLen
+	_, uid := g.chip()
+	pre := uid
+	if before != nil {
+		pre = append(pre, span{g.base, g.size}, span{g.base, g.size}) // twice, like any backup
+	}
+	for i, s := range pre {
+		script = append(script, fmt.Sprintf("savebin %q 0x%X 0x%X", dir.File(fmt.Sprintf("before%d.bin", i)), s.addr, s.n))
+		total += s.n
+	}
 	for _, e := range erases {
 		script = append(script, fmt.Sprintf("erase 0x%X 0x%X", e.addr, e.addr+e.n-1))
 		total += e.n
@@ -462,6 +476,24 @@ func (p *Plugin) writeSession(ctx context.Context, id string, t Target, wasHalte
 	if h, ok := firstHaltState(out); !ok || !h {
 		return nil, out, status.Errorf(codes.Unknown, "J-Link: %v: refusing to continue; the commander output: %v", cortexm.ErrNotHalted, tail(out, 3))
 	}
+	chip := live
+	if len(uid) > 0 {
+		b, err := os.ReadFile(dir.File("before0.bin"))
+		if err != nil {
+			return nil, out, status.Errorf(codes.DataLoss, "J-Link: the chip id was not saved before the write: %v", err)
+		}
+		chip.UID = hex.EncodeToString(b)
+	}
+	if before != nil {
+		for i := range before.got {
+			if before.got[i], err = os.ReadFile(dir.File(fmt.Sprintf("before%d.bin", len(uid)+i))); err != nil {
+				return nil, out, status.Errorf(codes.DataLoss, "J-Link: the flash was not saved before the write: %v", err)
+			}
+		}
+		before.chip, before.changed = chip, chip.UID != live.UID || !bytes.Equal(before.got[0], before.want)
+	} else if chip.UID != live.UID {
+		return nil, out, status.Errorf(codes.DataLoss, "J-Link: chip %s was written to, but chip %s was read and checked before: the board was changed in between; restore the backup of the board that is connected now", chip.UID, live.UID)
+	}
 	if f := cmdFailure(out); f != "" {
 		return nil, out, status.Errorf(codes.DataLoss, "J-Link: flash write failed: %s; the flash may be partly written: restore the backup", f)
 	}
@@ -470,6 +502,14 @@ func (p *Plugin) writeSession(ctx context.Context, id string, t Target, wasHalte
 		return nil, out, status.Errorf(codes.DataLoss, "J-Link: no read-back after the write (%d of %d bytes): %v", len(rb), rbLen, tail(out, 3))
 	}
 	return rb, out, nil
+}
+
+// preimage is the whole flash as the write session found it.
+type preimage struct {
+	want    []byte
+	got     [2][]byte
+	chip    flashbackup.Chip
+	changed bool
 }
 
 func finalState(res map[string]any, out, mode string) {
@@ -674,11 +714,8 @@ func (p *Plugin) flashBackup(ctx context.Context, id string, args map[string]any
 	if dir == "" {
 		dir = defaultBackupDir()
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
 	t0 := time.Now()
-	data, info, err := p.readSpans(ctx, id, g.t, []span{{g.base, g.size}, {g.base, g.size}}, true)
+	data, live, info, err := p.readChip(ctx, id, g, span{g.base, g.size}, span{g.base, g.size})
 	if err != nil {
 		return nil, err
 	}
@@ -688,13 +725,12 @@ func (p *Plugin) flashBackup(ctx context.Context, id string, args map[string]any
 		i := firstDiff(data[0], data[1])
 		return nil, status.Errorf(codes.DataLoss, "the two full-flash reads differ (%s vs %s, first at %s): no backup was stored", m.SHA256, m.SecondRead, hexAddr(g.base+uint64(i)))
 	}
-	m.File = fmt.Sprintf("jlink-flash-%s-%08x-%x-%s.bin", safeName(g.t.Device), g.base, g.size, m.SHA256[:12])
-	final := filepath.Join(dir, m.File)
-	if err := writeBackup(final, data[0], m); err != nil {
+	path, reused, err := g.publish(dir, data[0], live, &m)
+	if err != nil {
 		return nil, err
 	}
 	res := map[string]any{
-		"path": final, "manifest": final + ".json", "size_bytes": float64(g.size), "flash_base": m.FlashBase,
+		"path": path, "manifest": path + ".json", "already_present": reused, "chip_uid": m.Chip.UID, "chip_uid_source": live.Source, "size_bytes": float64(g.size), "flash_base": m.FlashBase,
 		"sha256": m.SHA256, "second_read_sha256": m.SecondRead, "identical_reads": true, "read_seconds": m.ReadSeconds,
 		"probe_serial": m.ProbeSerial,
 		"note":         "main flash bank only; local artifact: it holds the complete firmware, never commit it",
@@ -709,63 +745,92 @@ var reUnsafe = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
 
 func safeName(s string) string { return reUnsafe.ReplaceAllString(s, "_") }
 
-func writeBackup(path string, data []byte, m manifest) error {
-	if old, err := os.ReadFile(path); err == nil && !bytes.Equal(old, data) {
-		return status.Errorf(codes.AlreadyExists, "backup %s exists with other content: refusing to overwrite it", path)
+// uidRegs are the unique-id registers of parts SEGGER names. Sources: Silicon
+// Labs GSDK headers (EFR32xG1x DEVINFO.UNIQUEL/H, EFR32xG21 DEVINFO.EUI64L/H),
+// Nordic nrfx headers (nRF51/nRF52 FICR.DEVICEID, nRF5340 application core
+// FICR.INFO.DEVICEID), ST reference manuals (UID96; STM32WB: UID64).
+var uidRegs = []struct {
+	device *regexp.Regexp
+	addr   uint64
+	n      uint64
+	name   string
+}{
+	{regexp.MustCompile(`(?i)^EFR32[A-Z]{2}1[^0-9]|^EFR32[A-Z]{2}1[2-4]`), 0x0FE081F0, 8, "DEVINFO.UNIQUE"},
+	{regexp.MustCompile(`(?i)^EFR32[A-Z]{2}21`), 0x0FE08048, 8, "DEVINFO.EUI64"},
+	{regexp.MustCompile(`(?i)^NRF5[12]`), 0x10000060, 8, "FICR.DEVICEID"},
+	{regexp.MustCompile(`(?i)^NRF5340.*APP`), 0x00FF0204, 8, "FICR.INFO.DEVICEID"},
+	{regexp.MustCompile(`(?i)^STM32F1`), 0x1FFFF7E8, 12, "UID96"},
+	{regexp.MustCompile(`(?i)^STM32F4`), 0x1FFF7A10, 12, "UID96"},
+	{regexp.MustCompile(`(?i)^STM32WB5`), 0x1FFF7580, 8, "UID64"},
+}
+
+// chip is what is known of the target before its id is read, and where that is.
+func (g *geom) chip() (flashbackup.Chip, []span) {
+	c := flashbackup.Chip{Kind: strings.ToUpper(g.t.Device), Geometry: fmt.Sprintf("%s, %d bytes", hexAddr(g.base), g.size), Source: "no unique-id register is known for " + g.t.Device}
+	for _, r := range uidRegs {
+		if r.device.MatchString(g.t.Device) {
+			c.Source = fmt.Sprintf("%s (%s)", r.name, hexAddr(r.addr))
+			return c, []span{{r.addr, r.n}}
+		}
 	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		return err
+	return c, nil
+}
+
+// readChip reads spans and the unique id of the chip in one halted Commander
+// session: the bytes and the id are of the same chip.
+func (p *Plugin) readChip(ctx context.Context, id string, g *geom, spans ...span) ([][]byte, flashbackup.Chip, map[string]any, error) {
+	c, uid := g.chip()
+	data, info, err := p.readSpans(ctx, id, g.t, append(uid, spans...), true)
+	if err != nil {
+		return nil, c, nil, err
 	}
-	m.CreatedUTC = time.Now().UTC().Format(time.RFC3339)
-	mb, _ := json.MarshalIndent(m, "", "  ")
-	return os.WriteFile(path+".json", append(mb, '\n'), 0o600)
+	if len(uid) > 0 {
+		c.UID, data = hex.EncodeToString(data[0]), data[1:]
+	}
+	return data, c, info, nil
+}
+
+// publish stores a backup of the main bank.
+func (g *geom) publish(dir string, data []byte, c flashbackup.Chip, m *manifest) (string, bool, error) {
+	return flashbackup.Set{Prefix: "jlink-flash-" + safeName(g.t.Device), Chip: c,
+		Regions: []flashbackup.Region{{Name: "main flash", Data: data, SecondRead: m.SecondRead}}}.Publish(dir, m)
+}
+
+// oldChip is the chip by the manifest's own fields.
+func (m *manifest) oldChip(size int, source string) flashbackup.Chip {
+	c := flashbackup.Chip{Kind: strings.ToUpper(m.Device), Geometry: fmt.Sprintf("%s, %d bytes", m.FlashBase, size), Source: source}
+	if m.FlashJEDEC != "" {
+		c.Geometry += ", jedec " + m.FlashJEDEC
+	}
+	return c
 }
 
 // loadBackup reads a backup file and checks it against its manifest.
 func loadBackup(path string) ([]byte, *manifest, error) {
-	b, err := os.ReadFile(path)
+	m := &manifest{}
+	data, _, err := flashbackup.Load(path, m)
 	if err != nil {
 		return nil, nil, err
-	}
-	mb, err := os.ReadFile(path + ".json")
-	if err != nil {
-		return nil, nil, fmt.Errorf("no manifest %s.json: only backups written by FlashProgramming.backup are accepted", path)
-	}
-	var m manifest
-	if err := json.Unmarshal(mb, &m); err != nil {
-		return nil, nil, fmt.Errorf("manifest: %w", err)
 	}
 	if m.Format != backupFormat {
 		return nil, nil, fmt.Errorf("manifest format %q is not %s", m.Format, backupFormat)
 	}
-	if sha(b) != m.SHA256 || len(b) != m.SizeBytes {
-		return nil, nil, fmt.Errorf("backup %s does not match the size or SHA-256 in its manifest: refusing to use it", path)
+	if m.Chip == nil {
+		c := m.oldChip(len(data[""]), "an earlier version did not record it")
+		m.Chip = &c
 	}
-	if m.SHA256 != m.SecondRead {
-		return nil, nil, errors.New("the manifest does not record two identical reads")
-	}
-	return b, &m, nil
+	return data[""], m, nil
 }
 
-// backupFor loads the backup named by args[key] and checks it is of this
-// device's main flash.
+// backupFor loads the backup named by args[key] and checks it is of this type
+// of chip.
 func backupFor(args map[string]any, key string, g *geom) (string, []byte, *manifest, error) {
-	path, err := strArg(args, key)
+	path, b, m, err := flashbackup.Named(args, key, loadBackup)
 	if err != nil {
-		return "", nil, nil, err
+		return path, nil, nil, err
 	}
-	if path == "" {
-		return "", nil, nil, denied("refusing to modify flash without a verified full backup: take one with FlashProgramming.backup and pass %s=<path of the .bin>", key)
-	}
-	b, m, err := loadBackup(path)
-	if err != nil {
-		return path, nil, nil, status.Errorf(codes.FailedPrecondition, "backup %s: %v", path, err)
-	}
-	if !strings.EqualFold(m.Device, g.t.Device) || m.FlashBase != hexAddr(g.base) || uint64(len(b)) != g.size {
-		return path, nil, nil, status.Errorf(codes.FailedPrecondition, "backup %s is of another flash (%s at %s, %d bytes) than the target (%s at %s, %d bytes)",
-			path, m.Device, m.FlashBase, len(b), g.t.Device, hexAddr(g.base), g.size)
-	}
-	return path, b, m, nil
+	c, _ := g.chip()
+	return path, b, m, m.Fits(path, c)
 }
 
 // gate requires that every affected sector still holds what the backup holds
@@ -869,7 +934,7 @@ func (p *Plugin) program(ctx context.Context, id string, args map[string]any) (m
 		return nil, status.Errorf(codes.OutOfRange, "image %s [%s, %s) is outside the main flash %s+0x%X of %s", path, hexAddr(first.addr), hexAddr(end), hexAddr(g.base), g.size, g.t.Device)
 	}
 	lo, n := g.cover(first.addr, end-first.addr)
-	cur, _, err := p.readSpans(ctx, id, g.t, []span{{lo, n}}, true)
+	cur, live, _, err := p.readChip(ctx, id, g, span{lo, n})
 	if err != nil {
 		return nil, err
 	}
@@ -886,6 +951,9 @@ func (p *Plugin) program(ctx context.Context, id string, args map[string]any) (m
 	}
 	bpath, b, m, err := backupFor(args, "backup", g)
 	if err != nil {
+		return nil, err
+	}
+	if err := m.ForChange(bpath, live, nil); err != nil {
 		return nil, err
 	}
 	bk, err := gate(bpath, b, m, g, lo, cur[0])
@@ -905,7 +973,7 @@ func (p *Plugin) program(ctx context.Context, id string, args map[string]any) (m
 		return nil, err
 	}
 	t0 := time.Now()
-	rb, out, err := p.writeSession(ctx, id, g.t, wasHalted, runs, nil, lo, n, mode)
+	rb, out, err := p.writeSession(ctx, id, g, live, nil, wasHalted, runs, nil, lo, n, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -977,12 +1045,15 @@ func (p *Plugin) flashErase(ctx context.Context, id string, args map[string]any)
 		}
 		lo, n = addr, uint64(l)
 	}
-	cur, _, err := p.readSpans(ctx, id, g.t, []span{{lo, n}}, true)
+	cur, live, _, err := p.readChip(ctx, id, g, span{lo, n})
 	if err != nil {
 		return nil, err
 	}
 	bpath, b, m, err := backupFor(args, "backup", g)
 	if err != nil {
+		return nil, err
+	}
+	if err := m.ForChange(bpath, live, nil); err != nil {
 		return nil, err
 	}
 	bk, err := gate(bpath, b, m, g, lo, cur[0])
@@ -994,7 +1065,7 @@ func (p *Plugin) flashErase(ctx context.Context, id string, args map[string]any)
 		return nil, err
 	}
 	t0 := time.Now()
-	rb, out, err := p.writeSession(ctx, id, g.t, wasHalted, nil, []span{{lo, n}}, lo, n, rmode)
+	rb, out, err := p.writeSession(ctx, id, g, live, nil, wasHalted, nil, []span{{lo, n}}, lo, n, rmode)
 	if err != nil {
 		return nil, err
 	}
@@ -1009,7 +1080,7 @@ func (p *Plugin) flashErase(ctx context.Context, id string, args map[string]any)
 	return g.mark(res), nil
 }
 
-func (p *Plugin) flashRestore(ctx context.Context, id string, args map[string]any) (map[string]any, error) {
+func (p *Plugin) flashRestore(ctx context.Context, id string, args map[string]any) (_ map[string]any, err error) {
 	if err := p.needFlash(id, args, true); err != nil {
 		return nil, err
 	}
@@ -1039,12 +1110,33 @@ func (p *Plugin) flashRestore(ctx context.Context, id string, args map[string]an
 		}
 		return nil, err
 	}
-	cur, _, err := p.readSpans(ctx, id, g.t, []span{{g.base, g.size}}, true)
+	t0 := time.Now()
+	cur, live, _, err := p.readChip(ctx, id, g, span{g.base, g.size}, span{g.base, g.size})
 	if err != nil {
 		return nil, err
 	}
+	clone, err := m.ForRestore(path, live, args, true)
+	if err != nil {
+		return nil, err
+	}
+	// save keeps what one read of this chip returned as a backup of it.
+	save := func(first []byte, second string, chip flashbackup.Chip) (string, error) {
+		om := manifest{Format: backupFormat, SizeBytes: len(first), SHA256: sha(first), SecondRead: second, Device: g.t.Device, FlashBase: hexAddr(g.base),
+			ReadSeconds: time.Since(t0).Seconds(), Halted: true, ProbeSerial: NormalizeSerial(id)}
+		own, _, err := g.publish(defaultBackupDir(), first, chip, &om)
+		return own, err
+	}
+	own, err := flashbackup.Receive(clone, func() (map[string]any, error) {
+		path, err := save(cur[0], sha(cur[1]), live)
+		return map[string]any{"path": path}, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = own.Wrap(err) }()
 	runs := sectorRuns(g.base, g.sector, cur[0], b)
 	res := map[string]any{"restored": true, "path": path, "sha256": m.SHA256, "probe_serial": NormalizeSerial(id)}
+	own.Report(res)
 	if len(runs) == 0 {
 		res["unchanged"], res["whole_flash_matches_backup"] = true, true
 		return g.mark(res), nil
@@ -1053,8 +1145,16 @@ func (p *Plugin) flashRestore(ctx context.Context, id string, args map[string]an
 	if err != nil {
 		return nil, err
 	}
-	t0 := time.Now()
-	rb, out, err := p.writeSession(ctx, id, g.t, wasHalted, runs, nil, g.base, g.size, mode)
+	var before *preimage
+	if clone {
+		before = &preimage{want: cur[0]}
+	}
+	rb, out, err := p.writeSession(ctx, id, g, live, before, wasHalted, runs, nil, g.base, g.size, mode)
+	if before != nil && before.changed {
+		// The commander cannot stop on a wrong chip: keep what was there.
+		kept, serr := save(before.got[0], sha(before.got[1]), before.chip)
+		return nil, errors.Join(status.Errorf(codes.DataLoss, "the chip or its flash changed between reading and writing, and was overwritten with %s. What it held right before the write is in %s", path, kept), serr, err)
+	}
 	if err != nil {
 		return nil, err
 	}

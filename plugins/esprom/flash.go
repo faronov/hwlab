@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/faronov/hwlab/internal/flashbackup"
 	"github.com/faronov/hwlab/internal/ownedtemp"
 	"github.com/faronov/hwlab/internal/progarg"
 	"github.com/faronov/hwlab/plugins/esprom/rom"
@@ -480,6 +481,7 @@ type backupManifest struct {
 	Stub           string         `json:"stub"`
 	ReadSeconds    float64        `json:"read_seconds"`
 	Warning        string         `json:"warning"`
+	flashbackup.Meta
 }
 
 // flashBackup reads the whole flash twice, compares both SHA-256 and the
@@ -496,19 +498,12 @@ func (d *device) flashBackup(ctx context.Context, a map[string]any) (map[string]
 		if err := d.needStub(); err != nil {
 			return nil, err
 		}
-		if d.facts == nil {
-			return nil, status.Errorf(codes.FailedPrecondition, "the chip's MAC could not be read (%v): a backup must be bound to it", d.factsErr)
-		}
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+		if err := d.sameChip(); err != nil {
 			return nil, err
 		}
-		tmp, err := os.CreateTemp(dir, "esprom-backup-*.partial")
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = tmp.Close(); _ = os.Remove(tmp.Name()) }()
+		first := bytes.NewBuffer(make([]byte, 0, d.size))
 		t0 := time.Now()
-		sha1, md51, err := d.readFlash(0, d.size, tmp)
+		sha1, md51, err := d.readFlash(0, d.size, first)
 		if err != nil {
 			return nil, fmt.Errorf("first read: %w", err)
 		}
@@ -527,39 +522,15 @@ func (d *device) flashBackup(ctx context.Context, a map[string]any) (map[string]
 		if sha1 != sha2 || md51 != chip {
 			return nil, status.Errorf(codes.DataLoss, "full-flash reads disagree (read 1 %s, read 2 %s, MD5 %s, chip MD5 %s): no backup was stored", m.SHA256, m.SecondRead, m.MD5, m.ChipMD5)
 		}
-		if err := tmp.Sync(); err != nil {
-			return nil, err
-		}
-		mac := strings.ReplaceAll(m.MAC, ":", "")
-		m.File = fmt.Sprintf("esprom-flash-%s-%s-%dK-%s.bin", strings.ToLower(strings.ReplaceAll(m.Chip, "-", "")), mac, d.size>>10, m.SHA256[:12])
-		final := filepath.Join(dir, m.File)
-		b, err := os.ReadFile(tmp.Name())
+		b := first.Bytes()
+		m.Partitions, m.PartitionsNote, m.Layout = describeBackup(b, d.det.Chip.BootloaderOffset)
+		set := flashbackup.Set{Prefix: "esprom-flash-" + d.det.Chip.Key, Chip: m.chip(), Regions: []flashbackup.Region{{Name: "flash", Data: b, SecondRead: m.SecondRead}}}
+		path, reused, err := set.Publish(dir, &m)
 		if err != nil {
 			return nil, err
 		}
-		m.Partitions, m.PartitionsNote, m.Layout = describeBackup(b, d.det.Chip.BootloaderOffset)
-		reused := false
-		if old, err := os.ReadFile(final); err == nil {
-			if shaHex(old) != m.SHA256 {
-				return nil, status.Errorf(codes.AlreadyExists, "%s exists with different content: refusing to overwrite it", final)
-			}
-			reused = true
-		} else {
-			if err := tmp.Close(); err != nil {
-				return nil, err
-			}
-			if err := os.Rename(tmp.Name(), final); err != nil {
-				return nil, err
-			}
-			_ = os.Chmod(final, 0o600)
-			m.CreatedUTC = time.Now().UTC().Format(time.RFC3339)
-			mb, _ := json.MarshalIndent(m, "", "  ")
-			if err := os.WriteFile(final+".json", append(mb, '\n'), 0o600); err != nil {
-				return nil, err
-			}
-		}
 		res := map[string]any{
-			"path": final, "manifest": final + ".json", "size_bytes": float64(d.size), "sha256": m.SHA256, "second_read_sha256": m.SecondRead,
+			"path": path, "manifest": path + ".json", "size_bytes": float64(d.size), "sha256": m.SHA256, "second_read_sha256": m.SecondRead,
 			"md5": m.MD5, "chip_md5": m.ChipMD5, "identical_reads": true, "read_seconds": m.ReadSeconds, "chip": m.Chip, "mac": m.MAC,
 			"flash_jedec": m.JEDEC, "baud": float64(d.linkBaud), "already_present": reused, "note": nvsWarn,
 		}
@@ -571,6 +542,24 @@ func (d *device) flashBackup(ctx context.Context, a map[string]any) (map[string]
 		}
 		return res, nil
 	})
+}
+
+// sameChip reads the MAC again: another chip may answer on the port than the
+// one the loader was started on.
+func (d *device) sameChip() error {
+	f, err := d.cl.ReadFacts(d.det)
+	if err != nil {
+		return status.Errorf(codes.FailedPrecondition, "the chip's MAC could not be read (%v): a backup must be bound to it", err)
+	}
+	if d.facts != nil && f.MAC != d.facts.MAC {
+		return status.Errorf(codes.FailedPrecondition, "the chip on this port is now %s, not %s: open the device again", f.MACString(), d.facts.MACString())
+	}
+	d.facts, d.factsErr = f, nil
+	return nil
+}
+
+func (m *backupManifest) chip() flashbackup.Chip {
+	return flashbackup.Chip{Kind: m.Chip, Geometry: fmt.Sprintf("jedec %s, %d bytes", m.JEDEC, m.SizeBytes), UID: m.MAC, Source: "eFuse factory MAC"}
 }
 
 func (d *device) manifest() backupManifest {
@@ -606,48 +595,48 @@ func describeBackup(b []byte, bootOff uint32) ([]any, string, map[string]any) {
 }
 
 func loadBackup(path string) ([]byte, *backupManifest, error) {
-	b, err := os.ReadFile(path)
+	var m backupManifest
+	data, _, err := flashbackup.Load(path, &m)
 	if err != nil {
 		return nil, nil, err
-	}
-	mb, err := os.ReadFile(path + ".json")
-	if err != nil {
-		return nil, nil, fmt.Errorf("no manifest %s.json: only backups written by FlashProgramming.backup are accepted", path)
-	}
-	var m backupManifest
-	if err := json.Unmarshal(mb, &m); err != nil {
-		return nil, nil, fmt.Errorf("manifest: %w", err)
 	}
 	if m.Format != backupFormat {
 		return nil, nil, fmt.Errorf("manifest format %q, want %q", m.Format, backupFormat)
 	}
-	sum := md5Of(b)
-	if shaHex(b) != m.SHA256 || len(b) != m.SizeBytes || hex.EncodeToString(sum[:]) != m.MD5 {
-		return nil, nil, fmt.Errorf("backup %s does not match the SHA-256/MD5/size in its manifest: refusing to use it", path)
+	b := data[""]
+	if sum := md5Of(b); hex.EncodeToString(sum[:]) != m.MD5 || m.MD5 != m.ChipMD5 {
+		return nil, nil, errors.New("the manifest does not record an equal chip MD5")
 	}
-	if m.SHA256 != m.SecondRead || m.MD5 != m.ChipMD5 {
-		return nil, nil, errors.New("the manifest does not record two identical reads and an equal chip MD5")
+	if m.Meta.Chip == nil { // an earlier version: its own fields say the same
+		c := m.chip()
+		m.Meta.Chip = &c
 	}
 	return b, &m, nil
+}
+
+// openBackup loads the backup named by the call and reads which chip is there.
+func (d *device) openBackup(a map[string]any) (b []byte, m *backupManifest, path string, live flashbackup.Chip, err error) {
+	if path, b, m, err = flashbackup.Named(a, "backup", loadBackup); err != nil {
+		return nil, nil, path, live, err
+	}
+	if err := d.sameChip(); err != nil {
+		return nil, nil, path, live, err
+	}
+	id := d.manifest()
+	return b, m, path, id.chip(), nil
 }
 
 // backupGate requires a verified full backup of THIS chip whose bytes in
 // [addr, addr+n) still equal the flash (checked by the chip's MD5).
 func (d *device) backupGate(a map[string]any, addr uint32, n int) ([]byte, map[string]any, error) {
-	path, _ := a["backup"].(string)
-	if path == "" {
-		return nil, nil, denied("refusing to modify flash without a verified full backup of this chip: take one with FlashProgramming.backup and pass backup=<path of the .bin>")
-	}
-	b, m, err := loadBackup(path)
+	b, m, path, live, err := d.openBackup(a)
 	if err != nil {
-		return nil, nil, status.Errorf(codes.FailedPrecondition, "backup %s: %v", path, err)
+		return nil, nil, err
 	}
-	id := d.manifest()
-	if m.Chip != id.Chip || m.MAC != id.MAC || m.JEDEC != id.JEDEC || m.SizeBytes != d.size {
-		return nil, nil, status.Errorf(codes.FailedPrecondition, "backup %s is of another chip (%s MAC %s, flash %s, %d bytes) than the connected one (%s MAC %s, flash %s, %d bytes)",
-			path, m.Chip, m.MAC, m.JEDEC, m.SizeBytes, id.Chip, id.MAC, id.JEDEC, d.size)
+	if err := m.ForChange(path, live, nil); err != nil {
+		return nil, nil, err
 	}
-	res := map[string]any{"path": path, "sha256": m.SHA256, "mac": m.MAC, "chip_matches": true}
+	res := map[string]any{"path": path, "sha256": m.SHA256, "mac": m.MAC}
 	if n > 0 {
 		start, end := addr/sector*sector, (uint64(addr)+uint64(n)+sector-1)/sector*sector
 		end = min(end, uint64(d.size))
@@ -1224,17 +1213,22 @@ func (d *device) flashRestore(ctx context.Context, a map[string]any) (map[string
 			return nil, err
 		}
 	}
-	return d.withROM(ctx, func() (map[string]any, error) {
+	return d.withROM(ctx, func() (_ map[string]any, err error) {
 		if err := d.needStub(); err != nil {
 			return nil, err
 		}
 		if err := d.writable(); err != nil {
 			return nil, err
 		}
-		b, bk, err := d.backupGate(a, 0, 0)
+		b, m, path, live, err := d.openBackup(a)
 		if err != nil {
 			return nil, err
 		}
+		clone, err := m.ForRestore(path, live, a, false)
+		if err != nil {
+			return nil, err
+		}
+		bk := map[string]any{"path": path, "sha256": m.SHA256, "mac": m.MAC}
 		// The layout that matters is the one being restored, and the one
 		// on the chip now: a sector protected in either needs the token.
 		parts, ptErr := esp.ParsePartitionTable(b[esp.PartitionTableOffset : esp.PartitionTableOffset+0xC00])
@@ -1263,6 +1257,12 @@ func (d *device) flashRestore(ctx context.Context, a map[string]any) (map[string
 		if err := protectedGate(a, hit); err != nil {
 			return nil, err
 		}
+		own, err := flashbackup.Receive(clone, func() (map[string]any, error) { return d.flashBackup(ctx, map[string]any{}) })
+		if err != nil {
+			return nil, err
+		}
+		defer func() { err = own.Wrap(err) }()
+		own.Report(res)
 		j, err := d.p.journalStart(d, "restore", map[string]any{"backup": bk["path"], "restores": what, "runs": res["runs"]})
 		if err != nil {
 			return nil, err

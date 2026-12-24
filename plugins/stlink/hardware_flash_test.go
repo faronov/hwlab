@@ -15,6 +15,8 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/faronov/hwlab/internal/flashbackup"
 )
 
 // TestHWFlashAcceptance is the destructive cycle on a real STM32F1: backup
@@ -69,7 +71,8 @@ func TestHWFlashAcceptance(t *testing.T) {
 
 	restored := false
 	restore := func() map[string]any {
-		r := h.call(t, "FlashProgramming", "restore", map[string]any{"path": bkPath, "confirm": tokRestore, "reset": "none"})
+		// A clone of the F1 may have no unique id: its own backup then needs the token.
+		r := h.call(t, "FlashProgramming", "restore", map[string]any{"path": bkPath, "confirm": tokRestore, "confirm_clone": flashbackup.CloneToken, "reset": "none"})
 		restored = true
 		return r
 	}
@@ -78,7 +81,7 @@ func TestHWFlashAcceptance(t *testing.T) {
 			return
 		}
 		t.Log("cycle did not finish: restoring the original firmware from the backup")
-		if _, err := h.try("FlashProgramming", "restore", map[string]any{"path": bkPath, "confirm": tokRestore, "reset": "run"}); err != nil {
+		if _, err := h.try("FlashProgramming", "restore", map[string]any{"path": bkPath, "confirm": tokRestore, "confirm_clone": flashbackup.CloneToken, "reset": "run"}); err != nil {
 			t.Errorf("EMERGENCY RESTORE FAILED: %v (backup %s)", err, bkPath)
 		}
 	})

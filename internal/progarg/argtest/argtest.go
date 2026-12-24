@@ -140,6 +140,11 @@ func Run(t *testing.T, p Programmer) {
 		}
 		refused(name+" named .bin", args("path", file("container.bin", b)))
 	}
+	backup := file("backup.bin", p.Image)
+	if err := os.WriteFile(backup+".json", []byte(`{"format":"hwlab-x-flash-backup/1"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refused("a backup as the image", args("path", backup))
 	refused("bytes named .hex", args("path", file("image.hex", p.Image)))
 	refused("leading zero", args("address", "0"+fmt.Sprint(p.Address)))
 	refused("octal prefix", args("address", "0o100"))

@@ -46,6 +46,8 @@ type Device struct {
 	SACI *saci.Sim
 
 	// NeverExit makes the boot ROM ignore SACI exit commands (device stuck).
+	// NoCfgID makes the CFG-AP device id read as 0.
+	NoCfgID   bool
 	NeverExit bool
 
 	inSACI     bool
@@ -123,6 +125,13 @@ func (d *Device) enterSACI() {
 	d.inSACI, d.bootsta = true, BootSACI
 	d.SACI.Exited = ""
 	d.SACI.SessionTainted = false
+	// The boot ROM applies the permissions of the CCFG at a reset; without a
+	// valid one everything is allowed.
+	d.SACI.AllowErase, d.SACI.AllowProgram, d.SACI.AllowVerify = true, true, true
+	if info, err := ccfg.Parse(d.SACI.CCFG); err == nil && d.SACI.CCFGValid {
+		p := info.Permissions
+		d.SACI.AllowErase, d.SACI.AllowProgram, d.SACI.AllowVerify = p.AllowChipErase.Allowed(), p.AllowFlashProgram.Allowed(), p.AllowFlashVerify.Allowed()
+	}
 	d.seenSACI = d.SACI.Resets
 	d.seenResets = d.Core.Resets
 }
@@ -197,6 +206,9 @@ func (d *Device) Read(apsel uint8, reg uint32) (v uint32, handled bool) {
 	case 1:
 		switch reg {
 		case 0x00:
+			if d.NoCfgID {
+				return 0, true
+			}
 			return DeviceID, true
 		case 0x04:
 			return PartID, true

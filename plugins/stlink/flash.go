@@ -6,9 +6,9 @@ import (
 
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/faronov/hwlab/internal/flashbackup"
 	"github.com/faronov/hwlab/internal/ownedtemp"
 	"github.com/faronov/hwlab/internal/progarg"
 	"os"
@@ -56,6 +56,7 @@ type manifest struct {
 	// STM32WB: the backup covers only the user area below SecureBase.
 	SecureBase string `json:"secure_base,omitempty"`
 	UserBytes  int    `json:"user_bytes,omitempty"`
+	flashbackup.Meta
 }
 
 func sha(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
@@ -141,6 +142,18 @@ func (s *session) requireHalted(ctx context.Context) (wasRunning bool, err error
 		return false, err
 	}
 	return true, nil
+}
+
+// resumeRefused ends a modifying call before anything was written: a core it
+// halted runs again.
+func (s *session) resumeRefused(ctx context.Context, wasRunning bool, err error) error {
+	if !wasRunning {
+		return err
+	}
+	if _, rerr := s.core.Resume(context.WithoutCancel(ctx)); rerr != nil {
+		return fmt.Errorf("%w; the core was halted for this call and could not be resumed: %w", err, rerr)
+	}
+	return err
 }
 
 func imageArgs(args map[string]any) ([]byte, string, error) {
@@ -364,9 +377,6 @@ func (s *session) flashBackup(ctx context.Context, args map[string]any) (map[str
 	if dir == "" {
 		dir = s.defaultDir()
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
 	size := int(p.UserSize())
 	t0 := time.Now()
 	first, err := readFlash(ctx, fl, stm32.FlashBase, size)
@@ -382,24 +392,24 @@ func (s *session) flashBackup(ctx context.Context, args map[string]any) (map[str
 	if m.SHA256 != m.SecondRead {
 		return nil, status.Errorf(codes.DataLoss, "the two full-flash reads differ (%s vs %s): no backup was stored", m.SHA256, m.SecondRead)
 	}
-	m.File = fmt.Sprintf("stm32-flash-%03x-%dK-%s.bin", p.DevID, p.FlashKB, m.SHA256[:12])
+	chip, err := stm32.Identity(ctx, s.core, p)
+	if err != nil {
+		return nil, err
+	}
+	set := flashbackup.Set{Prefix: fmt.Sprintf("stm32-flash-%03x-%dK", p.DevID, p.FlashKB), Chip: chip,
+		Regions: []flashbackup.Region{{Name: "user flash", Data: first, SecondRead: m.SecondRead}}}
 	if p.SecureBase != 0 {
 		// STM32WB: only the CPU1 user area below the secure flash start is
 		// read; the name and manifest record where it ended.
 		m.SecureBase, m.UserBytes = hexw(p.SecureBase), size
-		m.File = fmt.Sprintf("stm32-flash-%03x-%dK-user%dK-%s.bin", p.DevID, p.FlashKB, size>>10, m.SHA256[:12])
+		set.Prefix += fmt.Sprintf("-user%dK", size>>10)
 	}
-	final := filepath.Join(dir, m.File)
-	if err := os.WriteFile(final, first, 0o600); err != nil {
-		return nil, err
-	}
-	m.CreatedUTC = time.Now().UTC().Format(time.RFC3339)
-	mb, _ := json.MarshalIndent(m, "", "  ")
-	if err := os.WriteFile(final+".json", append(mb, '\n'), 0o600); err != nil {
+	path, reused, err := set.Publish(dir, &m)
+	if err != nil {
 		return nil, err
 	}
 	return s.mark(map[string]any{
-		"path": final, "manifest": final + ".json", "size_bytes": float64(size), "sha256": m.SHA256, "second_read_sha256": m.SecondRead,
+		"path": path, "manifest": path + ".json", "already_present": reused, "chip_uid": m.Meta.Chip.UID, "chip_uid_source": chip.Source, "size_bytes": float64(size), "sha256": m.SHA256, "second_read_sha256": m.SecondRead,
 		"identical_reads": true, "read_seconds": m.ReadSeconds, "chip": p.Name,
 		"note": "local artifact: it holds the complete firmware, never commit it",
 	}), nil
@@ -407,25 +417,28 @@ func (s *session) flashBackup(ctx context.Context, args map[string]any) (map[str
 
 // loadBackup reads a backup file and checks it against its manifest.
 func loadBackup(path string) ([]byte, *manifest, error) {
-	b, err := os.ReadFile(path)
+	m := &manifest{}
+	data, _, err := flashbackup.Load(path, m)
 	if err != nil {
 		return nil, nil, err
 	}
-	mb, err := os.ReadFile(path + ".json")
+	if m.Meta.Chip == nil {
+		c := flashbackup.STM32(m.DevID, len(data[""]), m.SecureBase)
+		m.Meta.Chip = &c
+	}
+	return data[""], m, nil
+}
+
+// checkBackup judges the backup against the connected chip, read now.
+func (s *session) checkBackup(ctx context.Context, p *stm32.Profile, judge func(live flashbackup.Chip) error) error {
+	live, err := stm32.Identity(ctx, s.core, p)
 	if err != nil {
-		return nil, nil, fmt.Errorf("no manifest %s.json: only backups written by FlashProgramming.backup are accepted", path)
+		return err
 	}
-	var m manifest
-	if err := json.Unmarshal(mb, &m); err != nil {
-		return nil, nil, fmt.Errorf("manifest: %w", err)
+	if err := judge(live); err != nil {
+		return fmt.Errorf("%w%s", err, wbLayoutHint(p))
 	}
-	if sha(b) != m.SHA256 {
-		return nil, nil, fmt.Errorf("backup %s does not match the SHA-256 in its manifest: refusing to use it", path)
-	}
-	if m.SHA256 != m.SecondRead {
-		return nil, nil, errors.New("the manifest does not record two identical reads")
-	}
-	return b, &m, nil
+	return nil
 }
 
 // backupGate requires a verified full backup of THIS chip whose bytes in the
@@ -433,20 +446,12 @@ func loadBackup(path string) ([]byte, *manifest, error) {
 // erased also passes: it is what an earlier erase of that sector (already
 // covered by the backup) leaves behind, and it holds nothing to lose.
 func (s *session) backupGate(ctx context.Context, args map[string]any, fl *stm32.Flash, secs []stm32.Sector) (map[string]any, error) {
-	path, err := strArg(args, "backup")
+	path, b, m, err := flashbackup.Named(args, "backup", loadBackup)
 	if err != nil {
 		return nil, err
 	}
-	if path == "" {
-		return nil, denied("refusing to modify flash without a verified full backup: take one with FlashProgramming.backup and pass backup=<path of the .bin>")
-	}
-	b, m, err := loadBackup(path)
-	if err != nil {
-		return nil, status.Errorf(codes.FailedPrecondition, "backup %s: %v", path, err)
-	}
-	if m.DevID != fl.P.DevID || len(b) != int(fl.P.UserSize()) {
-		return nil, status.Errorf(codes.FailedPrecondition, "backup %s is of another chip or flash layout (%s dev 0x%03x, %d bytes) than the connected one (%s dev 0x%03x, %d accessible bytes)%s",
-			path, m.Chip, m.DevID, len(b), fl.P.Name, fl.P.DevID, fl.P.UserSize(), wbLayoutHint(fl.P))
+	if err := s.checkBackup(ctx, fl.P, func(live flashbackup.Chip) error { return m.ForChange(path, live, nil) }); err != nil {
+		return nil, err
 	}
 	for _, sc := range secs {
 		cur, err := readFlash(ctx, fl, sc.Addr, int(sc.Size))
@@ -697,7 +702,7 @@ func (s *session) flashProgram(ctx context.Context, args map[string]any) (map[st
 	return s.mark(res), nil
 }
 
-func (s *session) flashRestore(ctx context.Context, args map[string]any) (map[string]any, error) {
+func (s *session) flashRestore(ctx context.Context, args map[string]any) (_ map[string]any, err error) {
 	if err := s.needFlash(true); err != nil {
 		return nil, err
 	}
@@ -725,18 +730,33 @@ func (s *session) flashRestore(ctx context.Context, args map[string]any) (map[st
 	if err := modifiable(p); err != nil {
 		return nil, err
 	}
-	if m.DevID != p.DevID || len(b) != int(p.UserSize()) {
-		return nil, status.Errorf(codes.FailedPrecondition, "backup %s is of another chip or flash layout (%s dev 0x%03x, %d bytes) than the connected one (%s dev 0x%03x, %d accessible bytes): refusing to restore%s",
-			path, m.Chip, m.DevID, len(b), p.Name, p.DevID, p.UserSize(), wbLayoutHint(p))
+	// Halted before the chip is judged and saved, until the restore is done.
+	wasRunning, err := s.requireHalted(ctx)
+	if err != nil {
+		return nil, err
+	}
+	written := false
+	var own *flashbackup.Receiver
+	defer func() {
+		if err = own.Wrap(err); err != nil && !written {
+			err = s.resumeRefused(ctx, wasRunning, err)
+		}
+	}()
+	clone := false
+	if err := s.checkBackup(ctx, p, func(live flashbackup.Chip) (err error) {
+		clone, err = m.ForRestore(path, live, args, true)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	if own, err = flashbackup.Receive(clone, func() (map[string]any, error) { return s.flashBackup(ctx, map[string]any{}) }); err != nil {
+		return nil, err
 	}
 	plan, err := planProgram(ctx, fl, stm32.FlashBase, b)
 	if err != nil {
 		return nil, flashErr(err)
 	}
-	wasRunning, err := s.requireHalted(ctx)
-	if err != nil {
-		return nil, err
-	}
+	written = true
 	t0 := time.Now()
 	erased, programmed, err := applyPlan(ctx, fl, plan)
 	if err != nil {
@@ -754,6 +774,7 @@ func (s *session) flashRestore(ctx context.Context, args map[string]any) (map[st
 		"restored": true, "sha256": m.SHA256, "whole_flash_matches_backup": true, "sectors_erased": float64(erased),
 		"sectors_programmed": float64(programmed), "elapsed_ms": float64(el.Milliseconds()), "was_running": wasRunning,
 	}
+	own.Report(res)
 	if err := s.afterReset(ctx, args, res); err != nil {
 		return nil, err
 	}

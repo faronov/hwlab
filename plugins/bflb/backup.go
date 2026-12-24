@@ -3,7 +3,6 @@ package bflbplugin
 import (
 	"bytes"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +12,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/faronov/hwlab/internal/flashbackup"
 	"github.com/faronov/hwlab/internal/progarg"
 	"github.com/faronov/hwlab/plugins/bflb/isp"
 )
@@ -33,6 +33,7 @@ type backupManifest struct {
 	FlashJEDEC  string  `json:"flash_jedec"`
 	Port        string  `json:"port,omitempty"`
 	ReadSeconds float64 `json:"read_seconds"`
+	flashbackup.Meta
 }
 
 func defaultBackupDir() string {
@@ -74,58 +75,40 @@ func (d *device) flashBackup(a map[string]any) (map[string]any, error) {
 	if m.SHA256 != m.SecondRead || m.SHA256 != m.ChipSHA256 {
 		return nil, status.Errorf(codes.DataLoss, "full-flash reads disagree (read 1 %s, read 2 %s, chip %s): no backup was stored", m.SHA256, m.SecondRead, m.ChipSHA256)
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	set := flashbackup.Set{Prefix: "bflb-flash", Chip: m.chip(), Regions: []flashbackup.Region{{Name: "flash", Data: first, SecondRead: m.SecondRead}}}
+	path, reused, err := set.Publish(dir, &m)
+	if err != nil {
 		return nil, err
-	}
-	m.File = fmt.Sprintf("bflb-flash-%s-%s.bin", id.mac, m.SHA256[:12])
-	final := filepath.Join(dir, m.File)
-	reused := false
-	if old, err := os.ReadFile(final); err == nil {
-		if shaHex(old) != m.SHA256 {
-			return nil, status.Errorf(codes.AlreadyExists, "%s exists with different content: refusing to overwrite it", final)
-		}
-		reused = true
-	} else if err := os.WriteFile(final, first, 0o600); err != nil {
-		return nil, err
-	}
-	m.CreatedUTC = time.Now().UTC().Format(time.RFC3339)
-	if !reused {
-		mb, _ := json.MarshalIndent(m, "", "  ")
-		if err := os.WriteFile(final+".json", append(mb, '\n'), 0o600); err != nil {
-			return nil, err
-		}
 	}
 	return map[string]any{
-		"path": final, "manifest": final + ".json", "size_bytes": float64(len(first)), "sha256": m.SHA256,
+		"path": path, "manifest": path + ".json", "size_bytes": float64(len(first)), "sha256": m.SHA256,
 		"second_read_sha256": m.SecondRead, "chip_sha256": m.ChipSHA256, "identical_reads": true, "read_seconds": m.ReadSeconds,
 		"mac": id.mac, "flash_jedec": m.FlashJEDEC, "already_present": reused,
 		"note": "local artifact: it holds the complete firmware and board identity, never commit it",
 	}, nil
 }
 
+func (m *backupManifest) chip() flashbackup.Chip {
+	return flashbackup.Chip{Kind: "BL702", Geometry: fmt.Sprintf("jedec %s, %d bytes", m.FlashJEDEC, m.SizeBytes), UID: m.MAC, Source: "eFuse MAC"}
+}
+
 func loadBackup(path string) ([]byte, *backupManifest, error) {
-	b, err := os.ReadFile(path)
+	var m backupManifest
+	data, _, err := flashbackup.Load(path, &m)
 	if err != nil {
 		return nil, nil, err
-	}
-	mb, err := os.ReadFile(path + ".json")
-	if err != nil {
-		return nil, nil, fmt.Errorf("no manifest %s.json: only backups written by FlashProgramming.backup are accepted", path)
-	}
-	var m backupManifest
-	if err := json.Unmarshal(mb, &m); err != nil {
-		return nil, nil, fmt.Errorf("manifest: %w", err)
 	}
 	if m.Format != backupFormat {
 		return nil, nil, fmt.Errorf("manifest format %q, want %q", m.Format, backupFormat)
 	}
-	if shaHex(b) != m.SHA256 || len(b) != m.SizeBytes {
-		return nil, nil, fmt.Errorf("backup %s does not match the SHA-256/size in its manifest: refusing to use it", path)
-	}
-	if m.SHA256 != m.SecondRead || m.SHA256 != m.ChipSHA256 {
+	if m.SHA256 != m.ChipSHA256 {
 		return nil, nil, errors.New("the manifest does not record agreeing reads")
 	}
-	return b, &m, nil
+	if m.Chip == nil { // an earlier version: its own fields say the same
+		c := m.chip()
+		m.Chip = &c
+	}
+	return data[""], &m, nil
 }
 
 // backupGate requires a verified full backup of THIS board (same efuse MAC,
@@ -136,18 +119,13 @@ func (d *device) backupGate(a map[string]any, id flashID) (map[string]any, error
 }
 
 func (d *device) loadGate(a map[string]any, id flashID) ([]byte, map[string]any, error) {
-	path, _ := a["backup"].(string)
-	if path == "" {
-		return nil, nil, status.Error(codes.PermissionDenied, "refusing to modify flash without a verified full backup of this board: take one with FlashProgramming.backup and pass backup=<path of the .bin>")
-	}
-	b, m, err := loadBackup(path)
+	path, b, m, err := flashbackup.Named(a, "backup", loadBackup)
 	if err != nil {
-		return nil, nil, status.Errorf(codes.FailedPrecondition, "backup %s: %v", path, err)
+		return nil, nil, err
 	}
-	jedec := fmt.Sprintf("0x%06x", id.jedec)
-	if m.MAC != id.mac || m.FlashJEDEC != jedec || m.SizeBytes != id.size {
-		return nil, nil, status.Errorf(codes.FailedPrecondition, "backup %s is of another board (MAC %s, jedec %s, %d bytes) than the connected one (MAC %s, jedec %s, %d bytes)",
-			path, m.MAC, m.FlashJEDEC, m.SizeBytes, id.mac, jedec, id.size)
+	live := backupManifest{MAC: id.mac, FlashJEDEC: fmt.Sprintf("0x%06x", id.jedec), SizeBytes: id.size}
+	if err := m.ForChange(path, live.chip(), nil); err != nil { // flashIdentity refuses a board without an id
+		return nil, nil, err
 	}
 	return b, map[string]any{"path": path, "sha256": m.SHA256, "mac": m.MAC, "board_matches": true}, nil
 }

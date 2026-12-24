@@ -2,7 +2,6 @@ package tibslplugin
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/crc32"
@@ -14,6 +13,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/faronov/hwlab/internal/flashbackup"
 	"github.com/faronov/hwlab/internal/progarg"
 	"github.com/faronov/hwlab/plugins/tibsl/bsl"
 )
@@ -44,6 +44,7 @@ type backupManifest struct {
 	Port        string  `json:"port,omitempty"`
 	ReadSeconds float64 `json:"read_seconds"`
 	Warning     string  `json:"warning"`
+	flashbackup.Meta
 }
 
 func defaultBackupDir() string {
@@ -63,11 +64,33 @@ func (d *device) identity() backupManifest {
 	return m
 }
 
+func (m *backupManifest) chip() flashbackup.Chip {
+	return flashbackup.Chip{Kind: strings.TrimSpace(strings.Join([]string{m.Family, m.ChipID, m.ICEPick, m.UserID}, " ")),
+		Geometry: fmt.Sprintf("%s, %d bytes", m.FlashBase, m.SizeBytes), UID: m.IEEE, Source: "factory IEEE address"}
+}
+
+// liveIdentity reads the address again: another chip may answer on the port
+// than the one the session was opened with.
+func (d *device) liveIdentity() (backupManifest, error) {
+	ieee, err := bsl.ReadIEEE(d.cl, d.chip.Family)
+	if err != nil {
+		return backupManifest{}, err
+	}
+	if ieee != d.chip.IEEE {
+		return backupManifest{}, status.Errorf(codes.FailedPrecondition, "the chip on this port is now %s, not %s: open the device again", bsl.FormatEUI(ieee[:]), d.chip.IEEEString())
+	}
+	return d.identity(), nil
+}
+
 // flashBackup reads the whole flash twice and has the ROM compute its CRC32;
 // all must agree. It never modifies flash.
 func (d *device) flashBackup(a map[string]any) (map[string]any, error) {
 	c := d.chip
 	if err := d.flashRange(c.FlashBase, c.FlashBytes); err != nil {
+		return nil, err
+	}
+	m, err := d.liveIdentity()
+	if err != nil {
 		return nil, err
 	}
 	dir, _ := a["dir"].(string)
@@ -87,84 +110,67 @@ func (d *device) flashBackup(a map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("ROM CRC32: %w", err)
 	}
-	m := d.identity()
 	m.Format, m.SHA256, m.SecondRead = backupFormat, shaHex(first), shaHex(second)
 	m.CRC32, m.ChipCRC32 = crcHex(crc32.ChecksumIEEE(first)), crcHex(chip)
 	m.Port, m.ReadSeconds, m.Warning = d.entry.Port, time.Since(t0).Seconds(), zigbeeWarn
 	if m.SHA256 != m.SecondRead || m.CRC32 != m.ChipCRC32 {
 		return nil, status.Errorf(codes.DataLoss, "full-flash reads disagree (read 1 %s, read 2 %s, CRC32 %s, ROM CRC32 %s): no backup was stored", m.SHA256, m.SecondRead, m.CRC32, m.ChipCRC32)
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	set := flashbackup.Set{Prefix: "tibsl-flash", Chip: m.chip(), Regions: []flashbackup.Region{{Name: "flash", Data: first, SecondRead: m.SecondRead}}}
+	path, reused, err := set.Publish(dir, &m)
+	if err != nil {
 		return nil, err
-	}
-	ieee := strings.ToLower(strings.ReplaceAll(m.IEEE, ":", ""))
-	m.File = fmt.Sprintf("tibsl-flash-%s-%s.bin", ieee, m.SHA256[:12])
-	final := filepath.Join(dir, m.File)
-	reused := false
-	if old, err := os.ReadFile(final); err == nil {
-		if shaHex(old) != m.SHA256 {
-			return nil, status.Errorf(codes.AlreadyExists, "%s exists with different content: refusing to overwrite it", final)
-		}
-		reused = true
-	} else if err := os.WriteFile(final, first, 0o600); err != nil {
-		return nil, err
-	}
-	if !reused {
-		m.CreatedUTC = time.Now().UTC().Format(time.RFC3339)
-		mb, _ := json.MarshalIndent(m, "", "  ")
-		if err := os.WriteFile(final+".json", append(mb, '\n'), 0o600); err != nil {
-			return nil, err
-		}
 	}
 	return map[string]any{
-		"path": final, "manifest": final + ".json", "size_bytes": float64(len(first)), "sha256": m.SHA256, "second_read_sha256": m.SecondRead,
+		"path": path, "manifest": path + ".json", "size_bytes": float64(len(first)), "sha256": m.SHA256, "second_read_sha256": m.SecondRead,
 		"crc32": m.CRC32, "chip_crc32": m.ChipCRC32, "identical_reads": true, "read_seconds": m.ReadSeconds, "chip": c.Name, "ieee": m.IEEE,
 		"already_present": reused, "note": "local artifact: it holds the complete firmware and the chip's identity, never commit it; " + zigbeeWarn,
 	}, nil
 }
 
 func loadBackup(path string) ([]byte, *backupManifest, error) {
-	b, err := os.ReadFile(path)
+	var m backupManifest
+	data, _, err := flashbackup.Load(path, &m)
 	if err != nil {
 		return nil, nil, err
-	}
-	mb, err := os.ReadFile(path + ".json")
-	if err != nil {
-		return nil, nil, fmt.Errorf("no manifest %s.json: only backups written by FlashProgramming.backup are accepted", path)
-	}
-	var m backupManifest
-	if err := json.Unmarshal(mb, &m); err != nil {
-		return nil, nil, fmt.Errorf("manifest: %w", err)
 	}
 	if m.Format != backupFormat {
 		return nil, nil, fmt.Errorf("manifest format %q, want %q", m.Format, backupFormat)
 	}
-	if shaHex(b) != m.SHA256 || len(b) != m.SizeBytes {
-		return nil, nil, fmt.Errorf("backup %s does not match the SHA-256/size in its manifest: refusing to use it", path)
-	}
-	if m.SHA256 != m.SecondRead || m.CRC32 != m.ChipCRC32 {
+	if m.CRC32 != m.ChipCRC32 {
 		return nil, nil, errors.New("the manifest does not record agreeing reads")
 	}
-	return b, &m, nil
+	if m.Meta.Chip == nil { // an earlier version: its own fields say the same
+		c := m.chip()
+		m.Meta.Chip = &c
+	}
+	return data[""], &m, nil
 }
 
-// loadGate requires a verified full backup of THIS chip.
+func (m *backupManifest) summary(path string) map[string]any {
+	return map[string]any{"path": path, "sha256": m.SHA256, "crc32": m.CRC32, "ieee": m.IEEE}
+}
+
+// openBackup loads the backup named by the call and reads which chip is there.
+func (d *device) openBackup(a map[string]any) (b []byte, m *backupManifest, path string, live flashbackup.Chip, err error) {
+	if path, b, m, err = flashbackup.Named(a, "backup", loadBackup); err != nil {
+		return nil, nil, path, live, err
+	}
+	id, err := d.liveIdentity()
+	return b, m, path, id.chip(), err
+}
+
+// loadGate requires a verified full backup of THIS chip for a change.
 func (d *device) loadGate(a map[string]any) ([]byte, map[string]any, error) {
-	path, _ := a["backup"].(string)
-	if path == "" {
-		return nil, nil, status.Error(codes.PermissionDenied, "refusing to modify flash without a verified full backup of this chip: take one with FlashProgramming.backup and pass backup=<path of the .bin>")
-	}
-	b, m, err := loadBackup(path)
+	b, m, path, live, err := d.openBackup(a)
 	if err != nil {
-		return nil, nil, status.Errorf(codes.FailedPrecondition, "backup %s: %v", path, err)
+		return nil, nil, err
 	}
-	id := d.identity()
-	if m.Family != id.Family || m.ChipID != id.ChipID || m.ICEPick != id.ICEPick || m.UserID != id.UserID || m.IEEE != id.IEEE ||
-		m.FlashBase != id.FlashBase || m.SizeBytes != id.SizeBytes {
-		return nil, nil, status.Errorf(codes.FailedPrecondition, "backup %s is of another chip (%s %s IEEE %s, %d bytes) than the connected one (%s %s IEEE %s, %d bytes)",
-			path, m.Chip, m.ICEPick, m.IEEE, m.SizeBytes, id.Chip, id.ICEPick, id.IEEE, id.SizeBytes)
-	}
-	return b, map[string]any{"path": path, "sha256": m.SHA256, "crc32": m.CRC32, "ieee": m.IEEE, "chip_matches": true}, nil
+	err = m.ForChange(path, live, func() (bool, error) {
+		crc, err := d.cl.CRC32(d.chip.FlashBase, len(b))
+		return crcHex(crc) == m.CRC32, err
+	})
+	return b, m.summary(path), err
 }
 
 func (d *device) needWritable() error {
@@ -423,7 +429,7 @@ func (d *device) flashProgram(a map[string]any) (map[string]any, error) {
 	return res, nil
 }
 
-func (d *device) flashRestore(a map[string]any) (map[string]any, error) {
+func (d *device) flashRestore(a map[string]any) (_ map[string]any, err error) {
 	bpath, err := progarg.BackupPath(a)
 	if err != nil {
 		return nil, argErr(err)
@@ -445,10 +451,15 @@ func (d *device) flashRestore(a map[string]any) (map[string]any, error) {
 			return nil, err
 		}
 	}
-	b, bk, err := d.loadGate(a)
+	b, m, path, live, err := d.openBackup(a)
 	if err != nil {
 		return nil, err
 	}
+	clone, err := m.ForRestore(path, live, a, false)
+	if err != nil {
+		return nil, err
+	}
+	bk := m.summary(path)
 	t0 := time.Now()
 	p, err := d.plan(d.chip.FlashBase, b)
 	if err != nil {
@@ -463,6 +474,12 @@ func (d *device) flashRestore(a map[string]any) (map[string]any, error) {
 	if err := configGate(a, p); err != nil {
 		return nil, err
 	}
+	own, err := flashbackup.Receive(clone, func() (map[string]any, error) { return d.flashBackup(map[string]any{}) })
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = own.Wrap(err) }()
+	own.Report(res)
 	if err := d.execute(p); err != nil {
 		return nil, fmt.Errorf("restore: %w (the flash may be partially restored)", err)
 	}

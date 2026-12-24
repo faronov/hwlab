@@ -194,6 +194,13 @@ func (d *Device) Flash() []byte {
 	return append([]byte(nil), d.flash...)
 }
 
+// SetUID makes this another chip.
+func (d *Device) SetUID(uid uint64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	binary.LittleEndian.PutUint64(d.otp[0x580:], uid)
+}
+
 // SetFlash changes flash behind the host's back (tests).
 func (d *Device) SetFlash(addr uint32, b []byte) {
 	d.mu.Lock()

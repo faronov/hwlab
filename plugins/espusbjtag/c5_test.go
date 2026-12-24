@@ -23,6 +23,9 @@ func simConfigFlashC5() (sim.Config, *esp.SimFlash, *rvsim.Target, map[uint32]ma
 	regs := map[uint32]map[uint32]uint32{}
 	dev := func(base uint32) rvsim.Device {
 		m := map[uint32]uint32{}
+		if base == 0x600B0800 || base == 0x600B4800 {
+			m[0x44], m[0x48] = 0x00000042, 0xFFFE0200 // factory MAC 02:00:00:00:00:42
+		}
 		regs[base] = m
 		return rvsim.Device{Base: base, Size: 0x100, Read: func(o uint32) uint32 { return m[o] }, Write: func(o, v uint32) { m[o] = v }}
 	}

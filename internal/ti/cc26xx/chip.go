@@ -172,13 +172,21 @@ func Identify(m Memory) (*Chip, error) {
 	if ch.FlashBytes == 0 {
 		return nil, fmt.Errorf("FLASH_SIZE reads 0x%08x: no flash size", fs)
 	}
-	mac, err := m.Read(RegMAC154, 8, nil)
-	if err != nil {
-		return nil, fmt.Errorf("FCFG1 MAC_15_4: %w", err)
+	if ch.IEEE, err = ReadIEEE(m); err != nil {
+		return nil, err
 	}
-	copy(ch.IEEE[:], Reverse(mac))
 	ch.ConfigAddr = uint32(ch.FlashBytes - CCFGLen)
 	return ch, nil
+}
+
+// ReadIEEE reads the factory address.
+func ReadIEEE(m Memory) (ieee [8]byte, err error) {
+	mac, err := m.Read(RegMAC154, 8, nil)
+	if err != nil {
+		return ieee, fmt.Errorf("FCFG1 MAC_15_4: %w", err)
+	}
+	copy(ieee[:], Reverse(mac))
+	return ieee, nil
 }
 
 // CCFG field offsets from the start of the 88-byte CCFG.

@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/faronov/hwlab/internal/flashbackup"
 	"github.com/faronov/hwlab/internal/ownedtemp"
 	"github.com/faronov/hwlab/internal/progarg"
 	"os"
@@ -295,8 +296,13 @@ func (fc *flashCtx) backupGate(ctx context.Context, args map[string]any, addr ui
 		return nil, status.Errorf(codes.FailedPrecondition, "backup %s has no manifest (%s.json): only backups written by FlashProgramming.backup are accepted", path, path)
 	case m.SHA256 != m.SecondRead:
 		return nil, status.Errorf(codes.FailedPrecondition, "backup %s: the manifest does not record two identical reads", path)
-	case m.Flash.JEDEC != fc.info.JEDEC || len(b) != fc.info.SizeBytes:
-		return nil, status.Errorf(codes.FailedPrecondition, "backup %s is of another flash (JEDEC %s, %d bytes) than the connected one (JEDEC %s, %d bytes)", path, m.Flash.JEDEC, len(b), fc.info.JEDEC, fc.info.SizeBytes)
+	}
+	live, err := esp.Identity(ctx, fc.bus, fc.chip, fc.info)
+	if err != nil {
+		return nil, err
+	}
+	if err := m.ForChange(path, live, nil); err != nil {
+		return nil, err
 	}
 	start, span := esp.RoundSectors(addr, n)
 	cur, err := fc.f.Read(ctx, start, span)
@@ -544,34 +550,40 @@ func (s *session) flashBackup(ctx context.Context, args map[string]any) (map[str
 	if err != nil {
 		return nil, err
 	}
-	if dir == "" {
-		dir = s.defaultDir()
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, argErr(err)
-	}
 	var res map[string]any
-	err = s.flashSession(ctx, args, false, func(fc *flashCtx) error {
-		m, path, err := fc.f.Backup(ctx, dir, s.entry.Dev.Serial, fc.info, nil)
-		if err != nil {
-			return err
-		}
-		mm, err := toMap(m)
-		if err != nil {
-			return err
-		}
-		res = map[string]any{
-			"backup_path": path, "manifest_path": path + ".json", "size_bytes": float64(m.SizeBytes), "sha256": m.SHA256,
-			"second_read_sha256": m.SecondRead, "reads_identical": m.SHA256 == m.SecondRead, "read_seconds": m.ReadSeconds,
-			"jedec_id": m.Flash.JEDEC, "manifest": mm,
-			"note": "the backup is a LOCAL artifact (mode 0600) and contains the device's full firmware and data; never commit or publish it",
-		}
-		return nil
+	err = s.flashSession(ctx, args, false, func(fc *flashCtx) (err error) {
+		res, err = s.takeBackup(ctx, fc, dir)
+		return err
 	})
 	if err != nil {
 		return nil, flashErr(err)
 	}
 	return s.mark(res, true), nil
+}
+
+// takeBackup stores a backup within a running flash session.
+func (s *session) takeBackup(ctx context.Context, fc *flashCtx, dir string) (map[string]any, error) {
+	if dir == "" {
+		dir = s.defaultDir()
+	}
+	live, err := esp.Identity(ctx, fc.bus, fc.chip, fc.info)
+	if err != nil {
+		return nil, err
+	}
+	m, path, err := fc.f.Backup(ctx, dir, s.entry.Dev.Serial, live, fc.info, nil)
+	if err != nil {
+		return nil, err
+	}
+	mm, err := toMap(m)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"path": path, "backup_path": path, "manifest_path": path + ".json", "size_bytes": float64(m.SizeBytes), "sha256": m.SHA256,
+		"second_read_sha256": m.SecondRead, "reads_identical": m.SHA256 == m.SecondRead, "read_seconds": m.ReadSeconds,
+		"jedec_id": m.Flash.JEDEC, "manifest": mm,
+		"note": "the backup is a LOCAL artifact (mode 0600) and contains the device's full firmware and data; never commit or publish it",
+	}, nil
 }
 
 // ---- verify ----
@@ -911,17 +923,25 @@ func (s *session) flashRestore(ctx context.Context, args map[string]any) (map[st
 		return nil, status.Errorf(codes.FailedPrecondition, "backup %s is not a verified backup (manifest missing or without two identical reads)", path)
 	}
 	var res map[string]any
-	err = s.flashSession(ctx, args, true, func(fc *flashCtx) error {
-		if m.Flash.JEDEC != fc.info.JEDEC || len(b) != fc.info.SizeBytes {
-			return status.Errorf(codes.FailedPrecondition, "backup is of another flash (JEDEC %s, %d bytes), connected is JEDEC %s, %d bytes", m.Flash.JEDEC, len(b), fc.info.JEDEC, fc.info.SizeBytes)
+	err = s.flashSession(ctx, args, true, func(fc *flashCtx) (err error) {
+		live, err := esp.Identity(ctx, fc.bus, fc.chip, fc.info)
+		if err != nil {
+			return err
 		}
-		if m.USBSerial != "" && m.USBSerial != s.entry.Dev.Serial {
-			if ok, _ := boolArg(args, "allow_other_device", false); !ok {
-				return status.Errorf(codes.FailedPrecondition, "the backup was taken from another device (USB serial differs); pass allow_other_device=true to restore it here anyway")
-			}
+		clone, err := m.ForRestore(path, live, args, true)
+		if err != nil {
+			return err
 		}
 		if _, err := fc.protectedGate(args, 0, len(b)); err != nil {
 			return err
+		}
+		own, err := flashbackup.Receive(clone, func() (map[string]any, error) { return s.takeBackup(ctx, fc, "") })
+		if err != nil {
+			return err
+		}
+		defer func() { err = own.Wrap(err) }()
+		if m.Chip.Kind == "" { // then clone is true
+			own.Note = "the backup is of an earlier version and holds no bootloader image: the MCU family it is of is not known"
 		}
 		start := time.Now()
 		rep, err := fc.f.WriteRegion(ctx, 0, b, nil)
@@ -941,6 +961,7 @@ func (s *session) flashRestore(ctx context.Context, args map[string]any) (map[st
 		rep2, _ := toMap(rep)
 		res = map[string]any{"path": path, "size_bytes": float64(len(b)), "sha256": m.SHA256, "flash_sha256_after": hex.EncodeToString(h.Sum(nil)), "verified": true,
 			"write_report": rep2, "elapsed_ms": float64(took.Milliseconds())}
+		own.Report(res)
 		return nil
 	})
 	if err != nil {

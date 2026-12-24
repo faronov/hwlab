@@ -103,7 +103,7 @@ func TestCC23xxFlashPermissionsAreDeviceLevel(t *testing.T) {
 func TestCC23xxEraseRestoreThroughPlugin(t *testing.T) {
 	p, _ := ccPlugin(t)
 	dir := t.TempDir()
-	openSim(t, p, map[string]any{"allow_flash": true, "allow_erase": true, "allow_chip_erase": true})
+	openSim(t, p, map[string]any{"allow_flash": true, "allow_erase": true, "allow_chip_erase": true, "allow_ccfg_write": true})
 	bk := mustInvoke(t, p, "FlashProgramming", "backup", map[string]any{"dir": dir})["path"].(string)
 	if _, err := os.Stat(bk + ".json"); err != nil {
 		t.Fatal(err)
@@ -115,7 +115,7 @@ func TestCC23xxEraseRestoreThroughPlugin(t *testing.T) {
 	// An erased device cannot run: SACI refuses to exit without a CCFG.
 	_, err := invoke(t, p, SimID, "DebugProbe", "halt", nil)
 	wantErr(t, err, codes.FailedPrecondition, "CCFG_INVALID")
-	r = mustInvoke(t, p, "FlashProgramming", "restore", map[string]any{"path": bk, "confirm": service.TokRestore, "reset": "run"})
+	r = mustInvoke(t, p, "FlashProgramming", "restore", map[string]any{"path": bk, "confirm": service.TokRestore, "security_ack": service.TokSecurity, "reset": "run"})
 	if r["restored"] != true {
 		t.Fatalf("%v", r)
 	}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"reflect"
 	"strconv"
 	"strings"
@@ -228,8 +229,38 @@ func CheckDeclared(capability, method, schema string, args map[string]any) error
 	return nil
 }
 
+// IsBackup reports a file with the manifest of an hwlab backup next to it.
+func IsBackup(path string) bool {
+	b, err := os.ReadFile(path + ".json")
+	if path == "" || err != nil {
+		return false
+	}
+	var m struct {
+		Format string `json:"format"`
+	}
+	return json.Unmarshal(b, &m) == nil && strings.HasPrefix(m.Format, "hwlab-") && strings.Contains(m.Format, "-flash-backup/")
+}
+
+// notABackup refuses a backup as an image: program does not ask which chip it
+// is of, restore does.
+func notABackup(path any) error {
+	p, _ := path.(string)
+	if !IsBackup(p) {
+		return nil
+	}
+	return fmt.Errorf("%s is a backup (its manifest is next to it) and program does not check which chip it is of: use FlashProgramming.restore", p)
+}
+
 // CheckCall is CheckDeclared with the schema looked up in a plugin's methods.
+// It also refuses a backup as the image of a program call.
 func CheckCall(methods []*pluginv1.MethodSpec, capability, method string, args map[string]any) error {
+	// The PHY62xx loader of the J-Link plugin has no restore and judges a
+	// backup itself.
+	if capability == "FlashProgramming" && method == "program" && args["flash_loader"] == nil {
+		if err := notABackup(args["path"]); err != nil {
+			return err
+		}
+	}
 	for _, m := range methods {
 		if m.GetCapability() == capability && m.GetName() == method {
 			return CheckDeclared(capability, method, m.GetArgsSchemaJson(), args)

@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/faronov/hwlab/internal/flashbackup"
 	"github.com/faronov/hwlab/internal/ownedtemp"
 	"github.com/faronov/hwlab/internal/progarg"
 )
@@ -244,6 +245,21 @@ func (p *Plugin) programPHY62xx(ctx context.Context, id string, t Target, path s
 		return nil, status.Errorf(codes.InvalidArgument, "image 0x%X..0x%X exceeds the %d KiB flash (JEDEC %06X)",
 			off, uint64(off)+uint64(len(padded)), size>>10, jedec)
 	}
+	// This loader has no restore: programming a backup is the way back, and is
+	// judged like one. backup= is mandatory, so the connected chip is saved.
+	restore := progarg.IsBackup(path)
+	if restore {
+		_, m, err := loadBackup(path)
+		if err != nil {
+			return nil, status.Errorf(codes.FailedPrecondition, "backup %s: %v", path, err)
+		}
+		if off != 0 {
+			return nil, status.Errorf(codes.InvalidArgument, "%s is a backup of the whole flash: it goes to address 0x0", path)
+		}
+		if _, err := m.ForRestore(path, phyChip(jedec, size), args, true); err != nil {
+			return nil, err
+		}
+	}
 	dir, err := ownedtemp.New("hwlab-phy62xx-")
 	if err != nil {
 		return nil, err
@@ -257,6 +273,11 @@ func (p *Plugin) programPHY62xx(ctx context.Context, id string, t Target, path s
 		return nil, err
 	}
 	res["backup"] = bk
+	if restore {
+		own := &flashbackup.Receiver{Path: fmt.Sprint(bk["path"])}
+		own.Report(res)
+		defer func() { err = own.Wrap(err) }()
+	}
 	for i := 0; i < len(padded); i += phySectorsPerSession * phySector {
 		end := min(i+phySectorsPerSession*phySector, len(padded))
 		script, calls := phySessionScript(off+uint32(i), padded[i:end])
@@ -298,6 +319,12 @@ func (p *Plugin) programPHY62xx(ctx context.Context, id string, t Target, path s
 // generic "Cortex-M0").
 const phyDevice = "PHY62xx"
 
+// phyChip identifies a PHY62xx by its flash: the loader reads no unique id.
+func phyChip(jedec, size uint32) flashbackup.Chip {
+	m := manifest{Device: phyDevice, FlashBase: hexAddr(phyFlashBase), FlashJEDEC: fmt.Sprintf("%06X", jedec)}
+	return m.oldChip(int(size), "the PHY62xx loader reads no unique id")
+}
+
 // phyBackupGate makes sure a verified backup of the whole flash exists before
 // it is modified: a backup path that does not exist yet gets two full reads
 // that must be identical; an existing backup (with its manifest) must still
@@ -328,8 +355,9 @@ func (p *Plugin) phyBackupGate(ctx context.Context, id string, t Target, dir *ow
 		if m.SHA256 != m.SecondRead {
 			return nil, status.Errorf(codes.DataLoss, "the two full-flash reads differ (%s vs %s): no backup was stored and nothing was written", m.SHA256, m.SecondRead)
 		}
-		if err := writeBackup(path, reads[0], m); err != nil {
-			return nil, err
+		set := flashbackup.Set{Chip: phyChip(jedec, size), Regions: []flashbackup.Region{{Name: "flash", Data: reads[0], SecondRead: m.SecondRead}}}
+		if err := set.PublishAs(path, &m); err != nil {
+			return nil, fmt.Errorf("%w; nothing was written", err)
 		}
 		return map[string]any{"path": path, "manifest": path + ".json", "sha256": m.SHA256, "identical_reads": true, "fresh": true, "size_bytes": float64(size)}, nil
 	} else if err != nil {
@@ -339,8 +367,8 @@ func (p *Plugin) phyBackupGate(ctx context.Context, id string, t Target, dir *ow
 	if err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "backup %s: %v", path, err)
 	}
-	if m.Device != phyDevice || m.FlashBase != hexAddr(phyFlashBase) || len(b) != int(size) || (m.FlashJEDEC != "" && m.FlashJEDEC != jedecHex) {
-		return nil, status.Errorf(codes.FailedPrecondition, "backup %s is of another flash (%s, %d bytes, JEDEC %s) than this PHY62xx (%d bytes, JEDEC %s)", path, m.Device, len(b), m.FlashJEDEC, size, jedecHex)
+	if err := m.ForChange(path, phyChip(jedec, size), nil); err != nil {
+		return nil, err
 	}
 	cur := dir.File("current.bin")
 	if err := p.phyRead(ctx, id, t, cur, off, uint32(n)); err != nil {

@@ -4,17 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/faronov/hwlab/internal/flashbackup"
 	"github.com/faronov/hwlab/internal/progarg"
 	"github.com/faronov/hwlab/plugins/jn516x/jnbl"
 )
@@ -49,6 +48,7 @@ type backupManifest struct {
 	Port        string  `json:"port,omitempty"`
 	ReadSeconds float64 `json:"read_seconds"`
 	Warning     string  `json:"warning"`
+	flashbackup.Meta
 }
 
 func defaultBackupDir() string { return filepath.Join(hwlabHome(), "artifacts", "jn516x-flash") }
@@ -57,6 +57,23 @@ func (d *device) identity() backupManifest {
 	c := d.chip
 	return backupManifest{Chip: c.Name, ChipID: hex32(c.ChipID), Bootloader: hex32(c.Bootloader), FirmwareID: hex32(c.FirmwareID),
 		FactoryMAC: jnbl.MACString(c.FactoryMAC), CustomerMAC: jnbl.MACString(c.CustomerMAC), SizeBytes: c.FlashBytes}
+}
+
+func (m *backupManifest) chip() flashbackup.Chip {
+	return flashbackup.Chip{Kind: "JN516x " + m.ChipID, Geometry: fmt.Sprintf("%d bytes", m.SizeBytes), UID: m.FactoryMAC, Source: "factory MAC"}
+}
+
+// liveIdentity reads the factory MAC again: another chip may answer on the
+// port than the one the session was opened with.
+func (d *device) liveIdentity() (backupManifest, error) {
+	b, err := d.cl.ReadChunk(jnbl.SpaceRAM, jnbl.AddrFactoryMAC, 8)
+	if err != nil {
+		return backupManifest{}, fmt.Errorf("factory MAC: %w", err)
+	}
+	if !bytes.Equal(b, d.chip.FactoryMAC[:]) {
+		return backupManifest{}, status.Errorf(codes.FailedPrecondition, "the chip on this port is now %X, not %s: open the device again", b, jnbl.MACString(d.chip.FactoryMAC))
+	}
+	return d.identity(), nil
 }
 
 // indexWords reads the documented index-sector words (IP2111 config, ATE
@@ -72,18 +89,6 @@ func (d *device) indexWords() string {
 		return ""
 	}
 	return "01001400:" + hex.EncodeToString(a) + " 01001500:" + hex.EncodeToString(b)
-}
-
-// writeArtifact stores b as dir/name unless an identical file is there.
-func writeArtifact(dir, name string, b []byte) (string, bool, error) {
-	final := filepath.Join(dir, name)
-	if old, err := os.ReadFile(final); err == nil {
-		if shaHex(old) != shaHex(b) {
-			return "", false, status.Errorf(codes.AlreadyExists, "%s exists with different content: refusing to overwrite it", final)
-		}
-		return final, true, nil
-	}
-	return final, false, os.WriteFile(final, b, 0o600)
 }
 
 // flashBackup reads the whole flash (and the EEPROM) twice; all reads must
@@ -113,6 +118,10 @@ func (d *device) flashBackup(a map[string]any) (map[string]any, error) {
 	if dir == "" {
 		dir = defaultBackupDir()
 	}
+	m, err := d.liveIdentity()
+	if err != nil {
+		return nil, err
+	}
 	t0 := time.Now()
 	first, err := d.cl.Read(jnbl.SpaceFlash, 0, c.FlashBytes, nil)
 	if err != nil {
@@ -122,7 +131,6 @@ func (d *device) flashBackup(a map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("second read: %w", err)
 	}
-	m := d.identity()
 	m.Format, m.SHA256, m.SecondRead, m.Port, m.Warning = backupFormat, shaHex(first), shaHex(second), d.entry.Port, zigbeeWarn
 	if m.SHA256 != m.SecondRead {
 		return nil, status.Errorf(codes.DataLoss, "full-flash reads disagree (read 1 %s, read 2 %s): no backup was stored; lower baud", m.SHA256, m.SecondRead)
@@ -159,33 +167,24 @@ func (d *device) flashBackup(a map[string]any) (map[string]any, error) {
 		}
 	}
 	m.ReadSeconds = time.Since(t0).Seconds()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	mac := strings.ToLower(strings.ReplaceAll(m.FactoryMAC, ":", ""))
+	set := flashbackup.Set{Prefix: "jn516x-flash", Chip: m.chip(), Regions: []flashbackup.Region{{Name: "flash", Data: first, SecondRead: m.SecondRead}}}
 	if eep != nil {
-		m.EEPROMFile = fmt.Sprintf("jn516x-eeprom-%s-%s.bin", mac, m.EEPROMSHA[:12])
-		if _, _, err := writeArtifact(dir, m.EEPROMFile, eep); err != nil {
-			return nil, err
-		}
+		set.Regions = append(set.Regions, flashbackup.Region{Name: "eeprom", Suffix: ".eeprom", Data: eep, SecondRead: m.EEPROMRead2})
 	}
-	m.File = fmt.Sprintf("jn516x-flash-%s-%s.bin", mac, m.SHA256[:12])
+	if m.IndexWords != "" {
+		// Settings and MACs are one-time programmable: a changed customer
+		// MAC is another state of the chip.
+		set.Regions = append(set.Regions, flashbackup.Region{Name: "index sector words (hex)", Suffix: ".index", Data: []byte(m.IndexWords), SecondRead: shaHex([]byte(d.indexWords()))})
+	}
 	if eep != nil {
-		m.File = fmt.Sprintf("jn516x-flash-%s-%s-%s.bin", mac, m.SHA256[:12], m.EEPROMSHA[:8])
+		m.EEPROMFile = set.Name() + ".eeprom"
 	}
-	final, reused, err := writeArtifact(dir, m.File, first)
+	path, reused, err := set.Publish(dir, &m)
 	if err != nil {
 		return nil, err
 	}
-	if !reused {
-		m.CreatedUTC = time.Now().UTC().Format(time.RFC3339)
-		mb, _ := json.MarshalIndent(m, "", "  ")
-		if err := os.WriteFile(final+".json", append(mb, '\n'), 0o600); err != nil {
-			return nil, err
-		}
-	}
 	res := map[string]any{
-		"path": final, "manifest": final + ".json", "size_bytes": float64(len(first)), "sha256": m.SHA256, "second_read_sha256": m.SecondRead,
+		"path": path, "manifest": path + ".json", "size_bytes": float64(len(first)), "sha256": m.SHA256, "second_read_sha256": m.SecondRead,
 		"identical_reads": true, "read_seconds": m.ReadSeconds, "chip": c.Name, "factory_mac": m.FactoryMAC, "already_present": reused,
 		"eeprom_included": eep != nil, "note": "local artifact: it holds the complete firmware and the chip's network state, never commit it; " + zigbeeWarn,
 	}
@@ -205,25 +204,23 @@ type backup struct {
 }
 
 func loadBackup(path string) (*backup, error) {
-	b, err := os.ReadFile(path)
+	bk := &backup{path: path}
+	data, _, err := flashbackup.Load(path, &bk.m)
 	if err != nil {
 		return nil, err
 	}
-	mb, err := os.ReadFile(path + ".json")
-	if err != nil {
-		return nil, fmt.Errorf("no manifest %s.json: only backups written by FlashProgramming.backup are accepted", path)
-	}
-	bk := &backup{path: path, flash: b}
-	if err := json.Unmarshal(mb, &bk.m); err != nil {
-		return nil, fmt.Errorf("manifest: %w", err)
-	}
-	m := bk.m
+	m := &bk.m
 	if m.Format != backupFormat {
 		return nil, fmt.Errorf("manifest format %q, want %q", m.Format, backupFormat)
 	}
-	if shaHex(b) != m.SHA256 || len(b) != m.SizeBytes || m.SHA256 != m.SecondRead {
-		return nil, fmt.Errorf("backup %s does not match the SHA-256/size in its manifest: refusing to use it", path)
+	bk.flash, bk.eeprom = data[""], data["eeprom"]
+	if m.Meta.Chip != nil {
+		return bk, nil
 	}
+	// A backup of an earlier version or of jn516x-tool: its own fields say
+	// which chip it is of and where the EEPROM copy is.
+	c := m.chip()
+	m.Meta.Chip = &c
 	if m.EEPROMFile != "" {
 		if filepath.Base(m.EEPROMFile) != m.EEPROMFile {
 			return nil, fmt.Errorf("manifest eeprom_file %q is not a plain file name", m.EEPROMFile)
@@ -240,26 +237,39 @@ func loadBackup(path string) (*backup, error) {
 	return bk, nil
 }
 
-// loadGate requires a verified full backup of THIS chip.
-func (d *device) loadGate(a map[string]any) (*backup, map[string]any, error) {
+func (bk *backup) summary() map[string]any {
+	sum := map[string]any{"path": bk.path, "sha256": bk.m.SHA256, "factory_mac": bk.m.FactoryMAC, "eeprom_included": bk.eeprom != nil}
+	if bk.eeprom == nil {
+		sum["eeprom_note"] = "this backup has no EEPROM (PDM) copy: " + bk.m.EEPROMSkip
+	}
+	return sum
+}
+
+// openBackup loads the backup named by the call and reads which chip is there.
+func (d *device) openBackup(a map[string]any) (*backup, flashbackup.Chip, error) {
 	path, _ := a["backup"].(string)
 	if path == "" {
-		return nil, nil, status.Error(codes.PermissionDenied, "refusing to modify flash without a verified full backup of this chip: take one with FlashProgramming.backup (flash and, with NXP's extension present, EEPROM) and pass backup=<path of the .bin>")
+		return nil, flashbackup.Chip{}, status.Error(codes.PermissionDenied, "refusing to modify flash without a verified full backup of this chip: take one with FlashProgramming.backup (flash and, with NXP's extension present, EEPROM) and pass backup=<path of the .bin>")
 	}
 	bk, err := loadBackup(path)
 	if err != nil {
-		return nil, nil, status.Errorf(codes.FailedPrecondition, "backup %s: %v", path, err)
+		return nil, flashbackup.Chip{}, status.Errorf(codes.FailedPrecondition, "backup %s: %v", path, err)
 	}
-	id, m := d.identity(), bk.m
-	if m.ChipID != id.ChipID || m.FactoryMAC != id.FactoryMAC || m.SizeBytes != id.SizeBytes {
-		return nil, nil, status.Errorf(codes.FailedPrecondition, "backup %s is of another chip (%s %s factory MAC %s, %d bytes) than the connected one (%s %s factory MAC %s, %d bytes)",
-			path, m.Chip, m.ChipID, m.FactoryMAC, m.SizeBytes, id.Chip, id.ChipID, id.FactoryMAC, id.SizeBytes)
+	id, err := d.liveIdentity()
+	return bk, id.chip(), err
+}
+
+// loadGate requires a verified full backup of THIS chip for a change.
+func (d *device) loadGate(a map[string]any) (*backup, map[string]any, error) {
+	bk, live, err := d.openBackup(a)
+	if err != nil {
+		return nil, nil, err
 	}
-	sum := map[string]any{"path": path, "sha256": m.SHA256, "factory_mac": m.FactoryMAC, "chip_matches": true, "eeprom_included": bk.eeprom != nil}
-	if bk.eeprom == nil {
-		sum["eeprom_note"] = "this backup has no EEPROM (PDM) copy: " + m.EEPROMSkip
-	}
-	return bk, sum, nil
+	err = bk.m.ForChange(bk.path, live, func() (bool, error) {
+		cur, err := d.cl.Read(jnbl.SpaceFlash, 0, len(bk.flash), nil)
+		return bytes.Equal(cur, bk.flash), err
+	})
+	return bk, bk.summary(), err
 }
 
 // sectorPlan is one sector to erase and rewrite with want.
@@ -589,15 +599,18 @@ func (d *device) writeEEPROM(e []byte) error {
 
 // eepromPreflight proves, before the first erase, that the EEPROM of a
 // restore can be written: its size fits, the extension is there and built for
-// this part and, with probe, the EEPROM answers through it.
+// this part and, with probe, the EEPROM answers through it. The extension stays
+// loaded in d.ext, so the restore cannot find another file after the erase.
 func (d *device) eepromPreflight(e []byte, probe bool) error {
 	if len(e) != d.chip.EEPROMBytes {
 		return status.Errorf(codes.FailedPrecondition, "the EEPROM copy has %d bytes, this %s has %d: nothing was changed", len(e), d.chip.Name, d.chip.EEPROMBytes)
 	}
 	if !d.chip.NativeEEPROM() {
-		if _, _, err := d.parsedExtension(); err != nil {
+		ext, b, err := d.parsedExtension()
+		if err != nil {
 			return fmt.Errorf("%w: nothing was changed", err)
 		}
+		d.ext, d.extBytes = ext, b
 	}
 	if !probe {
 		return nil
@@ -612,49 +625,60 @@ func (d *device) eepromPreflight(e []byte, probe bool) error {
 	return nil
 }
 
-// restoreBoth restores flash and EEPROM so that the application can start only
-// with both in place: the sector with the boot header is erased first and
-// written last, after the EEPROM. Interrupted anywhere in between the chip
-// starts its bootloader and the restore can be run again.
-func (d *device) restoreBoth(mode string, p *writePlan, bk *backup) error {
+// withHeader adds the sector of the boot header to a restore plan that changes
+// anything: it is always erased first and written last.
+func (p *writePlan) withHeader(flash []byte, eeprom bool) {
+	if len(p.sectors) > 0 && p.sectors[0].idx == 0 || len(p.sectors) == 0 && !eeprom {
+		return
+	}
+	p.sectors = append([]sectorPlan{{idx: 0, want: flash[:jnbl.SectorBytes]}}, p.sectors...)
+	p.unchanged--
+}
+
+// restore writes flash and, when given, the EEPROM so that the application can
+// start only with all of it in place: the sector with the boot header is
+// erased first and written last. Interrupted in between, the chip starts its
+// bootloader and the restore can be run again. p is nil for a chip erase.
+func (d *device) restore(p *writePlan, flash, eeprom []byte) error {
 	const head = jnbl.SectorBytes
-	if mode == "chip" {
+	if p != nil && len(p.sectors) == 0 {
+		return nil
+	}
+	if p == nil {
 		if err := d.cl.FlashErase(); err != nil {
-			return fmt.Errorf("flash erase: %w", err)
+			return fmt.Errorf("flash erase: %w (the flash may be erased)", err)
 		}
 	} else if err := d.cl.SectorErase(0); err != nil {
-		if jnbl.IsNotSupported(err) || errors.Is(err, jnbl.ErrTimeout) {
-			return errFirstSectorErase(0, err)
+		return errFirstSectorErase(0, err)
+	}
+	middle := func() error {
+		b, err := d.cl.Read(jnbl.SpaceFlash, 0, 64, nil)
+		if err != nil {
+			return fmt.Errorf("blank check: %w", err)
 		}
-		return err
-	}
-	b, err := d.cl.Read(jnbl.SpaceFlash, 0, 64, nil)
-	if err != nil {
-		return fmt.Errorf("blank check: %w", err)
-	}
-	if !jnbl.Blank(b) {
-		return status.Error(codes.DataLoss, "the boot header is not blank after the erase request")
-	}
-	if mode == "chip" {
-		// This mode is for bootloaders without SECTOR_ERASE.
-		if err := d.writeVerified(head, bk.flash[head:]); err != nil {
+		if !jnbl.Blank(b) {
+			return status.Error(codes.DataLoss, "the boot header is not blank after the erase request")
+		}
+		if p == nil { // for bootloaders without SECTOR_ERASE
+			err = d.writeVerified(head, flash[head:])
+		} else {
+			err = d.executeSectors(&writePlan{sectors: p.sectors[1:]})
+		}
+		if err != nil || eeprom == nil {
 			return err
 		}
-	} else {
-		rest := &writePlan{}
-		for _, s := range p.sectors {
-			if s.idx > 0 {
-				rest.sectors = append(rest.sectors, s)
-			}
+		if err := d.writeEEPROM(eeprom); err != nil {
+			return fmt.Errorf("EEPROM: %w", err)
 		}
-		if err := d.executeSectors(rest); err != nil {
-			return err
-		}
+		return nil
 	}
-	if err := d.writeEEPROM(bk.eeprom); err != nil {
-		return fmt.Errorf("EEPROM: %w", err)
+	if err := middle(); err != nil {
+		return fmt.Errorf("%w (the boot header is erased, so the chip starts only its bootloader: run the restore again)", err)
 	}
-	return d.writeVerified(0, bk.flash[:head])
+	if err := d.writeVerified(0, flash[:head]); err != nil {
+		return fmt.Errorf("%w (everything but the boot header is restored and verified; the header was being written, so the application may or may not start: run the restore again)", err)
+	}
+	return nil
 }
 
 // writeVerified writes erased flash, highest address first, and reads it back.
@@ -672,7 +696,7 @@ func (d *device) writeVerified(addr uint32, data []byte) error {
 	return nil
 }
 
-func (d *device) flashRestore(ctx context.Context, a map[string]any) (map[string]any, error) {
+func (d *device) flashRestore(ctx context.Context, a map[string]any) (_ map[string]any, err error) {
 	if err := d.needSupported(); err != nil {
 		return nil, err
 	}
@@ -709,44 +733,49 @@ func (d *device) flashRestore(ctx context.Context, a map[string]any) (map[string
 			}
 		}
 	}
-	bk, sum, err := d.loadGate(a)
+	bk, live, err := d.openBackup(a)
 	if err != nil {
 		return nil, err
 	}
-	if withEEPROM && bk.eeprom == nil {
-		return nil, status.Errorf(codes.FailedPrecondition, "include_eeprom=true but backup %s has no EEPROM copy (%s)", bk.path, bk.m.EEPROMSkip)
+	clone, err := bk.m.ForRestore(bk.path, live, a, false)
+	if err != nil {
+		return nil, err
 	}
+	var eeprom []byte
 	if withEEPROM {
-		if err := d.eepromPreflight(bk.eeprom, !dry); err != nil {
+		if eeprom = bk.eeprom; eeprom == nil {
+			return nil, status.Errorf(codes.FailedPrecondition, "include_eeprom=true but backup %s has no EEPROM copy (%s)", bk.path, bk.m.EEPROMSkip)
+		}
+		defer func() { d.ext, d.extBytes = nil, nil }()
+		if err := d.eepromPreflight(eeprom, !dry); err != nil {
 			return nil, err
 		}
 	}
 	t0 := time.Now()
-	res := map[string]any{"backup": sum, "warning": zigbeeWarn, "erase": mode, "include_eeprom": withEEPROM}
+	res := map[string]any{"backup": bk.summary(), "warning": zigbeeWarn, "erase": mode, "include_eeprom": withEEPROM}
 	var p *writePlan
 	if mode == "sectors" {
 		if p, err = d.planSectors(0, bk.flash); err != nil {
 			return nil, err
 		}
+		p.withHeader(bk.flash, withEEPROM)
 		p.report(res)
 	}
 	if dry {
 		res["dry_run"] = true
 		return res, nil
 	}
-	switch {
-	case withEEPROM:
-		if err := d.restoreBoth(mode, p, bk); err != nil {
-			return nil, fmt.Errorf("restore: %w (unless the restore finished, the boot header is erased and the chip starts only its bootloader: run the restore again)", err)
-		}
-		res["eeprom_matches_backup"] = true
-	case mode == "sectors":
-		err = d.executeSectors(p)
-	default:
-		err = d.executeChip(0, bk.flash)
-	}
+	own, err := flashbackup.Receive(clone, func() (map[string]any, error) { return d.flashBackup(map[string]any{}) })
 	if err != nil {
-		return nil, fmt.Errorf("restore: %w (the flash may be partially restored)", err)
+		return nil, err
+	}
+	defer func() { err = own.Wrap(err) }()
+	own.Report(res)
+	if err := d.restore(p, bk.flash, eeprom); err != nil {
+		return nil, fmt.Errorf("restore: %w", err)
+	}
+	if withEEPROM {
+		res["eeprom_matches_backup"] = true
 	}
 	res["flash_matches_backup"] = true
 	res["seconds"] = time.Since(t0).Seconds()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/faronov/hwlab/internal/flashbackup"
 	"github.com/faronov/hwlab/internal/riscv"
 )
 
@@ -83,3 +84,18 @@ func (s Security) CheckFlashWritable() error {
 	}
 	return nil
 }
+
+// Identity reads the factory MAC, the unique identity of the chip, from the
+// eFuse read registers RD_MAC_(SPI_)SYS_0/1. They follow the RD_REPEAT words
+// on every profiled chip (ESP-IDF efuse_reg.h: +0x30 and +0x44).
+func Identity(ctx context.Context, b Bus, c *Chip, info Info) (flashbackup.Chip, error) {
+	id := flashbackup.Chip{Kind: c.Name, Geometry: info.geometry(), Source: fmt.Sprintf("eFuse factory MAC (0x%08x)", c.EfuseRepeat0+0x14)}
+	r, err := b.BusBatch(ctx, []riscv.BusOp{{Kind: riscv.BusRead, Addr: c.EfuseRepeat0 + 0x14, Words: 2}})
+	if err != nil {
+		return id, fmt.Errorf("reading the %s: %w", id.Source, err)
+	}
+	id.UID = fmt.Sprintf("%04x%08x", r[0][1]&0xFFFF, r[0][0])
+	return id, nil
+}
+
+func (i Info) geometry() string { return fmt.Sprintf("jedec %s, %d bytes", i.JEDEC, i.SizeBytes) }

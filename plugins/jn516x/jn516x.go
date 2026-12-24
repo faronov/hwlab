@@ -399,6 +399,9 @@ type device struct {
 	waited  time.Duration
 	// extSHA is the SHA-256 of the last flash programmer extension run.
 	extSHA string
+	// ext is the extension a running restore has checked.
+	ext      *jnbl.Extension
+	extBytes []byte
 	// left is set once the chip was reset out of the bootloader.
 	left bool
 }

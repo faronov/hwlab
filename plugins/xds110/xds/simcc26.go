@@ -104,6 +104,9 @@ func NewSimCC26x2() *Sim {
 }
 
 // CC26Flash returns a copy of the simulated CC26x2 flash.
+// CC26IEEE is the factory address in FCFG1, lowest byte first.
+func (s *Sim) CC26IEEE() []byte { return s.core.Regions[2].Data[0x2F0:0x2F8] }
+
 func (s *Sim) CC26Flash() []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()

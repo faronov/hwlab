@@ -34,6 +34,7 @@ type Sim struct {
 	// Observations for tests.
 	Requests   int
 	FlashOps   []FlashOp
+	FlashUID   [FlashUIDBytes]byte
 	ResetLevel bool
 	// StuckPC models a core parked in a hardware stall (waiting for an
 	// interrupt): steps are accepted but retire nothing.
@@ -77,14 +78,15 @@ const SimFlashSize = 0x80000
 // they stay untouched.
 func NewSim() *Sim {
 	s := &Sim{
-		fw:      8,
-		swdiv:   5,
-		addrlen: 3,
-		swbuf:   DefaultSWBuf,
-		flash:   make([]byte, SimFlashSize),
-		mem:     map[uint32]byte{},
-		ctl:     cpuGo,
-		pc:      0x1000,
+		fw:       8,
+		swdiv:    5,
+		addrlen:  3,
+		swbuf:    DefaultSWBuf,
+		flash:    make([]byte, SimFlashSize),
+		mem:      map[uint32]byte{},
+		ctl:      cpuGo,
+		pc:       0x1000,
+		FlashUID: SimFlashUID,
 	}
 	for i := range s.flash {
 		s.flash[i] = 0xff
@@ -321,7 +323,7 @@ func (s *Sim) handle(r []byte) []byte {
 				d[i] = s.sr
 			}
 		case 0x4B:
-			copy(d[min(4, rd):], SimFlashUID[:])
+			copy(d[min(4, rd):], s.FlashUID[:])
 		}
 		return s.ok(cmd, uint16(rd), d)
 	}

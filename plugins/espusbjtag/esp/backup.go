@@ -1,16 +1,16 @@
 package esp
 
 import (
+	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"time"
+
+	"github.com/faronov/hwlab/internal/flashbackup"
 )
 
 var ErrBackupMismatch = errors.New("the two full-flash reads differ")
@@ -30,13 +30,12 @@ type Manifest struct {
 	TableNote   string      `json:"partition_table_note,omitempty"`
 	ReadSeconds float64     `json:"read_seconds"`
 	USBSerial   string      `json:"usb_serial,omitempty"` // local artifact only
+	flashbackup.Meta
 }
 
-// Backup reads the whole flash twice. The first pass is written to dir; the
-// second is only hashed. The files are kept only if both SHA-256 values are
-// identical; otherwise the partial file is renamed *.mismatch and an error is
-// returned. It never modifies the flash.
-func (f *Flash) Backup(ctx context.Context, dir, usbSerial string, info Info, prog Progress) (Manifest, string, error) {
+// Backup reads the whole flash twice and stores it in dir only if both reads
+// are identical. It never modifies the flash.
+func (f *Flash) Backup(ctx context.Context, dir, usbSerial string, chip flashbackup.Chip, info Info, prog Progress) (Manifest, string, error) {
 	m := Manifest{Format: "hwlab-esp-flash-backup/1", Flash: info, SizeBytes: info.SizeBytes, USBSerial: usbSerial}
 	if f.size != info.SizeBytes || info.SizeBytes <= 0 {
 		return m, "", fmt.Errorf("flash size not established")
@@ -44,50 +43,25 @@ func (f *Flash) Backup(ctx context.Context, dir, usbSerial string, info Info, pr
 	if err := f.Reachable(); err != nil {
 		return m, "", err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return m, "", err
-	}
-	tmp, err := os.CreateTemp(dir, "flash-backup-*.partial")
-	if err != nil {
-		return m, "", err
-	}
-	defer func() { _ = tmp.Close() }()
 	t0 := time.Now()
-	h1, err := f.Dump(ctx, 0, info.SizeBytes, tmp, prog)
+	first := bytes.NewBuffer(make([]byte, 0, info.SizeBytes))
+	h1, err := f.Dump(ctx, 0, info.SizeBytes, first, prog)
 	if err != nil {
-		_ = os.Remove(tmp.Name())
 		return m, "", fmt.Errorf("first read: %w", err)
 	}
 	h2, err := f.Dump(ctx, 0, info.SizeBytes, io.Discard, nil)
 	m.ReadSeconds = time.Since(t0).Seconds()
 	if err != nil {
-		_ = os.Remove(tmp.Name())
 		return m, "", fmt.Errorf("second read: %w", err)
 	}
 	m.SHA256, m.SecondRead = hex.EncodeToString(h1[:]), hex.EncodeToString(h2[:])
 	if h1 != h2 {
-		bad := tmp.Name() + ".mismatch"
-		_ = os.Rename(tmp.Name(), bad)
-		return m, bad, fmt.Errorf("%w: %s vs %s (kept %s for inspection; do NOT use it)", ErrBackupMismatch, m.SHA256, m.SecondRead, bad)
+		return m, "", fmt.Errorf("%w: %s vs %s: no backup was stored", ErrBackupMismatch, m.SHA256, m.SecondRead)
 	}
-	if err := tmp.Sync(); err != nil {
-		return m, "", err
-	}
-	m.File = fmt.Sprintf("esp-flash-%s-%dK-%s.bin", info.JEDEC, info.SizeBytes/1024, m.SHA256[:12])
-	final := filepath.Join(dir, m.File)
-	if err := os.Rename(tmp.Name(), final); err != nil {
-		return m, "", err
-	}
-	_ = os.Chmod(final, 0o600)
-	if b, err := os.ReadFile(final); err == nil {
-		m.fillLayout(b)
-	}
-	m.CreatedUTC = time.Now().UTC().Format(time.RFC3339)
-	mb, _ := json.MarshalIndent(m, "", "  ")
-	if err := os.WriteFile(final+".json", append(mb, '\n'), 0o600); err != nil {
-		return m, final, err
-	}
-	return m, final, nil
+	m.fillLayout(first.Bytes())
+	set := flashbackup.Set{Prefix: "esp-flash", Chip: chip, Regions: []flashbackup.Region{{Name: "flash", Data: first.Bytes(), SecondRead: m.SecondRead}}}
+	path, _, err := set.Publish(dir, &m)
+	return m, path, err
 }
 
 func (m *Manifest) fillLayout(b []byte) {
@@ -116,24 +90,46 @@ func (m *Manifest) fillLayout(b []byte) {
 	}
 }
 
-// LoadBackup reads a backup file and checks it against its manifest hash when
-// the manifest exists.
+// LoadBackup reads a backup file and checks it against its manifest. A file
+// without a manifest is returned as it is, with a nil manifest.
 func LoadBackup(path string) ([]byte, *Manifest, error) {
-	b, err := os.ReadFile(path)
+	if _, err := os.Stat(path + ".json"); errors.Is(err, os.ErrNotExist) {
+		b, err := os.ReadFile(path)
+		return b, nil, err
+	}
+	m := &Manifest{}
+	data, _, err := flashbackup.Load(path, m)
 	if err != nil {
 		return nil, nil, err
 	}
-	var m *Manifest
-	if mb, err := os.ReadFile(path + ".json"); err == nil {
-		var mm Manifest
-		if err := json.Unmarshal(mb, &mm); err != nil {
-			return nil, nil, fmt.Errorf("manifest: %w", err)
-		}
-		s := sha256.Sum256(b)
-		if hex.EncodeToString(s[:]) != mm.SHA256 {
-			return nil, nil, fmt.Errorf("backup %s does not match the SHA-256 in its manifest: refusing to use it", path)
-		}
-		m = &mm
+	if m.Chip == nil {
+		c := legacyChip(data[""], m.Flash)
+		m.Chip = &c
 	}
-	return b, m, nil
+	return data[""], m, nil
+}
+
+// legacyChip is what a backup of an earlier version says about its chip: the
+// family only if a bootloader image is where one of the profiled chips has it.
+// The USB serial number it may hold is no proof: boards share serials.
+func legacyChip(b []byte, info Info) flashbackup.Chip {
+	c := flashbackup.Chip{Geometry: info.geometry(), Source: "an earlier version did not record it"}
+	for _, p := range Chips {
+		off := int(p.BootloaderOffset)
+		if len(b) <= off+0x1000 {
+			continue
+		}
+		im, err := ParseImage(b[off:])
+		if err != nil {
+			continue
+		}
+		c.Kind = fmt.Sprintf("image chip id 0x%04x", im.ChipID)
+		for _, q := range Chips {
+			if q.ImageChipID == im.ChipID {
+				c.Kind = q.Name
+			}
+		}
+		break
+	}
+	return c
 }

@@ -10,6 +10,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -23,6 +24,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/faronov/hwlab/internal/flashbackup"
 	"github.com/faronov/hwlab/internal/progarg"
 	"github.com/faronov/hwlab/internal/ti/cc23xx"
 	"github.com/faronov/hwlab/internal/ti/cc23xx/ccfg"
@@ -38,7 +40,10 @@ const (
 	// TokSecurity acknowledges a CCFG change that alters boot, debug or
 	// programming permissions.
 	TokSecurity = "accept-ccfg-security-change"
-	TokSACI     = "enter-saci"
+	// RestoreErased restores a device after a chip erase (cmsisdap: the same).
+	RestoreErased = "hwlab target flash restore --plugin xds110 --device SERIAL --path BACKUP.bin --token " + TokRestore +
+		" --config allow_flash=true --config allow_erase=true --config allow_chip_erase=true --config allow_ccfg_write=true --arg security_ack=" + TokSecurity + " --yes"
+	TokSACI = "enter-saci"
 )
 
 const (
@@ -112,14 +117,14 @@ func Specs(devProps string) []*pluginv1.MethodSpec {
 			req(`"address","length"`, devProps+`,"address":{},"length":{"type":"number"},"path":{"type":"string"},"overwrite":{"type":"boolean"}`)),
 		sp(F, safe, "verify", "compare an image file with flash at address through the AHB-AP; any difference is an error",
 			`{"type":"object","required":["path"],`+progarg.LoadRequired+`,"properties":{`+devProps+`,"path":{"type":"string"},`+progarg.LoadProps+`}}`),
-		sp(F, confirm, "backup", "read the whole MAIN flash twice, require identical SHA-256, capture the CCFG, and store both (mode 0600) with a manifest in dir (default $HWLAB_HOME/artifacts/cc23xx-flash); never modifies the device. The artifact holds the complete firmware and the CCFG user record: keep it local",
+		sp(F, confirm, "backup", "read the whole MAIN flash and the CCFG twice, require identical SHA-256, and store both (mode 0600) with a manifest in dir (default $HWLAB_HOME/artifacts/cc23xx-flash); never modifies the device but RESTARTS it: the die id that ties the backup to this chip is only readable after a reset into SACI. The artifact holds the complete firmware and the CCFG user record: keep it local",
 			obj(devProps+`,"dir":{"type":"string"}`)),
 		sp(F, confirm, "erase", "SACI chip erase (there is no sector erase): needs allow_flash+allow_erase+allow_chip_erase, confirm=\"erase-entire-chip\" and backup=<verified full backup>. Erases MAIN and the CCFG; the device then refuses to boot until a CCFG is programmed (restore does that). retain (default 0) is the SACI retain mask of sectors kept by the first erase",
 			req(`"confirm","backup"`, devProps+`,"confirm":{"type":"string"},`+backupProp+`,"retain":{"type":"number","description":"sector retain mask, default 0 (nothing kept)"}`)),
-		sp(F, confirm, "program", "program an image at address: the whole chip is erased and re-created from the backup with the image merged over it, programmed sector by sector, verified with SACI CRC32 and the same CCFG is programmed and verified; needs allow_flash+allow_erase+allow_chip_erase, confirm=\"program-flash\", backup=<verified full backup that equals the flash now, or a blank device>. The CCFG is never changed",
-			`{"type":"object","required":["path","confirm","backup"],`+progarg.LoadRequired+`,"properties":{`+devProps+`,"path":{"type":"string"},`+progarg.LoadProps+`,"confirm":{"type":"string"},`+backupProp+`,`+resetProp+`}}`),
-		sp(F, confirm, "restore", "restore a verified full backup (MAIN + CCFG): chip erase, program, SACI verify of every sector and of the CCFG, reset; needs allow_flash+allow_erase+allow_chip_erase and confirm=\"restore-flash\". Works from an erased device waiting in SACI. A device that already matches the backup is left untouched",
-			req(`"path","confirm"`, devProps+`,"path":{"type":"string"},"confirm":{"type":"string"},`+resetProp)),
+		sp(F, confirm, "program", "program an image at address: the whole chip is erased and re-created from the backup with the image merged over it, programmed sector by sector, verified with SACI CRC32 and the same CCFG is programmed and verified; needs allow_flash+allow_erase+allow_chip_erase, confirm=\"program-flash\", backup=<verified full backup that equals the flash now, or a blank device>. A CCFG in the device is never changed; into an erased one the CCFG of the backup is written, which needs allow_ccfg_write and security_ack=\"accept-ccfg-security-change\" as restore does",
+			`{"type":"object","required":["path","confirm","backup"],`+progarg.LoadRequired+`,"properties":{`+devProps+`,"path":{"type":"string"},`+progarg.LoadProps+`,"confirm":{"type":"string"},"security_ack":{"type":"string"},`+backupProp+`,`+resetProp+`}}`),
+		sp(F, confirm, "restore", "restore a verified full backup (MAIN + CCFG): chip erase, program, SACI verify of every sector and of the CCFG, reset; needs allow_flash+allow_erase+allow_chip_erase and confirm=\"restore-flash\". A CCFG other than the one in the device needs allow_ccfg_write and, when it changes security (or the device is erased), security_ack=\"accept-ccfg-security-change\", as ccfg_program does. Works from an erased device waiting in SACI; its CCFG is gone, so the complete command then is: "+RestoreErased+". A backup of another chip is refused unless confirm_clone is given; hwlab then takes a backup of the connected one first. A device that already matches the backup is left untouched",
+			req(`"path","confirm"`, devProps+`,"path":{"type":"string"},"confirm":{"type":"string"},"security_ack":{"type":"string"},`+flashbackup.CloneProps+`,`+resetProp)),
 		sp(F, confirm, "ccfg_program", "replace the CCFG with an image (2048 bytes with valid CRC32s): DANGEROUS. Needs allow_ccfg_write+allow_flash+allow_erase+allow_chip_erase, confirm=\"program-ccfg\", backup, and security_ack=\"accept-ccfg-security-change\" when the diff changes permissions, debug authorization, boot vectors or undocumented fields. Refuses an image that forbids chip erase. dry_run=true only returns the diff",
 			req(`"path","backup"`, devProps+`,"path":{"type":"string"},"confirm":{"type":"string"},`+backupProp+`,"security_ack":{"type":"string"},"dry_run":{"type":"boolean"},`+resetProp)),
 	}
@@ -534,6 +539,7 @@ type Manifest struct {
 	Banks         int     `json:"banks"`
 	ReadSeconds   float64 `json:"read_seconds"`
 	ProbeSerial   string  `json:"probe_serial,omitempty"` // local artifact only
+	flashbackup.Meta
 }
 
 const manifestFormat = "hwlab-cc23xx-flash-backup/1"
@@ -548,48 +554,57 @@ type Backup struct {
 
 // LoadBackup reads a backup and checks its files against the manifest.
 func LoadBackup(path string) (*Backup, error) {
-	b, err := os.ReadFile(path)
+	b := &Backup{Path: path}
+	data, _, err := flashbackup.Load(path, &b.M)
 	if err != nil {
 		return nil, err
 	}
-	mb, err := os.ReadFile(path + ".json")
-	if err != nil {
-		return nil, fmt.Errorf("no manifest %s.json: only backups written by FlashProgramming.backup are accepted", path)
+	if b.M.Format != manifestFormat {
+		return nil, fmt.Errorf("manifest format %q is not %s", b.M.Format, manifestFormat)
 	}
-	var m Manifest
-	if err := json.Unmarshal(mb, &m); err != nil {
-		return nil, fmt.Errorf("manifest: %w", err)
+	b.Main, b.CCFG = data[""], data["ccfg"]
+	if b.M.Chip == nil { // written by an earlier version
+		c := b.M.chip()
+		b.M.Chip = &c
+		if b.CCFG, err = os.ReadFile(path + ".ccfg"); err != nil {
+			return nil, fmt.Errorf("no CCFG capture %s.ccfg: %w", path, err)
+		}
 	}
-	if m.Format != manifestFormat {
-		return nil, fmt.Errorf("manifest format %q is not %s", m.Format, manifestFormat)
-	}
-	if sha(b) != m.SHA256 || len(b) != m.SizeBytes || uint32(len(b)) != m.FlashBytes {
-		return nil, fmt.Errorf("backup %s does not match the SHA-256 or size in its manifest: refusing to use it", path)
-	}
-	if m.SHA256 != m.SecondRead {
-		return nil, errors.New("the manifest does not record two identical reads")
-	}
-	cb, err := os.ReadFile(path + ".ccfg")
-	if err != nil {
-		return nil, fmt.Errorf("no CCFG capture %s.ccfg: %w", path, err)
-	}
-	if sha(cb) != m.CCFGSHA256 {
+	if sha(b.CCFG) != b.M.CCFGSHA256 {
 		return nil, fmt.Errorf("the CCFG capture %s.ccfg does not match the manifest", path)
 	}
-	if len(b)%cc23xx.SectorSize != 0 || len(cb) != ccfg.Size {
+	if uint32(len(b.Main)) != b.M.FlashBytes || len(b.Main)%cc23xx.SectorSize != 0 || len(b.CCFG) != ccfg.Size {
 		return nil, errors.New("backup sizes are not whole sectors / a CCFG sector")
 	}
-	return &Backup{Main: b, CCFG: cb, M: m, Path: path}, nil
+	return b, nil
 }
 
-func (e *Env) flashBackup(ctx context.Context, a map[string]any) (map[string]any, error) {
-	dir, err := strArg(a, "dir")
+// chip is the identity a manifest describes, without the die id.
+func (m *Manifest) chip() flashbackup.Chip {
+	return flashbackup.Chip{Kind: "CC23xx CFG-AP " + hex32(m.CfgAPDeviceID), Geometry: fmt.Sprintf("%d bytes, %d bank(s)", m.FlashBytes, m.Banks),
+		Source: "an earlier version did not record it"}
+}
+
+// withUID adds the fingerprint of the die id, read inside SACI.
+func withUID(ctx context.Context, tx *cc23xx.FlashTxn, c flashbackup.Chip) (flashbackup.Chip, error) {
+	c.Source = "SACI GET_DIE_ID (fingerprint)"
+	uid, err := tx.ChipUID(ctx)
 	if err != nil {
-		return nil, err
+		return c, fmt.Errorf("reading the die id: %w", err)
 	}
-	if dir == "" {
-		dir = e.dir()
-	}
+	c.UID = uid
+	return c, nil
+}
+
+// snapshot is the device as it was read twice through the AHB-AP.
+type snapshot struct {
+	main, ccfg []byte
+	ccfgSecond string
+	m          Manifest
+	field      uint16
+}
+
+func (e *Env) snapshot(ctx context.Context) (*snapshot, error) {
 	id, g, err := e.ahbIdentity(ctx)
 	if err != nil {
 		return nil, err
@@ -597,8 +612,8 @@ func (e *Env) flashBackup(ctx context.Context, a map[string]any) (map[string]any
 	if id.CCFG == nil || !id.CCFG.Valid {
 		return nil, &cc23xx.Error{Code: cc23xx.CodeCCFGInvalid, Msg: "the CCFG is not valid, so a restore could not program it back: no backup was taken"}
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
+	if id.CfgAPDeviceID == 0 {
+		return nil, &cc23xx.Error{Code: cc23xx.CodeSwdLost, Msg: "the CFG-AP device id could not be read and a restore would refuse the backup: no backup was taken, try again"}
 	}
 	t0 := time.Now()
 	first, err := e.S.ReadFlash(ctx, g, g.MainBase, int(g.MainBytes))
@@ -617,31 +632,58 @@ func (e *Env) flashBackup(ctx context.Context, a map[string]any) (map[string]any
 	if err != nil {
 		return nil, err
 	}
-	m := Manifest{Format: manifestFormat, SizeBytes: len(first), SHA256: sha(first), SecondRead: sha(second), CCFGSHA256: sha(c1),
+	s := &snapshot{main: first, ccfg: c1, ccfgSecond: sha(c2), field: id.DeviceIDField}
+	s.m = Manifest{Format: manifestFormat, SizeBytes: len(first), SHA256: sha(first), SecondRead: sha(second), CCFGSHA256: sha(c1),
 		CfgAPDeviceID: id.CfgAPDeviceID, DeviceID: id.DeviceID, PartIDRaw: id.PartID, FlashBytes: g.MainBytes, Banks: g.Banks,
 		ReadSeconds: time.Since(t0).Seconds(), ProbeSerial: e.Serial}
-	if m.SHA256 != m.SecondRead || m.CCFGSHA256 != sha(c2) {
-		return nil, status.Errorf(codes.DataLoss, "the two full-flash reads differ (%s vs %s): no backup was stored", m.SHA256, m.SecondRead)
+	if s.m.SHA256 != s.m.SecondRead || s.m.CCFGSHA256 != s.ccfgSecond {
+		return nil, status.Errorf(codes.DataLoss, "the two full-flash reads differ (%s vs %s): no backup was stored", s.m.SHA256, s.m.SecondRead)
 	}
-	m.File = fmt.Sprintf("cc23xx-flash-%04x-%dK-%s.bin", id.DeviceIDField, g.MainBytes/1024, m.SHA256[:12])
-	m.CCFGFile = m.File + ".ccfg"
-	final := filepath.Join(dir, m.File)
-	if err := os.WriteFile(final, first, 0o600); err != nil {
+	return s, nil
+}
+
+// publish stores the snapshot as a backup of the chip whose die id was read.
+func (s *snapshot) publish(dir string, chip flashbackup.Chip) (path string, reused bool, err error) {
+	set := flashbackup.Set{Prefix: fmt.Sprintf("cc23xx-flash-%04x-%dK", s.field, s.m.FlashBytes/1024), Chip: chip,
+		Regions: []flashbackup.Region{{Name: "main", Data: s.main, SecondRead: s.m.SecondRead}, {Name: "ccfg", Suffix: ".ccfg", Data: s.ccfg, SecondRead: s.ccfgSecond}}}
+	s.m.CCFGFile = set.Name() + ".ccfg"
+	return set.Publish(dir, &s.m)
+}
+
+func (e *Env) flashBackup(ctx context.Context, a map[string]any) (map[string]any, error) {
+	dir, err := strArg(a, "dir")
+	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(final+".ccfg", c1, 0o600); err != nil {
+	if dir == "" {
+		dir = e.dir()
+	}
+	snap, err := e.snapshot(ctx)
+	if err != nil {
 		return nil, err
 	}
-	m.CreatedUTC = time.Now().UTC().Format(time.RFC3339)
-	mb, _ := json.MarshalIndent(m, "", "  ")
-	if err := os.WriteFile(final+".json", append(mb, '\n'), 0o600); err != nil {
+	// The die id is only readable in SACI: reset into it and start again.
+	tx, err := e.S.BeginFlash(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("no backup was stored: resetting into SACI for the die id: %w", err)
+	}
+	chip, err := withUID(ctx, tx, snap.m.chip())
+	if _, rerr := tx.Finish(context.WithoutCancel(ctx), cc23xx.ExitRun); rerr != nil {
+		err = errors.Join(err, fmt.Errorf("the device did not start again after its die id was read: %w", rerr))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("no backup was stored: %w", err)
+	}
+	path, reused, err := snap.publish(dir, chip)
+	if err != nil {
 		return nil, err
 	}
+	m := snap.m
 	return map[string]any{
-		"path": final, "ccfg_path": final + ".ccfg", "manifest": final + ".json", "size_bytes": float64(len(first)),
+		"path": path, "ccfg_path": path + ".ccfg", "manifest": path + ".json", "already_present": reused, "size_bytes": float64(len(snap.main)),
 		"sha256": m.SHA256, "second_read_sha256": m.SecondRead, "ccfg_sha256": m.CCFGSHA256, "identical_reads": true,
-		"read_seconds": m.ReadSeconds,
-		"note":         "local artifact: it holds the complete firmware and the CCFG (user record, password hash); never commit or share it",
+		"read_seconds": m.ReadSeconds, "chip_uid": m.Chip.UID, "chip_uid_source": chip.Source, "restarted": true,
+		"note": "the device was reset into SACI to read its die id and then restarted: the application started again. Local artifact: it holds the complete firmware and the CCFG (user record, password hash); never commit or share it",
 	}, nil
 }
 
@@ -660,7 +702,7 @@ func (e *Env) needFlash() error {
 	return nil
 }
 
-func loadGate(a map[string]any, key string) (*Backup, error) {
+func openBackup(a map[string]any, key string) (*Backup, error) {
 	path, err := strArg(a, key)
 	if err != nil {
 		return nil, err
@@ -678,29 +720,49 @@ func loadGate(a map[string]any, key string) (*Backup, error) {
 	return b, nil
 }
 
-// geometryFor returns the geometry to use with a backup. With the AHB-AP open
-// it is read from the device and must equal the backup; in SACI it is derived
-// from the backup after the CFG-AP device id matched.
-func (e *Env) geometryFor(ctx context.Context, b *Backup) (cc23xx.Geometry, error) {
+// loadGate is openBackup for a call that erases: the backup must be one that
+// hwlab can put back afterwards.
+func loadGate(a map[string]any, key string) (*Backup, error) {
+	b, err := openBackup(a, key)
+	if err == nil {
+		err = comesBack(b.CCFG)
+	}
+	return b, err
+}
+
+// comesBack refuses a CCFG with which hwlab could not change the chip again:
+// every change verifies, erases and programs through SACI.
+func comesBack(img []byte) error {
+	info, err := ccfg.Parse(img)
+	if err != nil {
+		return argErr("%v", err)
+	}
+	p := info.Permissions
+	if !p.AllowChipErase.Allowed() || !p.AllowFlashProgram.Allowed() || !p.AllowFlashVerify.Allowed() {
+		return denied("refusing a CCFG that forbids chip erase, flash programming or flash verify (%s, %s, %s): hwlab could never change or recover the device again",
+			p.AllowChipErase, p.AllowFlashProgram, p.AllowFlashVerify)
+	}
+	return nil
+}
+
+// geometryFor returns the geometry to use with a backup of this type of
+// device. With the AHB-AP open it is read from the device; in SACI only the
+// CFG-AP is, and the rest is the backup's.
+func (e *Env) geometryFor(ctx context.Context, b *Backup) (cc23xx.Geometry, flashbackup.Chip, error) {
 	id, err := e.S.Identify(ctx)
 	if err != nil {
-		return cc23xx.Geometry{}, err
+		return cc23xx.Geometry{}, flashbackup.Chip{}, err
 	}
-	if id.CfgAPDeviceID != b.M.CfgAPDeviceID {
-		return cc23xx.Geometry{}, status.Errorf(codes.FailedPrecondition, "backup %s is of another device (CFG-AP device id %s, connected %s): refusing", b.Path, hex32(b.M.CfgAPDeviceID), hex32(id.CfgAPDeviceID))
-	}
+	live := Manifest{CfgAPDeviceID: id.CfgAPDeviceID, FlashBytes: b.M.FlashBytes, Banks: b.M.Banks}
+	g := cc23xx.Geometry{MainBase: cc23xx.FlashBase, MainBytes: b.M.FlashBytes, SectorSize: cc23xx.SectorSize,
+		Sectors: int(b.M.FlashBytes) / cc23xx.SectorSize, Banks: b.M.Banks, CCFGBase: ccfg.BaseAddr, CCFGBytes: ccfg.Size, Program: 16}
 	if id.Boot.AHB && !id.SACI {
-		g, err := id.Geometry()
-		if err != nil {
-			return g, err
+		if g, err = id.Geometry(); err != nil {
+			return g, flashbackup.Chip{}, err
 		}
-		if g.MainBytes != b.M.FlashBytes {
-			return g, status.Errorf(codes.FailedPrecondition, "backup %s is %d bytes, the device has %d bytes of flash", b.Path, b.M.FlashBytes, g.MainBytes)
-		}
-		return g, nil
+		live.FlashBytes, live.Banks = g.MainBytes, g.Banks
 	}
-	return cc23xx.Geometry{MainBase: cc23xx.FlashBase, MainBytes: b.M.FlashBytes, SectorSize: cc23xx.SectorSize,
-		Sectors: int(b.M.FlashBytes) / cc23xx.SectorSize, Banks: b.M.Banks, CCFGBase: ccfg.BaseAddr, CCFGBytes: ccfg.Size, Program: 16}, nil
+	return g, live.chip(), b.M.Fits(b.Path, live.chip())
 }
 
 // matchBackup tells (inside SACI) whether the device holds the backup, is
@@ -725,6 +787,88 @@ func matchBackup(ctx context.Context, tx *cc23xx.FlashTxn, g cc23xx.Geometry, b 
 	return "other", nil
 }
 
+// begin enters SACI and refuses a backup that is known to be of another chip.
+func (e *Env) begin(ctx context.Context, b *Backup, c flashbackup.Chip) (*cc23xx.FlashTxn, flashbackup.Chip, error) {
+	tx, err := e.S.BeginFlash(ctx)
+	if err != nil {
+		return nil, c, err
+	}
+	live, err := withUID(ctx, tx, c)
+	if err != nil {
+		return nil, c, err
+	}
+	// matchBackup compares the contents.
+	if err := b.M.ForChange(b.Path, live, nil); err != nil {
+		return nil, c, fmt.Errorf("%w. Nothing was erased; the device waits in SACI. Only FlashProgramming.restore with confirm_clone puts the backup of another chip here", err)
+	}
+	return tx, live, nil
+}
+
+// currentCCFG reads the CCFG while the AHB-AP is open; nil when it is not, or
+// when what is there is no valid CCFG.
+func (e *Env) currentCCFG(ctx context.Context) []byte {
+	if st, err := e.S.ReadBootStatus(ctx); err != nil || st.SACI || !st.AHB {
+		return nil
+	}
+	c, err := e.S.ReadCCFG(ctx)
+	if err != nil {
+		return nil
+	}
+	if info, err := ccfg.Parse(c); err != nil || !info.Valid {
+		return nil
+	}
+	return c
+}
+
+// ccfgGate authorises writing a CCFG the device does not hold now. Every path
+// that does so passes here: ccfg_program, restore and a program into an erased
+// device. cur is the device's CCFG, nil when it is erased or cannot be read;
+// the change then counts as security relevant, because nobody can tell.
+func (e *Env) ccfgGate(a map[string]any, cur, img []byte) (map[string]any, error) {
+	if bytes.Equal(cur, img) {
+		return nil, nil
+	}
+	info, err := ccfg.Parse(img)
+	if err != nil {
+		return nil, argErr("%v", err)
+	}
+	if !info.Valid {
+		return nil, &cc23xx.Error{Code: cc23xx.CodeCCFGInvalid, Msg: "the CRC32 fields of the new CCFG are not valid; hwlab does not repair or synthesise a CCFG"}
+	}
+	res, sec := map[string]any{}, true
+	why := "it differs from the one in the device in security-relevant fields (debug access, boot vectors, erase permissions or undocumented ones)"
+	if cur == nil {
+		why = "the device's own CCFG is erased or not readable, so nobody can compare the debug access, boot vectors and erase permissions of the new one with it"
+	} else {
+		changes, err := ccfg.Diff(cur, img)
+		if err != nil {
+			return nil, err
+		}
+		// The bytes differ: what Diff cannot name counts as security relevant.
+		sec = len(changes) == 0 || ccfg.Security(changes)
+		res["changes"] = toAny(changes)
+	}
+	res["security_relevant"] = sec
+	ack, err := strArg(a, "security_ack")
+	if err != nil {
+		return nil, err
+	}
+	// Every flag that is needed is named at once, whichever is missing.
+	switch acked := ack == TokSecurity; {
+	case e.Perm.CCFGWrite && (acked || !sec):
+		return res, nil
+	case sec:
+		missing := "allow_ccfg_write"
+		if e.Perm.CCFGWrite {
+			missing = "security_ack"
+		} else if !acked {
+			missing = "both"
+		}
+		return nil, denied("this writes a CCFG the device does not hold now: %s. A wrong CCFG can lock the device. It needs allow_ccfg_write=true in the device configuration and the argument security_ack=%q (missing: %s)", why, TokSecurity, missing)
+	}
+	return nil, denied("this writes a CCFG the device does not hold now, and a wrong CCFG can lock the device: it needs allow_ccfg_write=true in the device configuration. The change is not security relevant, so security_ack is not needed")
+}
+
 func resetMode(a map[string]any) (cc23xx.ExitMode, error) {
 	s, err := strArg(a, "reset")
 	if err != nil {
@@ -746,7 +890,7 @@ func partial(stage, backup string, err error) error {
 	if code == "" {
 		code = cc23xx.CodeFlashFailed
 	}
-	return status.Errorf(codes.DataLoss, "%s: %s failed: %v. The device is in SACI with erased or partly programmed flash and will not boot; restore it with FlashProgramming.restore path=%s", code, stage, err, backup)
+	return status.Errorf(codes.DataLoss, "%s: %s failed: %v. The device is in SACI with erased or partly programmed flash and will not boot; restore it with FlashProgramming.restore path=%s (its CCFG is erased: the restore needs allow_ccfg_write and security_ack=%q)", code, stage, err, backup, TokSecurity)
 }
 
 // reflash erases the chip and writes main and the CCFG, verified in the same
@@ -812,11 +956,11 @@ func (e *Env) flashErase(ctx context.Context, a map[string]any) (map[string]any,
 	if err != nil {
 		return nil, err
 	}
-	g, err := e.geometryFor(ctx, b)
+	g, live, err := e.geometryFor(ctx, b)
 	if err != nil {
 		return nil, err
 	}
-	tx, err := e.S.BeginFlash(ctx)
+	tx, _, err := e.begin(ctx, b, live)
 	if err != nil {
 		return nil, err
 	}
@@ -838,7 +982,7 @@ func (e *Env) flashErase(ctx context.Context, a map[string]any) (map[string]any,
 		"erased": true, "elapsed_ms": float64(time.Since(t0).Milliseconds()), "state": "saci", "retain_mask": retain,
 		"retain_policy": "SACI chip erase invalidates the CCFG, erases the MAIN sectors not in the retain mask, then erases the CCFG; a second chip erase after a reset also erases retained sectors",
 		"backup":        b.Path, "backup_sha256": b.M.SHA256,
-		"note": "the device waits in SACI with an invalid CCFG and will not boot until a CCFG is programmed and the device reset; FlashProgramming.restore or program does that",
+		"note": "the device waits in SACI with an invalid CCFG and will not boot until a CCFG is programmed and the device reset; FlashProgramming.restore or program does that and then needs allow_ccfg_write and security_ack=\"" + TokSecurity + "\"",
 	}, nil
 }
 
@@ -867,14 +1011,14 @@ func (e *Env) flashProgram(ctx context.Context, a map[string]any) (map[string]an
 	if err != nil {
 		return nil, err
 	}
-	g, err := e.geometryFor(ctx, b)
+	g, live, err := e.geometryFor(ctx, b)
 	if err != nil {
 		return nil, err
 	}
 	if uint64(addr) < uint64(g.MainBase) || uint64(addr)+uint64(len(img)) > uint64(g.MainBase)+uint64(g.MainBytes) {
 		return nil, status.Errorf(codes.OutOfRange, "image %s (%d bytes) at %s does not fit MAIN flash %s..%s; the CCFG is never written by program", path, len(img), hex32(addr), hex32(g.MainBase), hex32(g.MainBase+g.MainBytes))
 	}
-	tx, err := e.S.BeginFlash(ctx)
+	tx, live, err := e.begin(ctx, b, live)
 	if err != nil {
 		return nil, err
 	}
@@ -884,6 +1028,14 @@ func (e *Env) flashProgram(ctx context.Context, a map[string]any) (map[string]an
 	}
 	if state == "other" {
 		return nil, status.Errorf(codes.FailedPrecondition, "the backup %s does not match the flash and the flash is not blank: take a new backup. Nothing was erased", b.Path)
+	}
+	if state == "blank" {
+		if !b.M.Of(live) {
+			return nil, status.Errorf(codes.FailedPrecondition, "the device is erased and backup %s is not proven to be of it, so its CCFG is not written by program: use FlashProgramming.restore with confirm_clone. Nothing was changed", b.Path)
+		}
+		if _, err := e.ccfgGate(a, nil, b.CCFG); err != nil {
+			return nil, err
+		}
 	}
 	base := make([]byte, g.MainBytes)
 	for i := range base {
@@ -902,14 +1054,51 @@ func (e *Env) flashProgram(ctx context.Context, a map[string]any) (map[string]an
 		return nil, err
 	}
 	res["elapsed_ms"] = float64(time.Since(t0).Milliseconds())
-	res["ccfg_changed"] = false
+	res["ccfg_changed"] = state == "blank"
 	res["basis"] = "SACI has no sector erase: the chip was erased and MAIN re-created from the backup (or blank) with the image merged over it; every sector CRC32 and the CCFG identity were verified in the same SACI session"
 	return res, nil
 }
 
 // ---- restore ----
 
-func (e *Env) flashRestore(ctx context.Context, a map[string]any) (map[string]any, error) {
+// receive leaves SACI with the core held in the boot ROM and, for a clone,
+// takes the backup of the connected chip. Without a usable CCFG the device
+// does not leave SACI and nobody can read it: gone. The caller enters SACI
+// again.
+func (e *Env) receive(ctx context.Context, tx *cc23xx.FlashTxn, b *Backup, live flashbackup.Chip, clone bool) (own *flashbackup.Receiver, gone bool, err error) {
+	note := ""
+	if tx.BlankCCFG(ctx) == nil {
+		note = "its CCFG is erased, so its flash cannot be read"
+	} else if _, err := tx.Finish(ctx, cc23xx.ExitHalt); cc23xx.CodeOf(err) == cc23xx.CodeCCFGInvalid {
+		note = "its CCFG is not valid, so its flash cannot be read"
+	} else if clone && cc23xx.CodeOf(err) == cc23xx.CodeTargetSecured {
+		return &flashbackup.Receiver{Note: "its debug access is locked, so its flash cannot be read"}, false, nil
+	} else if err != nil {
+		return nil, false, fmt.Errorf("leaving SACI to read the connected chip: %w", err)
+	}
+	if !clone {
+		return nil, note != "", nil
+	}
+	if note != "" {
+		return &flashbackup.Receiver{Note: note}, true, nil
+	}
+	own, err = flashbackup.Receive(true, func() (map[string]any, error) {
+		snap, err := e.snapshot(ctx)
+		if err != nil {
+			return nil, err
+		}
+		chip := snap.m.chip()
+		if err := b.M.Fits(b.Path, chip); err != nil {
+			return nil, err
+		}
+		chip.UID, chip.Source = live.UID, live.Source
+		path, _, err := snap.publish(e.dir(), chip)
+		return map[string]any{"path": path}, err
+	})
+	return own, false, err
+}
+
+func (e *Env) flashRestore(ctx context.Context, a map[string]any) (_ map[string]any, err error) {
 	if err := e.needFlash(); err != nil {
 		return nil, err
 	}
@@ -925,13 +1114,22 @@ func (e *Env) flashRestore(ctx context.Context, a map[string]any) (map[string]an
 		return nil, argErr("%v", err)
 	}
 	a["path"] = path
-	b, err := loadGate(a, "path")
+	b, err := openBackup(a, "path")
 	if err != nil {
 		return nil, err
 	}
-	g, err := e.geometryFor(ctx, b)
+	g, live, err := e.geometryFor(ctx, b)
 	if err != nil {
 		return nil, err
+	}
+	cur := e.currentCCFG(ctx)
+	if cur != nil { // refuse what can be refused before the device is reset
+		if err := comesBack(b.CCFG); err != nil {
+			return nil, err
+		}
+		if _, err := e.ccfgGate(a, cur, b.CCFG); err != nil {
+			return nil, err
+		}
 	}
 	tx, err := e.S.BeginFlash(ctx)
 	if err != nil {
@@ -939,10 +1137,48 @@ func (e *Env) flashRestore(ctx context.Context, a map[string]any) (map[string]an
 	}
 	res := map[string]any{"sha256": b.M.SHA256, "backup": b.Path}
 	t0 := time.Now()
+	if live, err = withUID(ctx, tx, live); err != nil {
+		return nil, err
+	}
+	clone, err := b.M.ForRestore(b.Path, live, a, true)
+	if err != nil {
+		return nil, fmt.Errorf("%w. Nothing was erased; the device waits in SACI", err)
+	}
 	state, err := matchBackup(ctx, tx, g, b)
 	if err != nil {
 		return nil, err
 	}
+	var own *flashbackup.Receiver
+	defer func() { err = own.Wrap(err) }()
+	if state != "backup" {
+		noReturn := comesBack(b.CCFG)
+		if noReturn != nil && clone {
+			return nil, noReturn
+		}
+		if clone || noReturn != nil {
+			r, gone, err := e.receive(ctx, tx, b, live, clone)
+			if err != nil {
+				return nil, err
+			}
+			if noReturn != nil && !gone {
+				return nil, noReturn
+			}
+			if own = r; noReturn != nil {
+				// This chip's own configuration, and it has none now: the
+				// restore is the only way back to what it was.
+				res["ccfg_note"] = "the CCFG that is restored forbids a SACI command hwlab needs: hwlab cannot change this chip again"
+			}
+			if tx, err = e.S.BeginFlash(ctx); err != nil {
+				return nil, err
+			}
+		}
+		if (cur == nil || state == "blank") && tx.VerifyCCFG(ctx, b.CCFG) != nil {
+			if _, err := e.ccfgGate(a, nil, b.CCFG); err != nil {
+				return nil, err
+			}
+		}
+	}
+	own.Report(res)
 	res["restored"], res["whole_flash_matches_backup"], res["already_matched"] = true, true, state == "backup"
 	if state != "backup" {
 		if err := reflash(ctx, tx, g, b.Main, b.CCFG, b.Path, res); err != nil {
@@ -985,14 +1221,11 @@ func (e *Env) ccfgProgram(ctx context.Context, a map[string]any) (map[string]any
 	if err != nil {
 		return nil, err
 	}
-	sec := ccfg.Security(changes)
+	sec := ccfg.Security(changes) || len(changes) == 0 && !bytes.Equal(b.CCFG, img)
 	res := map[string]any{"changes": toAny(changes), "security_relevant": sec, "new_ccfg": toMap(info)}
 	if dry {
 		res["dry_run"] = true
 		return res, nil
-	}
-	if !e.Perm.CCFGWrite {
-		return nil, denied("writing the CCFG needs allow_ccfg_write=true in the device configuration")
 	}
 	if err := e.needFlash(); err != nil {
 		return nil, err
@@ -1000,19 +1233,17 @@ func (e *Env) ccfgProgram(ctx context.Context, a map[string]any) (map[string]any
 	if err := tokenIs(a, "confirm", TokCCFG, "programming the CCFG"); err != nil {
 		return nil, err
 	}
-	if sec {
-		if err := tokenIs(a, "security_ack", TokSecurity, "this CCFG changes security-relevant fields (see changes)"); err != nil {
-			return nil, err
-		}
+	if err := comesBack(img); err != nil {
+		return nil, err
 	}
-	if !info.Permissions.AllowChipErase.Allowed() || !info.Permissions.AllowFlashProgram.Allowed() {
-		return nil, denied("refusing a CCFG that forbids chip erase or flash programming: the device could never be recovered by hwlab")
+	if _, err := e.ccfgGate(a, b.CCFG, img); err != nil {
+		return nil, err
 	}
-	if len(changes) == 0 {
+	if bytes.Equal(b.CCFG, img) {
 		res["note"] = "the image equals the CCFG of the backup: nothing to change"
 		return res, nil
 	}
-	g, err := e.geometryFor(ctx, b)
+	g, live, err := e.geometryFor(ctx, b)
 	if err != nil {
 		return nil, err
 	}
@@ -1020,7 +1251,7 @@ func (e *Env) ccfgProgram(ctx context.Context, a map[string]any) (map[string]any
 	if err != nil {
 		return nil, err
 	}
-	tx, err := e.S.BeginFlash(ctx)
+	tx, _, err := e.begin(ctx, b, live)
 	if err != nil {
 		return nil, err
 	}

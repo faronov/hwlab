@@ -1,11 +1,13 @@
 package jn516xplugin
 
 import (
+	"context"
 	"encoding/binary"
 	"testing"
 
 	"google.golang.org/grpc/codes"
 
+	"github.com/faronov/hwlab/internal/flashbackup/clonetest"
 	"github.com/faronov/hwlab/internal/progarg/argtest"
 	"github.com/faronov/hwlab/plugins/jn516x/jnbl"
 )
@@ -88,4 +90,35 @@ func TestProgramRefusesAnIncompleteApplication(t *testing.T) {
 	if s.ChipErases != 0 {
 		t.Fatal("erased")
 	}
+}
+
+func TestRestoreOnlyIntoTheSameChip(t *testing.T) {
+	s, e := wiredSim()
+	p := newPlugin(t, e)
+	mac := s.Index[jnbl.AddrFactoryMAC-jnbl.IndexSectorBase:][:8]
+	run := func(method string, a map[string]any) (map[string]any, error) {
+		return call(t, p, "dut", "FlashProgramming."+method, a)
+	}
+	clonetest.RunOwnOnly(t, clonetest.Plugin{
+		Backup: func(dir string) (string, error) {
+			m, err := run("backup", map[string]any{"dir": dir})
+			path, _ := m["path"].(string)
+			return path, err
+		},
+		Restore: func(path string, extra map[string]any) (map[string]any, error) {
+			return run("restore", clonetest.With(map[string]any{"path": path, "confirm": tokRestore}, extra))
+		},
+		Program: func(bk string) error {
+			_, err := run("program", map[string]any{"address": "0x48000", "data": "01020304", "format": "raw", "confirm": tokProgram, "backup": bk})
+			return err
+		},
+		Flash: func() []byte { return s.Flash },
+		ID:    func(last byte) { copy(mac, []byte{0, 0x15, 0x8D, 0, 0, 0, 0, last}) },
+		Blank: func() { copy(mac, make([]byte, 8)) },
+	}, func() {
+		_ = p.CloseDevice(context.Background(), "dut")
+		if err := p.OpenDevice(context.Background(), "dut", nil); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
