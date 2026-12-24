@@ -25,6 +25,8 @@ type stub struct {
 	opened  []map[string]any
 	started []map[string]any
 	uses    []pluginv1.ConfigUse
+	closed  []string
+	open    func(id string)
 	calls   []*pluginv1.InvokeRequest
 	done    chan struct{}
 }
@@ -65,13 +67,21 @@ func (s *stub) PrepareConfig(_ context.Context, _ string, cfg map[string]any, us
 	c, err := structpb.NewStruct(cfg)
 	return &pluginv1.PrepareConfigResponse{Config: c}, err
 }
-func (s *stub) OpenDevice(_ context.Context, _ string, cfg map[string]any) error {
+func (s *stub) OpenDevice(_ context.Context, id string, cfg map[string]any) error {
+	if s.open != nil {
+		s.open(id)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.opened = append(s.opened, cfg)
 	return nil
 }
-func (s *stub) CloseDevice(context.Context, string) error { return nil }
+func (s *stub) CloseDevice(_ context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = append(s.closed, id)
+	return nil
+}
 func (s *stub) StartCapture(ctx context.Context, req *pluginv1.StartCaptureRequest) (*pluginv1.StartCaptureResponse, error) {
 	s.mu.Lock()
 	s.started = append(s.started, req.GetConfig().AsMap())

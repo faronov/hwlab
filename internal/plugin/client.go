@@ -241,12 +241,30 @@ func (p *process) PrepareConfig(ctx context.Context, id string, cfg map[string]a
 	return r, p.wrap("prepare config", err)
 }
 
+// openGrace is how long an open whose caller gave up may still take to answer.
+// Until then its outcome is known; afterwards the plugin closes the device
+// itself when the open succeeds (pkg/pluginsdk).
+var openGrace = 10 * time.Second
+
 func (p *process) OpenDevice(ctx context.Context, id string, cfg map[string]any) error {
 	s, err := structpb.NewStruct(cfg)
 	if err != nil {
 		return fmt.Errorf("encode device config: %w", err)
 	}
-	_, err = p.cli.OpenDevice(ctx, &pluginv1.OpenDeviceRequest{DeviceId: id, Config: s})
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	octx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	grace := openGrace
+	defer context.AfterFunc(ctx, func() {
+		select {
+		case <-time.After(grace):
+			cancel()
+		case <-octx.Done():
+		}
+	})()
+	_, err = p.cli.OpenDevice(octx, &pluginv1.OpenDeviceRequest{DeviceId: id, Config: s})
 	return p.wrap("open device", err)
 }
 

@@ -160,3 +160,29 @@ func TestStopDuringStart(t *testing.T) {
 		t.Errorf("result: %v", res)
 	}
 }
+
+type slowOpen struct {
+	Plugin
+	during func()
+	closed []string
+}
+
+func (p *slowOpen) OpenDevice(context.Context, string, map[string]any) error { p.during(); return nil }
+func (p *slowOpen) CloseDevice(ctx context.Context, id string) error {
+	p.closed = append(p.closed, id)
+	return ctx.Err()
+}
+
+// The core never learns that a cancelled open succeeded, so it would never
+// close the device, which then stays busy until the plugin restarts.
+func TestCancelledOpenIsClosedAgain(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	p := &slowOpen{during: cancel}
+	s := newServer(context.Background(), p, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if _, err := s.OpenDevice(ctx, &pluginv1.OpenDeviceRequest{DeviceId: "d"}); status.Code(err) != codes.Canceled {
+		t.Errorf("open: %v", err)
+	}
+	if len(p.closed) != 1 || p.closed[0] != "d" {
+		t.Errorf("closed %v", p.closed)
+	}
+}

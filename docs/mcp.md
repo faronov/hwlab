@@ -99,7 +99,9 @@ server shutdown) it skips the steps that have not started. Only an expired
 `wait` detaches the run:
 cancelling the `experiment_run` request while it waits aborts the run (steps
 that have not started are skipped, a step in progress completes) and
-finalizes the partial session. When the client sends a
+finalizes the partial session. A `capture_start` or `experiment_run` cancelled
+while its devices are still starting is undone: no step runs and the devices are
+closed. When the client sends a
 progress token, a progress notification (elapsed and requested seconds,
 samples, events) goes out every 5 s while waiting. Without `session`,
 `capture_status` lists every run of this server process without results.

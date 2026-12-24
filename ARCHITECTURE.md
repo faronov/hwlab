@@ -49,7 +49,7 @@ with different versions refuse to work together, build them from one tree):
 | `Handshake` | protocol version, `PluginInfo`: id, version, capabilities, declared `MethodSpec`s with `Danger` level, `dangerous_config_keys` |
 | `ListDevices` | discovery; devices carry capabilities, properties and, as history, the chip last seen behind them ([ADR 0049](docs/adr/0049-device-identity.md)) |
 | `PrepareConfig` | what a device configuration really does, without touching the device: the effective values and every dangerous effect; the core authorises these and opens the device with the returned configuration ([ADR 0048](docs/adr/0048-effective-configuration.md)) |
-| `OpenDevice` / `CloseDevice` | acquire/release hardware with configuration (`google.protobuf.Struct`) |
+| `OpenDevice` / `CloseDevice` | acquire/release hardware with configuration (`google.protobuf.Struct`); the SDK closes a device whose open succeeded after the call was cancelled |
 | `StartCapture` / `StopCapture` | begin a capture (its id is unique per run and device, the alias is only for display) with `session_time_ns`, optional `duration_ns`, `artifact_dir`; stop returns `StopCaptureResponse` with stats, artifacts and the error that ended the capture early or left the device in an unwanted state |
 | `StreamEvents` | server stream of `EventBatch` for one capture; gRPC flow control provides backpressure |
 | `Invoke` | declared capability methods (`PowerSource.set_voltage`, …) |

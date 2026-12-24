@@ -3,9 +3,12 @@ package app
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -126,5 +129,79 @@ func TestStopErrorFailsTheRun(t *testing.T) {
 	res, err := a.RunExperiment(context.Background(), twoDevices("a", "b"), false)
 	if err == nil || !strings.Contains(err.Error(), "unplugged") || res == nil || res.Status != "failed" || res.Samples != 10 {
 		t.Errorf("%+v %v", res, err)
+	}
+}
+
+// noticeLog passes on what is logged.
+type noticeLog struct {
+	slog.Handler
+	said chan string
+}
+
+func (l noticeLog) Handle(_ context.Context, r slog.Record) error {
+	select {
+	case l.said <- r.Message:
+	default:
+	}
+	return nil
+}
+
+// Undoing a start can take seconds, so it is announced at once, while a device
+// is still opening.
+func TestCancelledStartIsAnnounced(t *testing.T) {
+	a := internalApp(t)
+	said := make(chan string, 8)
+	a.Log = slog.New(noticeLog{slog.NewTextHandler(io.Discard, nil), said})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	addStub(t, a, &stub{devs: streaming("a", "b"), open: func(id string) {
+		if id != "a" {
+			return
+		}
+		cancel()
+		select {
+		case m := <-said:
+			if !strings.Contains(m, "undoing the start") {
+				t.Errorf("said %q", m)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("nothing was said while the device was opening")
+		}
+	}})
+	if _, err := a.StartCapture(ctx, ExperimentSpec(twoDevices("a", "b"), false)); !errors.Is(err, context.Canceled) {
+		t.Errorf("got %v", err)
+	}
+}
+
+// A request cancelled while its devices open starts nothing, runs no step and
+// leaves no device open.
+func TestCancelDuringStartup(t *testing.T) {
+	for _, stage := range []string{"open", "start"} {
+		t.Run(stage, func(t *testing.T) {
+			a := internalApp(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			a1, b := stubDevice("a", pluginv1.CapTimedCapture, pluginv1.CapDebugProbe), stubDevice("b", pluginv1.CapTimedCapture)
+			s := &stub{info: infoMethod(), devs: []*pluginv1.Device{a1, b}, stream: func(ctx context.Context) { <-ctx.Done() }}
+			if stage == "open" {
+				s.open = func(string) { cancel() }
+			} else {
+				s.start = func(context.Context, *pluginv1.StartCaptureRequest) error { cancel(); return nil }
+			}
+			addStub(t, a, s)
+			e := twoDevices("a", "b")
+			e.Steps = []experiment.Step{{Device: "power", Call: pluginv1.CapDebugProbe + ".info"}}
+			if _, err := a.StartCapture(ctx, ExperimentSpec(e, false)); !errors.Is(err, context.Canceled) {
+				t.Errorf("got %v", err)
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if stage == "open" && len(s.started) != 0 {
+				t.Errorf("started %v", s.started)
+			}
+			if len(s.closed) != len(s.opened) || len(s.calls) != 0 {
+				t.Errorf("opened %d, closed %v, steps %v", len(s.opened), s.closed, s.calls)
+			}
+		})
 	}
 }

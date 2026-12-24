@@ -187,6 +187,15 @@ func (s *server) OpenDevice(ctx context.Context, req *pluginv1.OpenDeviceRequest
 	if err := s.p.OpenDevice(ctx, req.GetDeviceId(), structToMap(req.GetConfig())); err != nil {
 		return nil, toStatus(err)
 	}
+	if ctx.Err() != nil {
+		// Nobody learns that the device is open, so nobody would close it.
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		if err := s.p.CloseDevice(cctx, req.GetDeviceId()); err != nil {
+			s.log.Error("closing a device whose open was cancelled failed", "device", req.GetDeviceId(), "err", err)
+		}
+		return nil, status.FromContextError(ctx.Err()).Err()
+	}
 	return &pluginv1.OpenDeviceResponse{}, nil
 }
 

@@ -19,6 +19,8 @@ type Backend interface {
 	// PrepareConfig returns the effective device configuration and its
 	// dangerous effects without touching the device.
 	PrepareConfig(ctx context.Context, deviceID string, cfg map[string]any, use pluginv1.ConfigUse) (*pluginv1.PrepareConfigResponse, error)
+	// OpenDevice opens the device. nil means it is open and has to be closed,
+	// also when ctx was cancelled meanwhile.
 	OpenDevice(ctx context.Context, deviceID string, cfg map[string]any) error
 	CloseDevice(ctx context.Context, deviceID string) error
 	StartCapture(ctx context.Context, req *pluginv1.StartCaptureRequest) (*pluginv1.StartCaptureResponse, error)

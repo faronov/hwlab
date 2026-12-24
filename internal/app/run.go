@@ -115,8 +115,9 @@ func (r *Run) Status() RunStatus {
 }
 
 // StartCapture resolves devices, checks policy, creates a session and starts
-// capturing. The run is detached from ctx so it survives the request (MCP);
-// it finalises itself when the duration elapses or the plugins end.
+// capturing. Cancelling ctx until it returns undoes the start and no step
+// runs; afterwards the run is detached from ctx so it survives the request
+// (MCP), and it finalises itself when the duration elapses or the plugins end.
 func (a *App) StartCapture(ctx context.Context, spec RunSpec) (*Run, error) {
 	targets, err := a.resolveTargets(ctx, spec)
 	if err != nil {
@@ -136,7 +137,11 @@ func (a *App) StartCapture(ctx context.Context, spec RunSpec) (*Run, error) {
 			a.Log.Warn("could not store experiment copy", "err", err)
 		}
 	}
-	cr, err := capture.Start(a.baseCtx, sess, targets, capture.Options{Duration: spec.Duration, Logger: a.Log, Steps: steps})
+	stopNotice := context.AfterFunc(ctx, func() {
+		a.Log.Warn("cancelled: undoing the start, which waits for devices that are still opening", "session", sess.ID())
+	})
+	cr, err := capture.Start(ctx, a.baseCtx, sess, targets, capture.Options{Duration: spec.Duration, Logger: a.Log, Steps: steps})
+	stopNotice()
 	if err != nil {
 		sess.Update(func(m *session.Meta) { m.Status, m.Error = session.StatusFailed, err.Error() })
 		_ = sess.Close()
