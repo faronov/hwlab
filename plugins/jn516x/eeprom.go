@@ -49,21 +49,30 @@ func extensionFits(ext *jnbl.Extension, chip *jnbl.Chip) bool {
 	return got == want || chip.Part == jnbl.PartJN5169 && got == 0x09
 }
 
+// parsedExtension reads the extension and checks it fits this chip.
+func (d *device) parsedExtension() (*jnbl.Extension, []byte, error) {
+	path := d.extensionPath()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, status.Errorf(codes.FailedPrecondition, "EEPROM access and OTP writes on the %s need NXP's flash programmer extension %s (from the JN51xx Production Flash Programmer, JN-SW-4407); it is not distributed with hwlab: copy it to %s", d.chip.Name, d.chip.ExtensionName(), path)
+	}
+	ext, err := jnbl.ParseExtension(b, d.chip.RAMBytes)
+	if err != nil {
+		return nil, nil, status.Errorf(codes.FailedPrecondition, "%s: %v", path, err)
+	}
+	if !extensionFits(ext, d.chip) {
+		return nil, nil, status.Errorf(codes.FailedPrecondition, "%s is built for another part (firmware id %s) than this %s (%s)", path, hex32(ext.FirmwareID), d.chip.Name, hex32(d.chip.FirmwareID))
+	}
+	return ext, b, nil
+}
+
 // withExtension loads NXP's flash programmer extension into RAM (text
 // written and read back, BSS cleared), runs it, calls fn and returns to the
 // bootloader entry at 0x66, then restores the link speed and flash selection.
 func (d *device) withExtension(fn func() error) error {
-	path := d.extensionPath()
-	b, err := os.ReadFile(path)
+	ext, b, err := d.parsedExtension()
 	if err != nil {
-		return status.Errorf(codes.FailedPrecondition, "EEPROM access and OTP writes on the %s need NXP's flash programmer extension %s (from the JN51xx Production Flash Programmer, JN-SW-4407); it is not distributed with hwlab: copy it to %s", d.chip.Name, d.chip.ExtensionName(), path)
-	}
-	ext, err := jnbl.ParseExtension(b, d.chip.RAMBytes)
-	if err != nil {
-		return status.Errorf(codes.FailedPrecondition, "%s: %v", path, err)
-	}
-	if !extensionFits(ext, d.chip) {
-		return status.Errorf(codes.FailedPrecondition, "%s is built for another part (firmware id %s) than this %s (%s)", path, hex32(ext.FirmwareID), d.chip.Name, hex32(d.chip.FirmwareID))
+		return err
 	}
 	for off := 0; off < len(ext.Text); off += jnbl.MaxChunk {
 		ch := ext.Text[off:min(off+jnbl.MaxChunk, len(ext.Text))]

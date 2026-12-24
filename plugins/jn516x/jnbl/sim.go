@@ -57,6 +57,8 @@ type Sim struct {
 	SectorErases []int
 	ChipErases   int
 	Boots        []string
+	// EEPROMWriteFails refuses every EEPROM write.
+	EEPROMWriteFails bool
 	// FlipReadAt flips a bit in the data of the n-th flash read (1-based; 0 off).
 	FlipReadAt int
 
@@ -468,6 +470,10 @@ func (s *Sim) eeprom(typ byte, p []byte) {
 		}
 		s.reply(typ, StatusOK, append([]byte(nil), s.EEPROM[a:a+n]...))
 	case MsgEEPROMWrite:
+		if s.EEPROMWriteFails {
+			s.reply(typ, StatusFailed, nil)
+			return
+		}
 		a, d := int(binary.LittleEndian.Uint32(p)), p[4:]
 		if a+len(d) > len(s.EEPROM) {
 			s.reply(typ, StatusInvalid, nil)

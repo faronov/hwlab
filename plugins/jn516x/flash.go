@@ -587,6 +587,91 @@ func (d *device) writeEEPROM(e []byte) error {
 	})
 }
 
+// eepromPreflight proves, before the first erase, that the EEPROM of a
+// restore can be written: its size fits, the extension is there and built for
+// this part and, with probe, the EEPROM answers through it.
+func (d *device) eepromPreflight(e []byte, probe bool) error {
+	if len(e) != d.chip.EEPROMBytes {
+		return status.Errorf(codes.FailedPrecondition, "the EEPROM copy has %d bytes, this %s has %d: nothing was changed", len(e), d.chip.Name, d.chip.EEPROMBytes)
+	}
+	if !d.chip.NativeEEPROM() {
+		if _, _, err := d.parsedExtension(); err != nil {
+			return fmt.Errorf("%w: nothing was changed", err)
+		}
+	}
+	if !probe {
+		return nil
+	}
+	err := d.withEEPROM(func() error {
+		_, err := d.cl.Read(jnbl.SpaceEEPROM, 0, jnbl.EEPROMChunk, nil)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("the EEPROM is not reachable (%w): nothing was changed", err)
+	}
+	return nil
+}
+
+// restoreBoth restores flash and EEPROM so that the application can start only
+// with both in place: the sector with the boot header is erased first and
+// written last, after the EEPROM. Interrupted anywhere in between the chip
+// starts its bootloader and the restore can be run again.
+func (d *device) restoreBoth(mode string, p *writePlan, bk *backup) error {
+	const head = jnbl.SectorBytes
+	if mode == "chip" {
+		if err := d.cl.FlashErase(); err != nil {
+			return fmt.Errorf("flash erase: %w", err)
+		}
+	} else if err := d.cl.SectorErase(0); err != nil {
+		if jnbl.IsNotSupported(err) || errors.Is(err, jnbl.ErrTimeout) {
+			return errFirstSectorErase(0, err)
+		}
+		return err
+	}
+	b, err := d.cl.Read(jnbl.SpaceFlash, 0, 64, nil)
+	if err != nil {
+		return fmt.Errorf("blank check: %w", err)
+	}
+	if !jnbl.Blank(b) {
+		return status.Error(codes.DataLoss, "the boot header is not blank after the erase request")
+	}
+	if mode == "chip" {
+		// This mode is for bootloaders without SECTOR_ERASE.
+		if err := d.writeVerified(head, bk.flash[head:]); err != nil {
+			return err
+		}
+	} else {
+		rest := &writePlan{}
+		for _, s := range p.sectors {
+			if s.idx > 0 {
+				rest.sectors = append(rest.sectors, s)
+			}
+		}
+		if err := d.executeSectors(rest); err != nil {
+			return err
+		}
+	}
+	if err := d.writeEEPROM(bk.eeprom); err != nil {
+		return fmt.Errorf("EEPROM: %w", err)
+	}
+	return d.writeVerified(0, bk.flash[:head])
+}
+
+// writeVerified writes erased flash, highest address first, and reads it back.
+func (d *device) writeVerified(addr uint32, data []byte) error {
+	if err := d.cl.Write(jnbl.SpaceFlash, addr, data, true); err != nil {
+		return err
+	}
+	got, err := d.cl.Read(jnbl.SpaceFlash, addr, len(data), nil)
+	if err != nil {
+		return fmt.Errorf("verify: %w", err)
+	}
+	if !bytes.Equal(got, data) {
+		return status.Errorf(codes.DataLoss, "the flash at 0x%08X reads back different bytes after writing", addr)
+	}
+	return nil
+}
+
 func (d *device) flashRestore(ctx context.Context, a map[string]any) (map[string]any, error) {
 	if err := d.needSupported(); err != nil {
 		return nil, err
@@ -631,6 +716,11 @@ func (d *device) flashRestore(ctx context.Context, a map[string]any) (map[string
 	if withEEPROM && bk.eeprom == nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "include_eeprom=true but backup %s has no EEPROM copy (%s)", bk.path, bk.m.EEPROMSkip)
 	}
+	if withEEPROM {
+		if err := d.eepromPreflight(bk.eeprom, !dry); err != nil {
+			return nil, err
+		}
+	}
 	t0 := time.Now()
 	res := map[string]any{"backup": sum, "warning": zigbeeWarn, "erase": mode, "include_eeprom": withEEPROM}
 	var p *writePlan
@@ -644,21 +734,21 @@ func (d *device) flashRestore(ctx context.Context, a map[string]any) (map[string
 		res["dry_run"] = true
 		return res, nil
 	}
-	if mode == "sectors" {
+	switch {
+	case withEEPROM:
+		if err := d.restoreBoth(mode, p, bk); err != nil {
+			return nil, fmt.Errorf("restore: %w (unless the restore finished, the boot header is erased and the chip starts only its bootloader: run the restore again)", err)
+		}
+		res["eeprom_matches_backup"] = true
+	case mode == "sectors":
 		err = d.executeSectors(p)
-	} else {
+	default:
 		err = d.executeChip(0, bk.flash)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("restore: %w (the flash may be partially restored)", err)
 	}
 	res["flash_matches_backup"] = true
-	if withEEPROM {
-		if err := d.writeEEPROM(bk.eeprom); err != nil {
-			return nil, fmt.Errorf("flash restored; EEPROM: %w", err)
-		}
-		res["eeprom_matches_backup"] = true
-	}
 	res["seconds"] = time.Since(t0).Seconds()
 	if err := d.maybeReset(ctx, a, res, "restored"); err != nil {
 		return nil, err
