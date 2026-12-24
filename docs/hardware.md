@@ -1396,7 +1396,8 @@ Safety:
   sectors whose content changes, highest first (the boot header in sector 0
   last), keeps every other byte — e.g. the ZiGate firmware's flash TCLK
   sector at 0x48000 above a 270 KiB image — and reads each sector back.
-  `dry_run=true` shows the plan. NXP's programmer always erases the whole
+  `dry_run=true` shows the plan. An `erase` of every sector needs
+  `erase-flash-chip`. NXP's programmer always erases the whole
   flash and SECTOR_ERASE is unverified on silicon: if the first sector erase
   is refused, nothing was erased and the error says so; then use
   `erase=chip` (`--token-config erase-flash-chip`), which erases the whole

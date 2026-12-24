@@ -352,6 +352,8 @@ func TestEraseSectorsAndChip(t *testing.T) {
 	wantCode(t, err, codes.InvalidArgument, "aligned")
 	_, err = call(t, p, "dut", "FlashProgramming.erase", map[string]any{"address": "0x48000", "length": 8192.5, "confirm": tokEraseSectors, "backup": bk})
 	wantCode(t, err, codes.InvalidArgument, "8192.5")
+	_, err = call(t, p, "dut", "FlashProgramming.erase", map[string]any{"address": "0", "length": "0x80000", "confirm": tokEraseSectors, "backup": bk})
+	wantCode(t, err, codes.PermissionDenied, tokEraseChip)
 	r := must(t, p, "dut", "FlashProgramming.erase", map[string]any{"address": "0x48000", "length": float64(1), "confirm": tokEraseSectors, "backup": bk})
 	if r["blank_verified"] != true || !jnbl.Blank(s.Flash[0x48000:0x50000]) || jnbl.Blank(s.Flash[:16]) {
 		t.Fatalf("%v", r)

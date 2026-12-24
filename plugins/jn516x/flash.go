@@ -822,7 +822,12 @@ func (d *device) flashErase(a map[string]any) (map[string]any, error) {
 		if err := d.flashRange(addr, count*jnbl.SectorBytes); err != nil {
 			return nil, err
 		}
-		if err := tokenIs(a, "confirm", tokEraseSectors, "erasing flash sectors"); err != nil {
+		if count*jnbl.SectorBytes == c.FlashBytes {
+			err = tokenIs(a, "confirm", tokEraseChip, "erasing every sector of the flash")
+		} else {
+			err = tokenIs(a, "confirm", tokEraseSectors, "erasing flash sectors")
+		}
+		if err != nil {
 			return nil, err
 		}
 	case "chip":
