@@ -49,8 +49,11 @@ one compare event, ~60 ns apart) went to PPK2 D0 and Saleae CH0 (4 MHz).
    residual median/p95/max, uncertainty, and the p95 a fixed offset would leave.
 3. `correlation.MatchEdges` pairs the edges of one signal by interval sequence,
    not by time, because a periodic wave is ambiguous. It requires an
-   irregularity (marker) matched at exactly one alignment and refuses otherwise
-   ("ambiguous"). Edges are never paired by nearest time.
+   irregularity (marker) that both devices saw and refuses otherwise
+   ("ambiguous"): the matched part of the signal must not repeat itself after
+   any number of edges up to half of its length. Unequal high and low times are
+   no marker; until 2026-12 a plain PWM signal could be paired one or more
+   periods off, with a perfect fit. Edges are never paired by nearest time.
 4. `correlation.FitAffine` is ordinary least squares with one robust pass
    (reject beyond 5 MAD, minimum bound given by the clock resolution).
 5. Entry points: `hwlab calibrate-clocks SESSION --ref A --dev B

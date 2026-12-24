@@ -61,6 +61,38 @@ func TestMatchEdgesRejectsPeriodicSignal(t *testing.T) {
 	}
 }
 
+// PWM has two different intervals in every period, which are no markers: one
+// period further it looks the same. One irregular pulse settles it.
+func TestMatchEdgesPWM(t *testing.T) {
+	pwm := func(irregularAt int) (out []Edge) {
+		at := int64(0)
+		for i := range 400 {
+			d := int64(2_000_000)
+			if i%2 == 1 {
+				d = 8_000_000
+			}
+			if i == irregularAt {
+				d += 3_000_000
+			}
+			at += d
+			out = append(out, Edge{T: at, Level: i%2 == 0})
+		}
+		return out
+	}
+	for _, lost := range []int{0, 2, 20} {
+		plain := pwm(-1)
+		if m, err := MatchEdges(plain, plain[lost:], 0, 20_000); err == nil {
+			t.Errorf("periodic, %d edges lost: aligned at %d", lost, m.Shift)
+		}
+		for _, at := range []int{30, 200, 390} {
+			marked := pwm(at)
+			if m, err := MatchEdges(marked, marked[lost:], 0, 20_000); err != nil || m.Shift != -lost {
+				t.Errorf("irregular at %d, %d edges lost: %d %v", at, lost, m.Shift, err)
+			}
+		}
+	}
+}
+
 func TestFitAffineRejectsOutliers(t *testing.T) {
 	ref, dev := synthEdges(1, 10_000_000, 1_000, true, 0)
 	dev[700].T += 400_000

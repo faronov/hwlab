@@ -50,22 +50,20 @@ type EdgeMatch struct {
 	Pairs []EdgePair
 	// Shift is the index offset: Dev edge i+Shift is Ref edge i.
 	Shift int
-	// Score is the number of matching intervals at the chosen shift; Runner is
-	// the best score of any other shift. A small margin means the signal is too
-	// periodic to identify edges.
+	// Score is the number of matching intervals at the chosen shift, Runner at
+	// the next best one.
 	Score, Runner int
-	// Markers is the number of irregular intervals matched at the chosen shift
-	// and RunnerMarkers the best count at any other shift.
+	// Markers and RunnerMarkers count the irregular intervals among them.
 	Markers, RunnerMarkers int
 }
 
 // MatchEdges pairs the edges of a signal that two devices observed. A periodic
 // signal cannot be paired by time alone when the device clocks differ by more
-// than a period, so the pairing compares interval sequences instead: the edge
-// index shift with the most equal consecutive intervals (within tolNs, and with
-// equal levels) wins. The signal therefore needs at least one irregularity
-// (a stretched half-period, a missing edge, a burst) that both devices see; a
-// perfectly periodic signal is reported as ambiguous.
+// than a period, so the pairing compares interval sequences instead: of all edge
+// index shifts, the one that intervals and levels contradict least wins. The
+// signal needs an irregularity (a stretched half-period, a missing edge, a
+// burst) that both devices see: when the matched part repeats itself, whatever
+// its duty cycle, it fits as well one period further, and that is an error.
 func MatchEdges(ref, dev []Edge, maxShift int, tolNs int64) (EdgeMatch, error) {
 	var m EdgeMatch
 	if len(ref) < 4 || len(dev) < 4 {
@@ -75,64 +73,103 @@ func MatchEdges(ref, dev []Edge, maxShift int, tolNs int64) (EdgeMatch, error) {
 		maxShift = max(len(ref), len(dev))
 	}
 	// A "marker" is an interval that differs from the previous one by more than
-	// 20%: the irregularity that identifies a position in an otherwise periodic
-	// signal. Alignments are ranked by matched markers first, matched intervals
-	// second.
+	// 20%. It says that a signal is not a plain square wave, not that its
+	// position is unique.
 	marker := make([]bool, len(ref))
 	for i := 1; i+1 < len(ref); i++ {
 		a, b := ref[i].T-ref[i-1].T, ref[i+1].T-ref[i].T
 		marker[i] = abs(a-b)*5 > max(a, b)
 	}
-	type score struct{ markers, matches int }
-	better := func(a, b score) bool {
-		return a.markers > b.markers || a.markers == b.markers && a.matches > b.matches
+	type score struct{ shift, matches, markers, against int }
+	better := func(a, b *score) bool {
+		return b == nil || a.against < b.against || a.against == b.against && a.matches > b.matches
 	}
-	best, runner := score{-1, -1}, score{-1, -1}
-	bestShift := 0
+	minOverlap := max(4, min(len(ref), len(dev))/2)
+	var best, runner *score
 	for k := -maxShift; k <= maxShift; k++ {
-		var sc score
+		from, to := max(0, -k), min(len(ref), len(dev)-k)-1 // intervals that both have
+		if to-from < minOverlap {
+			continue
+		}
+		sc := score{shift: k}
 		prevOK := false
-		for i := 0; i+1 < len(ref); i++ {
-			j := i + k
-			if j < 0 || j+1 >= len(dev) {
-				continue
-			}
-			ok := ref[i].Level == dev[j].Level && ref[i+1].Level == dev[j+1].Level &&
-				abs((ref[i+1].T-ref[i].T)-(dev[j+1].T-dev[j].T)) <= tolNs
+		for i := from; i < to; i++ {
+			ok, against := sameInterval(ref, i, dev, i+k, tolNs)
 			if ok {
 				sc.matches++
-				// A marker only identifies the alignment together with the
-				// interval before it, which has a different length.
+				// A marker only counts together with the interval before it,
+				// which has a different length.
 				if marker[i] && prevOK {
 					sc.markers++
 				}
 			}
+			if against {
+				sc.against++
+			}
 			prevOK = ok
 		}
-		switch {
-		case better(sc, best):
-			runner, best, bestShift = best, sc, k
-		case better(sc, runner):
-			runner = sc
+		if better(&sc, best) {
+			best, runner = &sc, best
+		} else if better(&sc, runner) {
+			runner = &sc
 		}
 	}
-	m.Shift, m.Score, m.Runner = bestShift, best.matches, max(runner.matches, 0)
-	m.Markers, m.RunnerMarkers = best.markers, max(runner.markers, 0)
-	if best.matches < 4 {
+	if best == nil || best.matches < 4 || best.against > best.matches {
 		return m, errors.New("no edge alignment found: the two edge sequences do not match")
 	}
-	if best.markers < 1 || best.markers <= m.RunnerMarkers {
-		return m, fmt.Errorf("edge matching is ambiguous (%d markers matched, next best alignment %d; %d vs %d matching intervals): the signal needs a non-periodic marker seen by both devices",
-			best.markers, m.RunnerMarkers, best.matches, m.Runner)
+	m.Shift, m.Score, m.Markers = best.shift, best.matches, best.markers
+	if runner != nil {
+		m.Runner, m.RunnerMarkers = runner.matches, runner.markers
+	}
+	if period := repeats(ref, dev, best.shift, tolNs); period > 0 {
+		return m, fmt.Errorf("edge matching is ambiguous: the signal that both devices saw repeats itself every %d edges, so it fits as well one period further (%d matching intervals); it needs a non-periodic marker seen by both devices", period, m.Score)
 	}
 	for i := range ref {
-		j := i + bestShift
+		j := i + best.shift
 		if j < 0 || j >= len(dev) || ref[i].Level != dev[j].Level {
 			continue
 		}
 		m.Pairs = append(m.Pairs, EdgePair{Ref: ref[i].T, Dev: dev[j].T})
 	}
 	return m, nil
+}
+
+// contradiction is the multiple of the tolerance from which two intervals
+// cannot be the same one; between one and that it may be jitter.
+const contradiction = 4
+
+// sameInterval compares the interval after edge i of a with that after edge j
+// of b.
+func sameInterval(a []Edge, i int, b []Edge, j int, tolNs int64) (same, against bool) {
+	if a[i].Level != b[j].Level || a[i+1].Level != b[j+1].Level {
+		return false, true
+	}
+	off := abs((a[i+1].T - a[i].T) - (b[j+1].T - b[j].T))
+	return off <= tolNs, off > contradiction*tolNs
+}
+
+// repeats returns the number of edges after which the part of the signal that
+// matches at shift repeats itself, or 0. Only what both devices saw counts: a
+// glitch of one of them does not make the signal unique. A period has to fit
+// twice, or the irregularity could lie outside of the comparison.
+func repeats(ref, dev []Edge, shift int, tolNs int64) int {
+	from, to := max(0, -shift), min(len(ref), len(dev)-shift)-1
+	matched := make([]bool, to)
+	for i := from; i < to; i++ {
+		matched[i], _ = sameInterval(ref, i, dev, i+shift, tolNs)
+	}
+	for d := 1; d <= (to-from)/2; d++ {
+		unique := false
+		for i := from; i+d < to && !unique; i++ {
+			if matched[i] && matched[i+d] {
+				_, unique = sameInterval(ref, i, ref, i+d, tolNs)
+			}
+		}
+		if !unique {
+			return d
+		}
+	}
+	return 0
 }
 
 // AffineFit is the least-squares clock mapping of one device with the evidence
