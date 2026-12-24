@@ -314,6 +314,16 @@ func TestScratchLayoutNeedsTheBackupAndRestoresEverything(t *testing.T) {
 	if sim.Flash()[0x77000] != 1 || sim.Flash()[0x7F000] != 0x55 {
 		t.Fatal("scratch sectors were not written")
 	}
+	all := map[string]any{"address": "0", "length": float64(len(orig)), "backup": bk}
+	now := bytes.Clone(sim.Flash())
+	if _, err := inv(t, p, F, "erase", scratch(all)); status.Code(err) != codes.PermissionDenied || !bytes.Equal(now, sim.Flash()) {
+		t.Fatalf("whole flash without confirm: %v", err)
+	}
+	all["confirm"] = "erase-entire-chip"
+	must(t, p, F, "erase", scratch(all))
+	if len(bytes.Trim(sim.Flash(), "\xff")) != 0 {
+		t.Fatal("flash not blank after the erase")
+	}
 	if r := must(t, p, F, "restore", scratch(map[string]any{"backup": bk})); r["matches_backup"] != true || !bytes.Equal(orig, sim.Flash()) {
 		t.Fatalf("%v", r)
 	}

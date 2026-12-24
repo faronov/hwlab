@@ -135,8 +135,27 @@ func TestProgramVerifyRestore(t *testing.T) {
 		}
 	}
 
+	// The whole flash needs its own confirmation, also when only rounding to
+	// sectors makes it the whole flash.
+	all := map[string]any{"address": 0, "length": float64(len(sim.Flash) - 1), "backup": bk["path"]}
+	if _, err := inv(t, p, "FlashProgramming", "erase", all); status.Code(err) != codes.PermissionDenied || !bytes.Equal(sim.Flash, now) {
+		t.Fatalf("whole flash without confirm: %v", err)
+	}
+	all["confirm"] = "erase-entire-chip"
+	mustInv(t, p, "FlashProgramming", "erase", all)
+	if len(bytes.Trim(sim.Flash, "\xff")) != 0 {
+		t.Fatal("flash not blank after the erase")
+	}
+	mustInv(t, p, "FlashProgramming", "restore", map[string]any{"path": bk["path"]})
+	one := map[string]any{"address": "0x1000", "length": 4096.0, "backup": bk["path"], "confirm": "erase-entire-chip"}
+	if _, err := inv(t, p, "FlashProgramming", "erase", one); status.Code(err) != codes.PermissionDenied || !bytes.Equal(sim.Flash, original) {
+		t.Fatalf("one sector with the whole-flash confirm: %v", err)
+	}
+	delete(one, "confirm")
+	mustInv(t, p, "FlashProgramming", "erase", one)
+
 	res := mustInv(t, p, "FlashProgramming", "restore", map[string]any{"path": bk["path"]})
-	if res["matches_backup"] != true || res["sectors_restored"] != float64(2) {
+	if res["matches_backup"] != true || res["sectors_restored"] != float64(1) {
 		t.Fatalf("restore: %v", res)
 	}
 	if !bytes.Equal(sim.Flash, original) {

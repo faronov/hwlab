@@ -85,6 +85,7 @@ with its own flash map. Nothing is protected: factory data, calibration and
 journals are writable without `allow_journals`. They are never chosen by
 `auto`, the flash size must match, and the backup gate below still applies, so
 no write happens without a verified full backup of exactly this board.
+An `erase` of the whole flash also needs `confirm=erase-entire-chip`.
 `restore` with the same layout brings everything back. Never use them on a
 board that somebody still needs: the backup file is then the only copy.
 

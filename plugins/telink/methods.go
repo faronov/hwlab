@@ -82,8 +82,8 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 			spec(F, safe, "read", "read flash; args: address, length (max 64 KiB inline; with path, writes up to the whole flash to a new file). Also lists the layout regions touched",
 				`{"type":"object","required":["address","length"],"properties":{`+optProps+`,"address":{},"length":{"type":"number"},"path":{"type":"string"}}}`),
 			spec(F, safe, "verify", "compare flash with a file or hex data without changing it; args: address, path or data", `{"type":"object",`+progarg.LoadRequired+`,"properties":{`+optProps+`,`+progarg.LoadProps+`,"path":{"type":"string"},"data":{"type":"string"}}}`),
-			spec(F, confirm, "erase", "erase the 4 KiB sectors covering a range. Refuses factory data (EUI-64, config, ADC calibration) always and the NV journals unless allow_journals. Requires the CPU halted and backup= a verified full backup of this board. Clears flash block protection first",
-				`{"type":"object","required":["address","length","backup"],"properties":{`+optProps+`,"address":{},"length":{"type":"number"},"allow_journals":{"type":"boolean"},"backup":{"type":"string","description":"path of a FlashProgramming.backup .bin of this board (required)"}}}`),
+			spec(F, confirm, "erase", "erase the 4 KiB sectors covering a range. Refuses factory data (EUI-64, config, ADC calibration) always and the NV journals unless allow_journals. Requires the CPU halted and backup= a verified full backup of this board, and confirm=\""+progarg.ConfirmEraseAll+"\" when the range is the whole flash (possible only with a scratch-* layout). Clears flash block protection first",
+				`{"type":"object","required":["address","length","backup"],"properties":{`+optProps+`,"address":{},"length":{"type":"number"},"allow_journals":{"type":"boolean"},"confirm":{"type":"string","enum":["`+progarg.ConfirmEraseAll+`"]},"backup":{"type":"string","description":"path of a FlashProgramming.backup .bin of this board (required)"}}}`),
 			spec(F, confirm, "program", "erase the covering sectors, write an image, and read it back. address must be 4 KiB aligned; image from path (.bin) or hex data. Same region, halt and backup rules as erase; clears flash block protection (persistent)",
 				`{"type":"object","required":["backup"],`+progarg.LoadRequired+`,"properties":{`+optProps+`,`+progarg.LoadProps+`,"path":{"type":"string"},"data":{"type":"string"},"allow_journals":{"type":"boolean"},"backup":{"type":"string","description":"path of a FlashProgramming.backup .bin of this board (required)"}}}`),
 			spec(F, safe, "info", "flash JEDEC id, size, unique id, selected layout, its verification and regions", obj(optProps)),
@@ -1070,6 +1070,10 @@ func (d *device) flashErase(a map[string]any) (map[string]any, error) {
 	}
 	if err := d.refuse(prot, addr, n, pol); err != nil {
 		return nil, err
+	}
+	start, end := sws.ExpandToSectors(addr, uint32(n))
+	if err := progarg.EraseConfirmed(a, end-start == prot.Layout.Size); err != nil {
+		return nil, status.Error(codes.PermissionDenied, err.Error())
 	}
 	if err := d.requireCaptured(); err != nil {
 		return nil, status.Error(codes.FailedPrecondition, err.Error())

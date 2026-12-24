@@ -51,8 +51,8 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 				`{"type":"object",`+progarg.LoadRequired+`,"properties":{`+optProps+`,`+progarg.LoadProps+`,"path":{"type":"string"},"data":{"type":"string"}}}`),
 			spec(F, safe, "backup", "read the whole flash twice, require identical SHA-256 that also equals the chip's own hash, store it 0600 with a manifest bound to the efuse MAC, JEDEC id and size; default dir $HWLAB_HOME/artifacts/bflb-flash. Never writes flash",
 				obj(optProps+`,"dir":{"type":"string"}`)),
-			spec(F, confirm, "erase", "erase the 4 KiB sectors covering address..address+length (address 4 KiB aligned). Requires backup=",
-				`{"type":"object","required":["address","length","backup"],"properties":{`+optProps+`,"address":{},"length":{"type":"number"},`+backup+`}}`),
+			spec(F, confirm, "erase", "erase the 4 KiB sectors covering address..address+length (address 4 KiB aligned). Requires backup=, and confirm=\""+progarg.ConfirmEraseAll+"\" when the range is the whole flash",
+				`{"type":"object","required":["address","length","backup"],"properties":{`+optProps+`,"address":{},"length":{"type":"number"},"confirm":{"type":"string","enum":["`+progarg.ConfirmEraseAll+`"]},`+backup+`}}`),
 			spec(F, confirm, "program", "erase the covering sectors, write an image (path .bin or hex data) at a 4 KiB aligned address, run the helper's write check and compare the chip's SHA-256 of the range. For a BL702 firmware write the full image with its BFNP boot header at 0. Requires backup=",
 				`{"type":"object","required":["backup"],`+progarg.LoadRequired+`,"properties":{`+optProps+`,`+progarg.LoadProps+`,"path":{"type":"string"},"data":{"type":"string"},`+backup+`}}`),
 			spec(F, confirm, "restore", "rewrite every sector that differs from a backup of this board, then require the chip's SHA-256 of the whole flash to equal the backup. Restoring an old NV/security journal rolls back frame counters: do not do it on a board that was on a live network. path is an alias of backup",
@@ -383,11 +383,14 @@ func (d *device) flashErase(a map[string]any) (map[string]any, error) {
 	if err := d.checkRange(id, addr, n); err != nil {
 		return nil, argErr(err)
 	}
+	start, end := sectorRange(addr, n)
+	if err := progarg.EraseConfirmed(a, int(end-start)+1 == id.size); err != nil {
+		return nil, status.Error(codes.PermissionDenied, err.Error())
+	}
 	bk, err := d.backupGate(a, id)
 	if err != nil {
 		return nil, err
 	}
-	start, end := sectorRange(addr, n)
 	t0 := time.Now()
 	if err := d.cl.Erase(start, end); err != nil {
 		return nil, err

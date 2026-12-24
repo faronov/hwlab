@@ -687,7 +687,8 @@ baud) and a TLSR8258 target with a pure-Go stack and exposes `DebugProbe`,
   target used by CI and the fixture.
 - Device config: `baud`, `swdiv`, `timeout_ms`, `layout` (`tb04-512k`, `tb04-512k-nofactory`,
   the read-only `ts011f-tuya-1m`, or `scratch-512k`/`scratch-1m` for a
-  sacrificial board: nothing is protected there, only the backup gate remains).
+  sacrificial board: nothing is protected there, only the backup gate remains,
+  and an `erase` of the whole flash needs `confirm=erase-entire-chip`).
 - `info`, `connect`, `status`, `read_registers`, memory read, flash read and
   verify are safe. `connect` never touches the target. `attach` pulses RST;
   halt, resume, step, reset, breakpoints, memory write, flash erase and program
@@ -1089,7 +1090,8 @@ HWLAB_JN516X_DEVICE=cp210x-... [HWLAB_JN516X_CONFIG=manual|rts-dtr/crossed] [HWL
    `bflb-mcu-tool`; identify works without it.
 3. `FlashProgramming.backup` first (whole flash, read twice, compared with the
    chip-side SHA-256), then `program`/`verify`. `program` is refused without a
-   backup that matches this board.
+   backup that matches this board. An `erase` of the whole flash also needs
+   `confirm=erase-entire-chip`.
 4. After `reset` the firmware runs, but macOS may keep the ISP port listed
    until the cable is replugged.
 
