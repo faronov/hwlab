@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"sync"
 	"time"
 
 	"github.com/faronov/hwlab/internal/serialio"
@@ -50,13 +49,41 @@ type RTU struct {
 	Timeout time.Duration // per request, default 1 s
 	Silence time.Duration // quiet time before each request, default RTUSilence(0)
 
-	mu   sync.Mutex
+	mu   lock
 	last time.Time
 }
 
 // NewRTU wraps an open serial port. baud only sets the inter-frame silence.
 func NewRTU(port Serial, baud int, desc string) *RTU {
-	return &RTU{port: port, desc: desc, Timeout: time.Second, Silence: RTUSilence(baud)}
+	return &RTU{port: port, desc: desc, Timeout: time.Second, Silence: RTUSilence(baud), mu: newLock()}
+}
+
+// lock is a mutex whose waiters can give up: a caller that went away must not
+// send its request later.
+type lock chan struct{}
+
+func newLock() lock { return make(lock, 1) }
+
+func (l lock) acquire(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case l <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (l lock) release() { <-l }
+
+func isRead(fc byte) bool {
+	switch fc {
+	case FCReadCoils, FCReadDiscreteInputs, FCReadHoldingRegisters, FCReadInputRegisters, FCReadWriteRegisters:
+		return true
+	}
+	return false
 }
 
 func (t *RTU) Kind() string     { return "rtu" }
@@ -73,10 +100,18 @@ const readSlice = 20 * time.Millisecond
 
 // RoundTrip implements Transport.
 func (t *RTU) RoundTrip(ctx context.Context, unit byte, pdu []byte) (*Exchange, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	if unit == 0 && len(pdu) > 0 && isRead(pdu[0]) {
+		return nil, fmt.Errorf("%s from unit 0: that is the broadcast address on a serial line, nobody answers", FunctionName(pdu[0]))
+	}
+	if err := t.mu.acquire(ctx); err != nil {
+		return nil, err
+	}
+	defer t.mu.release()
 	if wait := t.Silence - time.Since(t.last); wait > 0 {
-		time.Sleep(wait)
+		time.Sleep(wait) // some milliseconds
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err // nothing was sent
 	}
 	if r, ok := t.port.(inputResetter); ok {
 		_ = r.ResetInput()
@@ -154,13 +189,14 @@ type TCP struct {
 	desc    string
 	Timeout time.Duration
 
-	mu  sync.Mutex
-	tid uint16
+	mu     lock
+	tid    uint16
+	broken error // an answer was read in part: the frame boundary is lost
 }
 
 // NewTCP wraps an established connection.
 func NewTCP(conn net.Conn, desc string) *TCP {
-	return &TCP{conn: conn, desc: desc, Timeout: time.Second}
+	return &TCP{conn: conn, desc: desc, Timeout: time.Second, mu: newLock()}
 }
 
 // DialTCP connects to host:port (port 502 when omitted).
@@ -183,8 +219,13 @@ func (t *TCP) Close() error     { return t.conn.Close() }
 
 // RoundTrip implements Transport.
 func (t *TCP) RoundTrip(ctx context.Context, unit byte, pdu []byte) (*Exchange, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	if err := t.mu.acquire(ctx); err != nil {
+		return nil, err
+	}
+	defer t.mu.release()
+	if t.broken != nil {
+		return nil, fmt.Errorf("the connection is unusable since an answer broke off (%w): open the device again", t.broken)
+	}
 	t.tid++
 	ex := &Exchange{TID: t.tid, ReqADU: EncodeTCP(t.tid, unit, pdu)}
 	deadline := time.Now().Add(t.Timeout)
@@ -192,22 +233,43 @@ func (t *TCP) RoundTrip(ctx context.Context, unit byte, pdu []byte) (*Exchange, 
 		deadline = d
 	}
 	_ = t.conn.SetDeadline(deadline)
+	cut := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() { _ = t.conn.SetDeadline(time.Unix(1, 0)); close(cut) })
+	defer func() {
+		if !stop() {
+			<-cut // before the next call sets its deadline
+		}
+	}()
+	readErr := func(n int, err error) error {
+		err = tcpReadErr(err)
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		if n > 0 {
+			t.broken = err
+		}
+		return err
+	}
 	ex.Sent = time.Now()
-	if _, err := t.conn.Write(ex.ReqADU); err != nil {
+	if n, err := t.conn.Write(ex.ReqADU); err != nil {
+		if n > 0 {
+			t.broken = err
+		}
 		return ex, fmt.Errorf("tcp write: %w", err)
 	}
 	for {
 		hdr := make([]byte, mbapLen)
-		if _, err := io.ReadFull(t.conn, hdr); err != nil {
-			return ex, tcpReadErr(err)
+		if n, err := io.ReadFull(t.conn, hdr); err != nil {
+			return ex, readErr(n, err)
 		}
 		n := int(be16(hdr[4:]))
 		if n < 2 || n > MaxPDU+1 {
-			return ex, fmt.Errorf("%w: MBAP length %d", ErrProtocol, n)
+			t.broken = fmt.Errorf("%w: MBAP length %d", ErrProtocol, n)
+			return ex, t.broken
 		}
 		body := make([]byte, n-1)
 		if _, err := io.ReadFull(t.conn, body); err != nil {
-			return ex, tcpReadErr(err)
+			return ex, readErr(1, err)
 		}
 		frame := append(hdr, body...)
 		ex.Received = time.Now()
@@ -273,8 +335,8 @@ func (c *Client) Do(ctx context.Context, req *Request) (*Result, error) {
 			}
 			return res, err
 		}
-		if req.Unit == 0 {
-			return res, nil
+		if req.Unit == 0 && c.T.Kind() == "rtu" {
+			return res, nil // broadcast; over TCP unit 0 is an address that answers
 		}
 		resp, err := ParseResponse(req.Unit, ex.RespPDU, req)
 		if err != nil {

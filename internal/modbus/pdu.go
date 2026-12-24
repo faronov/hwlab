@@ -320,20 +320,49 @@ func ParseResponse(unit byte, pdu []byte, req *Request) (*Response, error) {
 			return nil, err
 		}
 		r.Address, r.Value = be16(pdu[1:]), be16(pdu[3:])
+		if req != nil {
+			want := uint16(0)
+			switch {
+			case fc == FCWriteSingleRegister && len(req.Registers) == 1:
+				want = req.Registers[0]
+			case len(req.Coils) == 1 && req.Coils[0]:
+				want = 0xFF00
+			}
+			if r.Address != req.Address || r.Value != want {
+				return nil, notEcho(fc, fmt.Sprintf("%d := %#04x", r.Address, r.Value), fmt.Sprintf("%d := %#04x", req.Address, want))
+			}
+		}
 	case FCWriteMultipleCoils, FCWriteMultipleRegisters:
 		if err := need(5); err != nil {
 			return nil, err
 		}
 		r.Address, r.Quantity = be16(pdu[1:]), be16(pdu[3:])
+		if req != nil {
+			want := len(req.Registers)
+			if fc == FCWriteMultipleCoils {
+				want = len(req.Coils)
+			}
+			if r.Address != req.Address || int(r.Quantity) != want {
+				return nil, notEcho(fc, fmt.Sprintf("%d values from %d", r.Quantity, r.Address), fmt.Sprintf("%d values from %d", want, req.Address))
+			}
+		}
 	case FCMaskWriteRegister:
 		if err := need(7); err != nil {
 			return nil, err
 		}
 		r.Address, r.AndMask, r.OrMask = be16(pdu[1:]), be16(pdu[3:]), be16(pdu[5:])
+		if req != nil && (r.Address != req.Address || r.AndMask != req.AndMask || r.OrMask != req.OrMask) {
+			return nil, notEcho(fc, fmt.Sprintf("%d and %#04x or %#04x", r.Address, r.AndMask, r.OrMask), fmt.Sprintf("%d and %#04x or %#04x", req.Address, req.AndMask, req.OrMask))
+		}
 	default:
 		r.Raw = append([]byte(nil), pdu...)
 	}
 	return r, nil
+}
+
+// notEcho reports a write that the slave acknowledged differently.
+func notEcho(fc byte, got, want string) error {
+	return fmt.Errorf("%w: %s was acknowledged as %s, but %s was sent: read the registers back", ErrProtocol, FunctionName(fc), got, want)
 }
 
 // Fields are the request's parameters as a plain map for events and results.

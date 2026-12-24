@@ -394,3 +394,16 @@ func TestCaptureValidationAndExclusivity(t *testing.T) {
 		_ = c2.Wait()
 	}
 }
+
+func TestNamesAreUnique(t *testing.T) {
+	t.Setenv(FakeEnv, "1")
+	for hosts, want := range map[string]string{
+		FakeID + "=tcp://192.0.2.1":           "synthetic",
+		"a=tcp://192.0.2.1,a=tcp://192.0.2.2": "two devices",
+	} {
+		t.Setenv(HostsEnv, hosts)
+		if _, err := New().ListDevices(context.Background()); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", hosts, err)
+		}
+	}
+}

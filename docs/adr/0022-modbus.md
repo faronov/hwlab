@@ -65,3 +65,14 @@ real slave.
 - Passive RTU sniffing relies on the uart plugin's timestamps; one with a
   coarse read size will smear inter-frame gaps, and the analysis gap is
   configurable (`--gap`).
+
+## Since 2026-12
+
+- The acknowledgment of a write is compared with the request (address, value,
+  quantity, masks). A different one is a protocol error, also when recorded
+  traffic is analysed.
+- Unit 0 is the broadcast address on a serial line only, and only for writes.
+  Over TCP it is an address that answers.
+- A request whose caller gives up while it waits for the line is not sent.
+- `fake-modbus` is reserved for the synthetic slave, and a name can stand for one
+  device only.

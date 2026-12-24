@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"math"
 	"net"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 )
@@ -515,5 +517,115 @@ func TestRTURequestsAreWrittenCompletely(t *testing.T) {
 	}
 	if got := s.Holding(3, 1)[0]; got != 7 {
 		t.Errorf("register = %d", got)
+	}
+}
+
+// A valid frame that acknowledges something else is not an acknowledgment.
+func TestWriteEchoIsCompared(t *testing.T) {
+	for name, c := range map[string]struct {
+		req  Request
+		pdu  []byte
+		good bool
+	}{
+		"register":         {Request{Function: FCWriteSingleRegister, Address: 10, Registers: []uint16{777}}, []byte{6, 0, 10, 3, 9}, true},
+		"other register":   {Request{Function: FCWriteSingleRegister, Address: 10, Registers: []uint16{777}}, []byte{6, 0, 11, 3, 9}, false},
+		"other value":      {Request{Function: FCWriteSingleRegister, Address: 10, Registers: []uint16{777}}, []byte{6, 0, 10, 0, 9}, false},
+		"coil":             {Request{Function: FCWriteSingleCoil, Address: 1, Coils: []bool{true}}, []byte{5, 0, 1, 0xFF, 0}, true},
+		"coil off instead": {Request{Function: FCWriteSingleCoil, Address: 1, Coils: []bool{true}}, []byte{5, 0, 1, 0, 0}, false},
+		"registers":        {Request{Function: FCWriteMultipleRegisters, Address: 4, Registers: []uint16{1, 2}}, []byte{16, 0, 4, 0, 2}, true},
+		"fewer registers":  {Request{Function: FCWriteMultipleRegisters, Address: 4, Registers: []uint16{1, 2}}, []byte{16, 0, 4, 0, 1}, false},
+		"mask":             {Request{Function: FCMaskWriteRegister, Address: 4, AndMask: 0xF0, OrMask: 1}, []byte{22, 0, 4, 0, 0xF0, 0, 1}, true},
+		"other mask":       {Request{Function: FCMaskWriteRegister, Address: 4, AndMask: 0xF0, OrMask: 1}, []byte{22, 0, 4, 0, 0xF0, 0, 2}, false},
+	} {
+		if _, err := ParseResponse(1, c.pdu, &c.req); (err == nil) != c.good {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// recPort records what is written and never answers.
+type recPort struct {
+	mu  sync.Mutex
+	got [][]byte
+}
+
+func (p *recPort) Write(b []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.got = append(p.got, bytes.Clone(b))
+	return len(b), nil
+}
+func (p *recPort) Read([]byte) (int, error)           { time.Sleep(time.Millisecond); return 0, nil }
+func (p *recPort) SetReadTimeout(time.Duration) error { return nil }
+
+// A write that waits behind another request and is cancelled there never
+// reaches the bus.
+func TestCancelledWriteIsNotSent(t *testing.T) {
+	port := &recPort{}
+	rtu := NewRTU(port, 9600, "x")
+	rtu.Timeout = 300 * time.Millisecond
+	first := make(chan struct{})
+	go func() {
+		defer close(first)
+		_, _ = rtu.RoundTrip(context.Background(), 1, []byte{3, 0, 0, 0, 1})
+	}()
+	for {
+		port.mu.Lock()
+		n := len(port.got)
+		port.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	t0 := time.Now()
+	if _, err := rtu.RoundTrip(ctx, 1, []byte{6, 0, 10, 0, 1}); !errors.Is(err, context.DeadlineExceeded) || time.Since(t0) > 200*time.Millisecond {
+		t.Errorf("%v after %s", err, time.Since(t0))
+	}
+	<-first
+	time.Sleep(20 * time.Millisecond)
+	port.mu.Lock()
+	defer port.mu.Unlock()
+	if len(port.got) != 1 {
+		t.Errorf("sent %x", port.got)
+	}
+}
+
+// Unit 0 is the broadcast address on a serial line only. Over TCP it is the
+// device itself, whose refusal must not be taken for silence.
+func TestUnitZero(t *testing.T) {
+	a, b := net.Pipe()
+	defer func() { _ = b.Close() }()
+	go func() {
+		buf := make([]byte, 64)
+		if _, err := b.Read(buf); err == nil {
+			_, _ = b.Write(EncodeTCP(1, 0, []byte{0x86, 2}))
+		}
+	}()
+	tcp := NewTCP(a, "x")
+	var ex *ExceptionError
+	if _, err := (&Client{T: tcp}).Do(context.Background(), &Request{Function: FCWriteSingleRegister, Address: 1, Registers: []uint16{5}}); !errors.As(err, &ex) {
+		t.Errorf("tcp: %v", err)
+	}
+	port := &recPort{}
+	if _, err := (&Client{T: NewRTU(port, 9600, "x")}).Do(context.Background(), &Request{Function: FCReadHoldingRegisters, Quantity: 1}); err == nil || len(port.got) != 0 {
+		t.Errorf("a broadcast read was sent: %v", err)
+	}
+}
+
+// Giving up ends a TCP request that has no deadline of its own at once.
+func TestTCPCancel(t *testing.T) {
+	a, b := net.Pipe()
+	defer func() { _ = b.Close() }()
+	go func() { _, _ = io.Copy(io.Discard, b) }()
+	tcp := NewTCP(a, "x")
+	tcp.Timeout = 10 * time.Second
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(20*time.Millisecond, cancel)
+	t0 := time.Now()
+	if _, err := tcp.RoundTrip(ctx, 1, []byte{3, 0, 0, 0, 1}); !errors.Is(err, context.Canceled) || time.Since(t0) > 5*time.Second {
+		t.Errorf("%v after %s", err, time.Since(t0))
 	}
 }

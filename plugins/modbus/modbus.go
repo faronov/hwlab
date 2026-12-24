@@ -145,10 +145,15 @@ func New() *Plugin {
 	}
 	list := func() ([]Entry, error) {
 		es := parseHosts(os.Getenv(HostsEnv))
+		for _, e := range es {
+			if e.ID == FakeID {
+				return nil, fmt.Errorf("%s: %q is the name of the synthetic device, choose another one", HostsEnv, FakeID)
+			}
+		}
 		if fake != nil {
 			es = append(es, Entry{ID: FakeID, Source: "fake", Fake: fake})
 		}
-		return es, nil
+		return es, uniqueIDs(es)
 	}
 	return NewWith(list, defaultOpen)
 }
@@ -175,6 +180,19 @@ func defaultOpen(e Entry, timeout time.Duration) (modbus.Transport, error) {
 		return t, nil
 	}
 	return nil, fmt.Errorf("unsupported address kind %q", e.Addr.Kind)
+}
+
+// uniqueIDs refuses a list in which a name stands for two devices: the first
+// one would be used without a word.
+func uniqueIDs(es []Entry) error {
+	seen := map[string]bool{}
+	for _, e := range es {
+		if seen[e.ID] {
+			return fmt.Errorf("%s: two devices are named %q", HostsEnv, e.ID)
+		}
+		seen[e.ID] = true
+	}
+	return nil
 }
 
 // parseHosts reads HostsEnv; malformed entries are skipped.
