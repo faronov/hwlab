@@ -5,10 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 
 	"google.golang.org/grpc/codes"
@@ -16,6 +16,7 @@ import (
 
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 	"github.com/faronov/hwlab/pkg/pluginsdk"
+	"github.com/faronov/hwlab/plugins/picoscope/backend"
 )
 
 // StreamAnalog is the stream id of every waveform event.
@@ -43,6 +44,7 @@ type capture struct {
 	events    uint64
 	samples   uint64
 	triggered bool
+	warnings  []string
 }
 
 func (c *capture) fail(err error) {
@@ -141,18 +143,23 @@ func (c *capture) run(ctx context.Context) {
 
 func (c *capture) emit(ctx context.Context, acq *acquisition, ref int64) error {
 	blk := acq.blk
-	periodNs := int64(math.Round(blk.SampleIntervalS * 1e9))
-	if periodNs < 1 {
-		return fmt.Errorf("sample interval %.3g s is below the 1 ns the timeline can represent", blk.SampleIntervalS)
+	period := pluginsdk.PeriodOf(blk.SampleIntervalS)
+	if !period.Valid() {
+		return fmt.Errorf("the driver reports a sample interval of %g s", blk.SampleIntervalS)
+	}
+	if over := overflowed(blk); len(over) > 0 {
+		c.mu.Lock()
+		c.warnings = append(c.warnings, "input overflow on "+strings.Join(over, ", ")+": the signal left the range, values there are clipped; choose a larger range")
+		c.mu.Unlock()
 	}
 	names := acq.channelNames()
 	vols := make([][]float32, len(blk.Channels))
 	for i, ch := range blk.Channels {
 		vols[i] = ch.Volts()
 	}
-	trig := int64(0)
+	trig := 0
 	if blk.Triggered {
-		trig = int64(blk.TriggerIndex)
+		trig = blk.TriggerIndex
 	}
 	for off := 0; off < blk.Samples; off += maxChunk {
 		end := min(off+maxChunk, blk.Samples)
@@ -162,9 +169,9 @@ func (c *capture) emit(ctx context.Context, acq *acquisition, ref int64) error {
 				buf = append(buf, v[i])
 			}
 		}
-		first := ref + (int64(off)-trig)*periodNs
+		first := ref + period.Offset(off-trig)
 		ev := &pluginv1.Event{TimestampNs: first, StreamId: StreamAnalog,
-			Payload: &pluginv1.Event_Analog{Analog: &pluginv1.AnalogBatch{SamplePeriodNs: periodNs, Channels: names, Unit: "V", Samples: buf}}}
+			Payload: &pluginv1.Event_Analog{Analog: &pluginv1.AnalogBatch{SamplePeriodNs: period.Ns, SamplePeriodExactNs: period.ExactNs, Channels: names, Unit: "V", Samples: buf}}}
 		ectx, cancel := context.WithTimeout(ctx, emitTimeout)
 		err := c.sink.Emit(ectx, ev)
 		cancel()
@@ -177,6 +184,17 @@ func (c *capture) emit(ctx context.Context, acq *acquisition, ref int64) error {
 		c.mu.Unlock()
 	}
 	return nil
+}
+
+// overflowed names the channels whose signal left the range.
+func overflowed(blk *backend.Block) []string {
+	var out []string
+	for _, ch := range blk.Channels {
+		if ch.Overflow {
+			out = append(out, ch.Name)
+		}
+	}
+	return out
 }
 
 func (c *capture) csv(acq *acquisition) error {
@@ -217,7 +235,7 @@ func (c *capture) csv(acq *acquisition) error {
 		return fmt.Errorf("write waveform.csv: %w", err)
 	}
 	meta := map[string]string{"samples": fmt.Sprint(blk.Samples), "dt_s": fmt.Sprint(blk.SampleIntervalS), "channels": fmt.Sprint(acq.channelNames()),
-		"triggered": fmt.Sprint(blk.Triggered), "unit": "V", "time_zero": "trigger point (first sample when untriggered)"}
+		"triggered": fmt.Sprint(blk.Triggered), "unit": "V", "time_zero": "trigger point (first sample when untriggered)", "overflow": strings.Join(overflowed(blk), ",")}
 	if c.dev.info.Synthetic {
 		meta["synthetic"] = "true"
 	}
@@ -243,6 +261,7 @@ func (c *capture) Result() *pluginv1.StopCaptureResponse {
 		Artifacts: c.artifacts,
 		Stats:     &pluginv1.CaptureStats{Events: c.events, Samples: c.samples},
 		Clock:     c.clockInfo(),
+		Warnings:  c.warnings,
 	}
 }
 

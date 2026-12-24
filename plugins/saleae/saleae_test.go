@@ -3,6 +3,7 @@ package saleae
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -401,7 +402,7 @@ func TestReadersRejectMalformedInput(t *testing.T) {
 	if err := readDigitalCSV(strings.NewReader("Time [s],Channel 0\n0.0,x\n"), 1, nil); err == nil {
 		t.Error("bad level must fail")
 	}
-	if err := readAnalogCSV(strings.NewReader("Time [s],Channel 0\n0.0,abc\n"), 1, func(*analogFrames) error { return nil }); err == nil {
+	if _, err := readAnalogCSV(strings.NewReader("Time [s],Channel 0\n0.0,abc\n"), 1, 1e-6, func(*analogFrames) error { return nil }); err == nil {
 		t.Error("bad analog value must fail")
 	}
 	if err := readTableCSV(strings.NewReader("a,b\n1,2\n"), func([]decodedRow) error { return nil }); err == nil {
@@ -409,5 +410,39 @@ func TestReadersRejectMalformedInput(t *testing.T) {
 	}
 	if err := readDigitalCSV(strings.NewReader(""), 1, nil); err != nil {
 		t.Errorf("empty file: %v", err)
+	}
+}
+
+// Rows that are missing in the middle of a block leave a gap in the times
+// instead of moving everything after them forward.
+func TestReadAnalogCSVKeepsGaps(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("Time [s],Channel 0\n")
+	row := func(i int) { fmt.Fprintf(&b, "%.9f,%d\n", float64(i)*1.6e-6, i) }
+	for i := range 10_000 {
+		if i < 100 || i >= 1100 {
+			row(i)
+		}
+	}
+	var got []*analogFrames
+	st, err := readAnalogCSV(strings.NewReader(b.String()), 1, 1.6e-6, func(f *analogFrames) error { got = append(got, f); return nil })
+	if err != nil || st.Gaps != 1 || st.PeriodS != 1.6e-6 {
+		t.Fatalf("%+v %v", st, err)
+	}
+	n := 0
+	for _, f := range got {
+		for i, v := range f.Samples {
+			if at := float64(f.StartNs) + float64(i)*f.PeriodS*1e9; math.Abs(at-float64(v)*1600) > 1 {
+				t.Fatalf("sample %g is at %.0f ns", v, at)
+			}
+			n++
+		}
+	}
+	if n != 9000 || len(got) > 5 {
+		t.Errorf("%d samples in %d blocks", n, len(got))
+	}
+	// The exported spacing wins over the configured one.
+	if st, err := readAnalogCSV(strings.NewReader(b.String()), 1, 1e-6, func(*analogFrames) error { return nil }); err != nil || math.Abs(st.PeriodS-1.6e-6) > 1e-9 {
+		t.Errorf("%+v %v", st, err)
 	}
 }

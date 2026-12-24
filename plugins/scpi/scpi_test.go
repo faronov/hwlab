@@ -3,6 +3,7 @@ package scpiplugin
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1157,5 +1158,23 @@ func TestSerialCommandsAreWrittenCompletely(t *testing.T) {
 	port := &oneBytePort{}
 	if err := (&serialTransport{port: port}).Write([]byte("VOLT 1.8\n")); err != nil || string(port.got) != "VOLT 1.8\n" {
 		t.Errorf("the instrument got %q, err %v", port.got, err)
+	}
+}
+
+// 625 MS/s is 1.6 ns per sample. Rounding that to 2 ns stretched the trace by
+// a quarter, and a trace that reaches back before the session was moved.
+func TestFractionalPeriodAndEarlyTrace(t *testing.T) {
+	sink := pluginsdk.NewTestSink(8)
+	c := &capture{sink: sink}
+	n := maxChunk + 10
+	if err := c.emitWaveform(context.Background(), 1, &scpi.Waveform{DT: 1.6e-9, T0: -1e-3, Volts: make([]float32, n)}, 400_000); err != nil {
+		t.Fatal(err)
+	}
+	evs := sink.Drain()
+	if len(evs) != 2 || evs[0].GetTimestampNs() != -600_000 || evs[1].GetTimestampNs() != -600_000+int64(maxChunk)*8/5 {
+		t.Fatalf("%d events at %d, %d", len(evs), evs[0].GetTimestampNs(), evs[1].GetTimestampNs())
+	}
+	if a := evs[0].GetAnalog(); a.GetSamplePeriodNs() != 2 || math.Abs(a.GetSamplePeriodExactNs()-1.6) > 1e-9 {
+		t.Errorf("period %d ns, exact %g ns", a.GetSamplePeriodNs(), a.GetSamplePeriodExactNs())
 	}
 }

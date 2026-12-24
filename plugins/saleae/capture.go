@@ -175,6 +175,7 @@ func (c *capture) Result() *pluginv1.StopCaptureResponse {
 			Source: "Logic 2 capture time offset, anchored at host time of StartCapture RPC return",
 			Note:   note,
 		},
+		Warnings: c.warnings,
 	}
 	if rate := c.cfg.DigitalRate; len(c.cfg.Digital) > 0 && rate > 0 {
 		res.Clock.ResolutionNs = int64(1e9 / float64(rate))
@@ -385,18 +386,26 @@ func (c *capture) ingestAnalog(ctx context.Context, path string) (retErr error) 
 			names[i] = n
 		}
 	}
-	period := int64(float64(c.cfg.AnalogDownsample) * 1e9 / float64(c.cfg.AnalogRate))
+	want := float64(c.cfg.AnalogDownsample) / float64(c.cfg.AnalogRate)
 	c.addArtifact("analog.csv", "csv", "text/csv", path, map[string]string{"channels": fmt.Sprint(c.cfg.Analog),
 		"downsample": fmt.Sprint(c.cfg.AnalogDownsample)})
-	return readAnalogCSV(f, len(names), func(b *analogFrames) error {
+	st, err := readAnalogCSV(f, len(names), want, func(b *analogFrames) error {
+		period := pluginsdk.PeriodOf(b.PeriodS)
 		c.mu.Lock()
 		c.samples += uint64(len(b.Samples) / len(names))
 		c.mu.Unlock()
 		return c.emit(ctx, &pluginv1.Event{
 			TimestampNs: c.startNs + b.StartNs, StreamId: streamAnalog,
 			Payload: &pluginv1.Event_Analog{Analog: &pluginv1.AnalogBatch{
-				SamplePeriodNs: period, Channels: names, Unit: "V", Samples: b.Samples}}})
+				SamplePeriodNs: period.Ns, SamplePeriodExactNs: period.ExactNs, Channels: names, Unit: "V", Samples: b.Samples}}})
 	})
+	if st.Gaps > 0 {
+		c.warn("the analog data has %d gap(s): samples are missing there, the time axis is kept", st.Gaps)
+	}
+	if st.PeriodS != want {
+		c.warn("the analog samples are %.6g ns apart, not %.6g ns as configured; the exported times are used", st.PeriodS*1e9, want*1e9)
+	}
+	return err
 }
 
 func (c *capture) ingestAnalyzer(ctx context.Context, i int, a analyzerSpec) (retErr error) {

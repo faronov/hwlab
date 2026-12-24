@@ -556,3 +556,18 @@ func TestUnknownMethodAndCapability(t *testing.T) {
 		t.Error("unknown device accepted")
 	}
 }
+
+func TestCaptureReportsOverflow(t *testing.T) {
+	c, sink, err := startCap(t, fakePlugin(t), map[string]any{"channels": []any{"D"}, "range_v": 5.0, "samples": 20000.0, "sample_rate_hz": 100e3}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	sink.Drain()
+	res := c.Result()
+	if len(res.GetWarnings()) != 1 || !strings.Contains(res.GetWarnings()[0], "overflow on D") || res.GetArtifacts()[0].GetMetadata()["overflow"] != "D" {
+		t.Errorf("%v %v", res.GetWarnings(), res.GetArtifacts())
+	}
+}

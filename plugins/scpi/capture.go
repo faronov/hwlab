@@ -367,23 +367,31 @@ func (c *capture) oneChannel(ctx context.Context, ch int, ref int64) error {
 	}); err != nil {
 		return err
 	}
-	periodNs := int64(math.Round(w.DT * 1e9))
-	if periodNs < 1 {
-		return fmt.Errorf("sample period %.3g s is below the 1 ns the timeline can represent", w.DT)
+	if err := c.emitWaveform(ctx, ch, w, ref); err != nil {
+		return err
+	}
+	return c.writeCSV(ch, w)
+}
+
+// emitWaveform turns a transferred trace into analog events. ref is the session
+// time of the instrument's time reference.
+func (c *capture) emitWaveform(ctx context.Context, ch int, w *scpi.Waveform, ref int64) error {
+	period := pluginsdk.PeriodOf(w.DT)
+	if !period.Valid() {
+		return fmt.Errorf("the instrument reports a sample period of %g s", w.DT)
 	}
 	name := fmt.Sprintf("CH%d", ch)
+	// Negative when the samples before the trigger reach back beyond the start
+	// of the session.
 	first := ref + int64(math.Round(w.T0*1e9))
-	if first < 0 {
-		first = 0
-	}
 	for off := 0; off < len(w.Volts); off += maxChunk {
 		end := off + maxChunk
 		if end > len(w.Volts) {
 			end = len(w.Volts)
 		}
-		ev := &pluginv1.Event{TimestampNs: first + int64(off)*periodNs, StreamId: analogStreamID(ch),
+		ev := &pluginv1.Event{TimestampNs: first + period.Offset(off), StreamId: analogStreamID(ch),
 			Payload: &pluginv1.Event_Analog{Analog: &pluginv1.AnalogBatch{
-				SamplePeriodNs: periodNs, Channels: []string{name}, Unit: "V", Samples: w.Volts[off:end]}}}
+				SamplePeriodNs: period.Ns, SamplePeriodExactNs: period.ExactNs, Channels: []string{name}, Unit: "V", Samples: w.Volts[off:end]}}}
 		ectx, cancel := context.WithTimeout(ctx, emitTimeout)
 		err := c.sink.Emit(ectx, ev)
 		cancel()
@@ -397,7 +405,10 @@ func (c *capture) oneChannel(ctx context.Context, ch int, ref int64) error {
 	c.mu.Lock()
 	c.samples += uint64(len(w.Volts))
 	c.mu.Unlock()
+	return nil
+}
 
+func (c *capture) writeCSV(ch int, w *scpi.Waveform) error {
 	path := filepath.Join(c.req.ArtifactDir, fmt.Sprintf("waveform-ch%d.csv", ch))
 	f, err := os.Create(path)
 	if err != nil {
