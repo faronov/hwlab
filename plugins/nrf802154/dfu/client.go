@@ -125,6 +125,10 @@ func (e *Error) Error() string {
 // ErrTimeout is returned when the bootloader does not answer in time.
 var ErrTimeout = errors.New("no response from the DFU bootloader")
 
+// errNoAnswer marks a request that was sent completely and not answered: the
+// time is up, or the port went away.
+var errNoAnswer = errors.New("sent, but not answered")
+
 // Client speaks serial DFU over a port whose Read returns (0, nil) on a
 // read timeout (usbserial.Port).
 type Client struct {
@@ -206,7 +210,7 @@ func (c *Client) request(ctx context.Context, wait time.Duration, op byte, args 
 	for {
 		r, err := c.recv(ctx, wait)
 		if err != nil {
-			return nil, fmt.Errorf("op 0x%02X: %w", op, err)
+			return nil, fmt.Errorf("op 0x%02X: %w: %w", op, errNoAnswer, err)
 		}
 		if len(r) < 3 || r[0] != OpResponse {
 			return nil, fmt.Errorf("op 0x%02X: malformed response % X", op, r)
@@ -371,10 +375,8 @@ func (c *Client) Program(ctx context.Context, img *Image) (Result, error) {
 		last := off+len(obj) >= len(img.Bin)
 		// Executing the last object validates the image, writes the
 		// settings page and resets; flash writes can take a while.
-		_, err := c.request(ctx, 3*c.timeout(), OpExecute)
-		if err != nil {
-			var de *Error
-			if last && !errors.As(err, &de) && ctx.Err() == nil {
+		if _, err := c.request(ctx, 3*c.timeout(), OpExecute); err != nil {
+			if last && errors.Is(err, errNoAnswer) && ctx.Err() == nil {
 				res.Objects++
 				return res, nil // reset before the acknowledgement
 			}

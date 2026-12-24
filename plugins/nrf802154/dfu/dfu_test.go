@@ -337,3 +337,47 @@ func TestTranscriptIsBounded(t *testing.T) {
 		t.Fatal("nil transcript recorded")
 	}
 }
+
+// lastExecute breaks the final OpExecute: sent in part, or answered with noise.
+type lastExecute struct {
+	*dfutest.Bootloader
+	noise bool
+	n     int
+	out   []byte
+}
+
+func (p *lastExecute) Write(b []byte) (int, error) {
+	if b[0] == dfu.OpExecute {
+		if p.n++; p.n == 3 {
+			if !p.noise {
+				return 1, errors.New("USB gone")
+			}
+			p.out = dfu.SlipEncode([]byte{1, 2, 3, 4})
+			return len(b), nil
+		}
+	}
+	return p.Bootloader.Write(b)
+}
+
+func (p *lastExecute) Read(b []byte) (int, error) {
+	if len(p.out) > 0 {
+		n := copy(b, p.out)
+		p.out = p.out[n:]
+		return n, nil
+	}
+	return p.Bootloader.Read(b)
+}
+
+// Only a missing answer to the complete last command may count as success.
+func TestLastExecuteMustBeSentAndNotAnsweredWrongly(t *testing.T) {
+	img, err := dfu.LoadZip(fixture(t, "tiny.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, noise := range []bool{false, true} {
+		c := &dfu.Client{Port: &lastExecute{Bootloader: &dfutest.Bootloader{MTU: 131, MaxData: 4096}, noise: noise}, Timeout: 100 * time.Millisecond}
+		if res, err := c.Program(context.Background(), img); err == nil {
+			t.Errorf("noise %v: reported as programmed: %+v", noise, res)
+		}
+	}
+}
