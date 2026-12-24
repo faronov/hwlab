@@ -177,7 +177,8 @@ core sets)
 
 `--replay SESSION_DIR` serves a recorded session read-only: timeline and
 analysis tools work, `experiment_run` with `plugin: replay` re-emits recorded
-`invoke` events, and `target_op` fails (no hardware). Fixtures:
+`invoke` events. The installed plugins are not loaded: live captures,
+`device_invoke` and `target_op` on hardware fail with `NOT_FOUND`. Fixtures:
 `testdata/real-stlink-stm32-flash/`.
 
 ## Known behaviour

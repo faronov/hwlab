@@ -359,6 +359,13 @@ func (p *Plugin) Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (*plug
 		bin []byte
 		err error
 	)
+	if m := req.GetMethod(); m == "read" || m == "configure" {
+		for _, k := range []string{"dtr", "rts"} {
+			if _, ok := args[k]; ok {
+				return nil, argErr(fmt.Errorf("%s does not take %s: driving a modem line can reset the target; use set_lines or the device configuration, which ask for confirmation", m, k))
+			}
+		}
+	}
 	switch req.GetMethod() {
 	case "status":
 		res, err = p.status(req.GetDeviceId(), args)

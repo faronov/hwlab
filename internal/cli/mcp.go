@@ -20,16 +20,17 @@ func mcpCmd(g *globals) *cobra.Command {
 configure your MCP client with command "hwlab" and args ["mcp", "--stdio"].
 Logs go to stderr; stdout carries protocol messages only.
 
-With --replay SESSION the server also offers the recorded session as plugin
+With --replay SESSION the server offers only the recorded session, as plugin
 "replay" (experiment_run with plugin: replay re-emits its timeline, including
-recorded invoke/target results), so a whole workflow runs without hardware.`,
+recorded invoke/target results). The installed plugins are not available then,
+so a whole workflow runs without touching hardware.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if !stdio {
 				return fmt.Errorf("choose a transport: --stdio")
 			}
 			if replay != "" {
-				if err := g.app.UseReplay(replay); err != nil {
+				if err := g.app.ReplayOnly(replay); err != nil {
 					return err
 				}
 			}
@@ -37,6 +38,6 @@ recorded invoke/target results), so a whole workflow runs without hardware.`,
 		},
 	}
 	c.Flags().BoolVar(&stdio, "stdio", false, "serve MCP over stdin/stdout")
-	c.Flags().StringVar(&replay, "replay", "", "make `plugin: replay` replay this recorded session (no hardware needed)")
+	c.Flags().StringVar(&replay, "replay", "", "serve only this recorded session, as `plugin: replay`; no hardware can be reached")
 	return c
 }

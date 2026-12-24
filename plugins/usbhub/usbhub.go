@@ -71,6 +71,10 @@ type Plugin struct {
 	open map[string]bool // device id -> allow_power_cycle
 
 	jmu sync.Mutex
+
+	// cycle is held from switching a port off until it is on again.
+	cycle   sync.Mutex
+	leftOff error // the last cycle could not confirm that the port is on again
 }
 
 // New returns the plugin for this host's uhubctl.
@@ -279,12 +283,17 @@ func (p *Plugin) OpenDevice(_ context.Context, id string, cfg map[string]any) er
 	return nil
 }
 
-// CloseDevice implements pluginsdk.Plugin.
+// CloseDevice implements pluginsdk.Plugin. It waits for a power cycle whose
+// caller gave up, so that the port is on again before the device is released.
 func (p *Plugin) CloseDevice(_ context.Context, id string) error {
 	p.mu.Lock()
 	delete(p.open, id)
 	p.mu.Unlock()
-	return nil
+	p.cycle.Lock()
+	defer p.cycle.Unlock()
+	err := p.leftOff
+	p.leftOff = nil
+	return err
 }
 
 // StartCapture implements pluginsdk.Plugin; a power switch has no stream.
@@ -498,12 +507,27 @@ func (p *Plugin) plan(ctx context.Context, loc string, args map[string]any) (*pl
 	if !pt.Connected() && len(on) == 0 && !allowDisc {
 		refuse = append(refuse, fmt.Sprintf("no device is enumerated on port %d, so its identity cannot be checked (allow_disconnected=true to cycle it anyway)", port))
 	}
+	for _, c := range hubs {
+		cp, ok := c.Port(port)
+		if c.Location == loc || !ok {
+			continue
+		}
+		if n := len(below(phys, c.PortLocation(port))); n > 0 || cp.Connected() {
+			refuse = append(refuse, fmt.Sprintf("a device is attached to %s, the USB 3 side of port %d, which is switched with it", c.PortLocation(port), port))
+		}
+	}
 	if len(on) == 1 {
 		pl.before = &on[0]
 		pl.serial = on[0].Serial
 		if pl.vidpid == "" {
 			pl.vidpid = fmt.Sprintf("%04x:%04x", on[0].VID, on[0].PID)
 		}
+	}
+	switch {
+	case expUSB != "" && pl.vidpid == "":
+		refuse = append(refuse, fmt.Sprintf("the USB id of the device on port %d cannot be read, so it cannot be compared with the expected %s", port, expUSB))
+	case expSerial != "" && len(on) == 0:
+		refuse = append(refuse, fmt.Sprintf("the USB serial of the device on port %d cannot be read, so it cannot be compared with the expected %q", port, expSerial))
 	}
 	if expUSB != "" && pl.vidpid != "" && !strings.EqualFold(expUSB, pl.vidpid) {
 		refuse = append(refuse, fmt.Sprintf("the device on port %d is %s, not the expected %s", port, pl.vidpid, expUSB))
@@ -547,9 +571,16 @@ func (p *Plugin) powerCycle(ctx context.Context, loc string, allow bool, args ma
 		return nil, status.Errorf(codes.FailedPrecondition, "power_cycle of %s port %d refused: %s", loc, pl.port, strings.Join(pl.refusals, "; "))
 	}
 	rec := map[string]any{"op": "power_cycle", "hub": loc, "port": pl.port, "port_location": pl.portLoc, "usb": pl.vidpid, "serial": pl.serial, "off_ms": offMs}
+	p.cycle.Lock()
+	release := sync.OnceFunc(p.cycle.Unlock)
+	defer release()
+	if ctx.Err() != nil {
+		return nil, status.FromContextError(ctx.Err()).Err()
+	}
 	if err := p.journal(rec, "start", nil); err != nil {
 		return nil, status.Errorf(codes.Internal, "power_cycle refused: cannot write the journal %s: %v", journalPath(), err)
 	}
+	p.leftOff = nil
 	res := pl.result
 	res["off_ms"] = float64(offMs)
 	fail := func(err error) (map[string]any, error) {
@@ -561,13 +592,16 @@ func (p *Plugin) powerCycle(ctx context.Context, loc string, allow bool, args ma
 	if err != nil {
 		// The port may be off: always try to switch it back on.
 		if onErr := p.switchOn(ctx, loc, pl.port); onErr != nil {
-			return fail(status.Errorf(codes.Internal, "power off failed (%v) and power on failed (%v): port %d of hub %s may be left OFF", err, onErr, pl.port, loc))
+			p.leftOff = status.Errorf(codes.Internal, "power off failed (%v) and power on failed (%v): port %d of hub %s may be left OFF", err, onErr, pl.port, loc)
+			return fail(p.leftOff)
 		}
 		return fail(status.Errorf(codes.Internal, "power off failed: %v (power on sent afterwards)", err))
 	}
-	res["power_off_reported"] = reportedOff(out, loc, pl.port)
+	powered, known := reportedPower(out, loc, pl.port)
+	res["power_off_reported"] = known && !powered
 	left := -1
-	for time.Since(t0) < time.Duration(offMs)*time.Millisecond {
+	// A caller that gave up only shortens the time the port is off.
+	for ctx.Err() == nil && time.Since(t0) < time.Duration(offMs)*time.Millisecond {
 		if len(below(p.scan(), pl.portLoc)) == 0 {
 			left = int(time.Since(t0) / time.Millisecond)
 			break
@@ -580,12 +614,14 @@ func (p *Plugin) powerCycle(ctx context.Context, loc string, allow bool, args ma
 	} else {
 		res["device_left_bus_note"] = "the device stayed listed while its port was off (macOS keeps the IORegistry entry until the port is powered again); reenumerated tells whether it came back as a new enumeration"
 	}
-	if rest := time.Duration(offMs)*time.Millisecond - time.Since(t0); rest > 0 {
-		p.sleep(rest)
+	for rest := time.Duration(offMs)*time.Millisecond - time.Since(t0); ctx.Err() == nil && rest > 0; rest = time.Duration(offMs)*time.Millisecond - time.Since(t0) {
+		p.sleep(min(rest, pollEvery))
 	}
 	if err := p.switchOn(ctx, loc, pl.port); err != nil {
-		return fail(status.Errorf(codes.Internal, "port %d of hub %s is left OFF: %v (run: uhubctl -l %s -p %d -a on)", pl.port, loc, err, loc, pl.port))
+		p.leftOff = status.Errorf(codes.Internal, "port %d of hub %s may be left OFF: %v (run: uhubctl -l %s -p %d -a on)", pl.port, loc, err, loc, pl.port)
+		return fail(p.leftOff)
 	}
+	release()
 	res["power_on_reported"] = true
 	tOn := time.Now()
 	back := false
@@ -600,7 +636,7 @@ func (p *Plugin) powerCycle(ctx context.Context, loc string, allow bool, args ma
 				back = true
 			}
 		}
-		if back || time.Since(tOn) >= time.Duration(settleMs)*time.Millisecond {
+		if back || ctx.Err() != nil || time.Since(tOn) >= time.Duration(settleMs)*time.Millisecond {
 			break
 		}
 		p.sleep(pollEvery)
@@ -624,11 +660,15 @@ func (p *Plugin) switchOn(ctx context.Context, loc string, port int) error {
 	var last error
 	for i := 0; i < onAttempts; i++ {
 		out, err := p.run(context.WithoutCancel(ctx), uhubctl.ActionArgs(loc, port, "on")...)
-		if err == nil && !reportedOff(out, loc, port) {
-			return nil
-		}
 		if err == nil {
-			err = errors.New("uhubctl still reports the port off")
+			switch powered, known := reportedPower(out, loc, port); {
+			case powered:
+				return nil
+			case known:
+				err = errors.New("uhubctl still reports the port off")
+			default:
+				err = errors.New("uhubctl did not report the state of the port")
+			}
 		}
 		last = err
 		p.sleep(500 * time.Millisecond)
@@ -636,24 +676,20 @@ func (p *Plugin) switchOn(ctx context.Context, loc string, port int) error {
 	return last
 }
 
-// reportedOff reads the last status block of hub loc in uhubctl's action
-// output (it prints the state before and after) and reports whether port
-// is unpowered there.
-func reportedOff(out, loc string, port int) bool {
+// reportedPower reads the state of the port from the last status block of hub
+// loc in uhubctl's action output (it prints the state before and after). known
+// is false when the output does not have it.
+func reportedPower(out, loc string, port int) (powered, known bool) {
 	hubs, err := uhubctl.Parse(out)
 	if err != nil {
-		return false
+		return false, false
 	}
-	off := false
 	for _, h := range hubs {
-		if h.Location != loc {
-			continue
-		}
-		if pt, ok := h.Port(port); ok {
-			off = !pt.Powered()
+		if pt, ok := h.Port(port); ok && h.Location == loc {
+			powered, known = pt.Powered(), true
 		}
 	}
-	return off
+	return powered, known
 }
 
 func (p *Plugin) journal(rec map[string]any, phase string, opErr error) error {

@@ -101,3 +101,16 @@ func TestSyntheticUSBSessionReplaysWithoutHardware(t *testing.T) {
 	}
 	check(a, rr.SessionID)
 }
+
+// A server started for a recording must not reach the installed plugins.
+func TestReplayOnlyHasNoOtherPlugin(t *testing.T) {
+	src := filepath.Join(testutil.ModuleRoot(t), "testdata", "synthetic-usbcap")
+	a := app.New(config.Config{Home: t.TempDir(), SessionsDir: src, PluginPaths: []string{testutil.BuildFakePlugin(t)}}, nil)
+	t.Cleanup(func() { a.Close(context.Background()) })
+	if err := a.ReplayOnly("latest"); err != nil {
+		t.Fatal(err)
+	}
+	if ids := a.Plugins.IDs(); len(ids) != 1 || ids[0] != replay.PluginID {
+		t.Errorf("plugins %v", ids)
+	}
+}

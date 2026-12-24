@@ -92,6 +92,12 @@ func (a *App) UseReplay(sessionRef string) error {
 	return nil
 }
 
+// ReplayOnly is UseReplay without any other plugin: nothing can reach hardware.
+func (a *App) ReplayOnly(sessionRef string) error {
+	a.Plugins.DropExecutables()
+	return a.UseReplay(sessionRef)
+}
+
 // PluginView is the serialisable description of a plugin.
 type PluginView struct {
 	ID           string       `json:"id"`

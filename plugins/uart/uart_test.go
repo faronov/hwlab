@@ -327,7 +327,7 @@ func TestTransientWriteAndRead(t *testing.T) {
 		t.Errorf("transient write: sent=%q closed=%v", fp.sent(), fp.isClosed())
 	}
 	for _, m := range []string{"configure", "set_lines", "flush"} {
-		if _, _, err := invoke(t, p, "ttyACM0", m, map[string]any{"dtr": true}, nil); status.Code(err) != codes.FailedPrecondition {
+		if _, _, err := invoke(t, p, "ttyACM0", m, nil, nil); status.Code(err) != codes.FailedPrecondition {
 			t.Errorf("%s without an open port: %v", m, err)
 		}
 	}
@@ -631,5 +631,21 @@ func TestPortThatMovedIsRefused(t *testing.T) {
 	}
 	if err := p.OpenDevice(context.Background(), "ttyUSB0", nil); err != nil {
 		t.Errorf("listed again: %v", err)
+	}
+}
+
+// read and configure are called without confirmation, so they must not move
+// the lines that reset a board.
+func TestSafeMethodsRefuseModemLines(t *testing.T) {
+	opened := 0
+	p := NewWith(func() ([]Info, error) { return []Info{{Path: "/dev/ttyACM0"}}, nil },
+		func(string, Mode) (Port, error) { opened++; return nil, errors.New("opened") })
+	for _, m := range []string{"read", "configure"} {
+		if _, _, err := invoke(t, p, "ttyACM0", m, map[string]any{"dtr": true}, nil); status.Code(err) != codes.InvalidArgument {
+			t.Errorf("%s: %v", m, err)
+		}
+	}
+	if opened != 0 {
+		t.Error("the port was opened")
 	}
 }

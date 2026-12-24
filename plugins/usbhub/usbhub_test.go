@@ -29,9 +29,11 @@ type simHub struct {
 	calls   [][]string
 	failOn  bool
 	noFirst bool // the device does not come back
-	slept   []time.Duration
 	ons     int
 	stale   bool // the old entry stays listed (macOS) and nothing re-enumerates
+	usb3    bool // a device sits on the USB 3 side of port 2
+	unseen  bool // the USB scan does not list the device on port 2
+	mute    bool // "on" succeeds without a status
 }
 
 func (s *simHub) listing(loc string) string {
@@ -39,8 +41,12 @@ func (s *simHub) listing(loc string) string {
 	if s.off[2] {
 		p2 = "  Port 2: 0000 off\n"
 	}
+	ss := "  Port 2: 02a0 power 5gbps Rx.Detect\n"
+	if s.usb3 {
+		ss = "  Port 2: 0203 power 5gbps U0 enable connect [174c:55aa]\n"
+	}
 	blocks := map[string]string{
-		"0-2.4":   "Current status for hub 0-2.4 [0bda:0411, USB 3.20, 4 ports, ppps]\n  Port 2: 02a0 power 5gbps Rx.Detect\n",
+		"0-2.4":   "Current status for hub 0-2.4 [0bda:0411, USB 3.20, 4 ports, ppps]\n" + ss,
 		"3-1.4":   "Current status for hub 3-1.4 [0bda:5411, USB 2.10, 4 ports, ppps]\n  Port 1: 0103 power enable connect [10c4:ea60]\n" + p2 + "  Port 3: 0100 power\n  Port 4: 0503 power highspeed enable connect [0bda:5411, USB 2.10, 4 ports, ppps]\n",
 		"3-1.4.4": "Current status for hub 3-1.4.4 [0bda:5411, USB 2.10, 4 ports, ppps]\n  Port 1: 0103 power enable connect [1a86:7523]\n",
 		"3-2":     "Current status for hub 3-2 [05e3:0608, USB 2.00, 4 ports, ganged]\n  Port 1: 0103 power enable connect [1915:154b]\n",
@@ -85,6 +91,9 @@ func (s *simHub) run(_ context.Context, args ...string) (string, error) {
 		}
 		s.off[port] = false
 		s.ons++
+		if s.mute {
+			return "Sent power on request\n", nil
+		}
 	}
 	return before + "Sent power " + action + " request\nNew status for hub " + loc + "\n" + s.listing(loc), nil
 }
@@ -100,6 +109,9 @@ func (s *simHub) scan() []usb.Device {
 		{SysName: "3-2", VID: 0x05e3, PID: 0x0608},
 		{SysName: "3-2.1", VID: 0x1915, PID: 0x154b},
 	}
+	if s.unseen {
+		return ds
+	}
 	if s.stale || !s.off[2] && (!s.noFirst || len(s.calls) <= 2) {
 		addr := 10 + s.ons
 		if s.stale {
@@ -114,12 +126,7 @@ func newSim(t *testing.T) (*Plugin, *simHub) {
 	t.Helper()
 	t.Setenv("HWLAB_HOME", t.TempDir())
 	s := &simHub{off: map[int]bool{}}
-	sleep := func(d time.Duration) {
-		s.mu.Lock()
-		s.slept = append(s.slept, d)
-		s.mu.Unlock()
-		time.Sleep(time.Millisecond)
-	}
+	sleep := func(time.Duration) { time.Sleep(time.Millisecond) }
 	return NewWith(s.run, s.scan, sleep, "uhubctl"), s
 }
 
@@ -205,7 +212,7 @@ func TestPowerCycle(t *testing.T) {
 	if _, err := call(p, "3-1.4", "power_cycle", map[string]any{pluginv1.ArgCoreChecked: "usb-power-cycle", "port": 4.0, "confirm": tokCycle}); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("hub below: %v", err)
 	}
-	n := len(s.calls)
+	n, t0 := len(s.calls), time.Now()
 	r, err := call(p, "3-1.4", "power_cycle", args)
 	if err != nil {
 		t.Fatal(err)
@@ -213,8 +220,8 @@ func TestPowerCycle(t *testing.T) {
 	if r["power_off_reported"] != true || r["device_left_bus"] != true || r["power_on_reported"] != true || r["reenumerated"] != true || r["rail_state"] != "unverified" {
 		t.Fatalf("%v", r)
 	}
-	if slices.Max(s.slept) < 400*time.Millisecond {
-		t.Fatalf("off time not honoured: slept %v", s.slept)
+	if d := time.Since(t0); d < 500*time.Millisecond {
+		t.Fatalf("off time not honoured: %s", d)
 	}
 	var acts []string
 	for _, c := range s.calls[n:] {
@@ -295,5 +302,62 @@ func TestPowerCycleOnlyThroughTheCore(t *testing.T) {
 		if slices.Contains(c, "-a") {
 			t.Fatalf("switched: %v", c)
 		}
+	}
+}
+
+func TestPlanFailsClosed(t *testing.T) {
+	for name, c := range map[string]struct {
+		set  func(*simHub)
+		args map[string]any
+		want string
+	}{
+		"USB 3 side":      {func(s *simHub) { s.usb3 = true }, nil, "0-2.4.2"},
+		"serial not seen": {func(s *simHub) { s.unseen = true }, map[string]any{"expect_serial": "AABBCC001122"}, "cannot be read"},
+	} {
+		p, s := newSim(t)
+		c.set(s)
+		args := map[string]any{"port": 2.0}
+		for k, v := range c.args {
+			args[k] = v
+		}
+		r, err := call(p, "3-1.4", "plan", args)
+		if err != nil || r["switchable"] != false || !strings.Contains(fmt.Sprint(r["refusals"]), c.want) {
+			t.Errorf("%s: %v %v", name, r["refusals"], err)
+		}
+	}
+}
+
+// No news is not good news: the port may be off.
+func TestPowerOnHasToBeReported(t *testing.T) {
+	p, s := newSim(t)
+	s.mute = true
+	_ = p.OpenDevice(context.Background(), "3-1.4", map[string]any{keyAllow: true})
+	_, err := call(p, "3-1.4", "power_cycle", map[string]any{pluginv1.ArgCoreChecked: "usb-power-cycle", "port": 2.0, "off_ms": 500.0, "confirm": tokCycle})
+	if err == nil || !strings.Contains(err.Error(), "may be left OFF") || s.ons != onAttempts {
+		t.Errorf("%v after %d attempts", err, s.ons)
+	}
+}
+
+// The caller gives up while the port is off: it is switched on early, and the
+// device is not released before that.
+func TestCancelledCycleSwitchesOnBeforeTheRelease(t *testing.T) {
+	p, s := newSim(t)
+	_ = p.OpenDevice(context.Background(), "3-1.4", map[string]any{keyAllow: true})
+	st, err := structpb.NewStruct(map[string]any{pluginv1.ArgCoreChecked: "usb-power-cycle", "port": 2.0, "off_ms": 30000.0, "confirm": tokCycle})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	isOff := func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.off[2] }
+	go func() {
+		_, _ = p.Invoke(ctx, &pluginv1.InvokeRequest{DeviceId: "3-1.4", Capability: pluginv1.CapPowerSwitch, Method: "power_cycle", Args: st})
+	}()
+	for !isOff() {
+		time.Sleep(time.Millisecond)
+	}
+	t0 := time.Now()
+	cancel()
+	if err := p.CloseDevice(context.Background(), "3-1.4"); err != nil || isOff() || time.Since(t0) > 10*time.Second {
+		t.Errorf("released after %s with the port off=%v: %v", time.Since(t0), isOff(), err)
 	}
 }

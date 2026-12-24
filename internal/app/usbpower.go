@@ -532,10 +532,14 @@ func (a *App) usbPowerCycle(ctx context.Context, req TargetRequest) (*TargetResu
 	if err := b.OpenDevice(ctx, pp.hub.LocalID, cfg); err != nil {
 		return res, fmt.Errorf("open %s: %w", pp.hub.ID, err)
 	}
-	defer func() { _ = b.CloseDevice(context.WithoutCancel(ctx), pp.hub.LocalID) }()
 	out, err := a.invokeOn(ctx, b, pp.hub.LocalID, pluginv1.CapPowerSwitch, "power_cycle", args, true)
+	// Waits until the port is on again when ctx was cancelled during the cycle.
+	cerr := b.CloseDevice(context.WithoutCancel(ctx), pp.hub.LocalID)
 	if err != nil {
-		return res, err
+		if ctx.Err() != nil && cerr == nil {
+			err = fmt.Errorf("%w; the port is not left off", err)
+		}
+		return res, errors.Join(err, cerr)
 	}
 	pp.view["power_cycle"] = out
 	// The serial nodes come back a little after the device enumerates.

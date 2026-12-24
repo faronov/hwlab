@@ -27,7 +27,9 @@ port path, e.g. `1-4.2`), capability `PowerSwitch` (new well-known id):
 * `plan` (safe): what `power_cycle` of a port would do and every refusal.
 * `power_cycle` (confirm): `uhubctl -l HUB -p N -a off`, wait `off_ms`
   (default 3000, 500..30000), `-a on` (up to 3 attempts; a port that stays
-  off is a loud error naming the recovery command), then wait up to
+  off, or whose state uhubctl does not report, is a loud error naming the
+  recovery command; a caller that gives up only shortens `off_ms`, and the hub
+  is not released before the port is on again), then wait up to
   `settle_ms` for the device to come back as a new enumeration (new bus
   address or IORegistry id: macOS keeps the old entry listed while the port
   is off). Without `-e` uhubctl switches the same port of the hub's USB 3
@@ -46,7 +48,8 @@ checks below.
 Refusals (plugin): the hub does not declare `ppps`; the port carries a hub
 or more than one USB device; nothing is enumerated on the port (its
 identity cannot be checked) unless `allow_disconnected=true`; the device
-does not match `expect_usb`/`expect_serial`.
+does not match `expect_usb`/`expect_serial`, or cannot be read while one of
+them is given; a device is attached to the same port of the USB 3 companion.
 
 **Core op `usb-power-cycle`** (`target_op`, `hwlab target usb-port
 power-cycle`). `device` names any registered device. The core:

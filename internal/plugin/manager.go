@@ -110,6 +110,18 @@ func (m *Manager) Discover() {
 	}
 }
 
+// DropExecutables forgets the plugin executables, so that only builtin
+// backends can be used.
+func (m *Manager) DropExecutables() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, s := range m.slots {
+		if s.factory == nil {
+			delete(m.slots, id)
+		}
+	}
+}
+
 // RegisterBuiltin adds an in-process backend (e.g. replay).
 func (m *Manager) RegisterBuiltin(id string, factory func() (Backend, error)) {
 	m.mu.Lock()
