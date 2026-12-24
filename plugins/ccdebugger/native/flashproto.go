@@ -187,6 +187,9 @@ type ProgramResult struct {
 	CRCs             int
 	Elapsed          time.Duration
 	ResetRequired    bool
+	// PreservedBytes of the erased pages are outside the image: they were
+	// read before the erase and written back.
+	PreservedBytes int
 }
 
 // FlashSink receives streamed flash data.

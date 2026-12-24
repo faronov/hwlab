@@ -411,7 +411,9 @@ hwlab target identify --attach --post DebugProbe.enable_dma --post DebugProbe.re
 Native erase/program/config write need `--yes`, a confirmation token and the
 `allow_flash_erase` / `allow_flash_program` / `allow_chip_erase` /
 `allow_config_write` tiers; the default `preserve-device-config` mode never
-touches the lock page. They are simulator-tested only. A full native flash read
+touches the lock page. `program` erases whole pages: what the image does not
+cover there (gaps in a HEX file, the rest of the last page) is read before the
+erase and written back, except with `chip_erase`. They are simulator-tested only. A full native flash read
 takes ~3 min (64 B per round trip; cc-tool ~26 s in fast mode); CRC verify of a
 full image takes ~3.4 s. Opt-in hardware tests:
 `HWLAB_CC_NATIVE_RESET=1 HWLAB_CC_NATIVE_DEBUG=1 go test -tags hardware ./plugins/ccdebugger/native`.

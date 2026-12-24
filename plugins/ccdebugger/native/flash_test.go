@@ -193,7 +193,8 @@ func TestProgramReadbackAndChunking(t *testing.T) {
 	if !res.Verified || res.Verify != VerifyReadback || !res.ResetRequired || res.BytesProgrammed < 5000 {
 		t.Fatalf("result = %+v", res)
 	}
-	if want := len(plan.Blocks); res.BlocksProgrammed != want || s.writeCount != want || s.eraseCount != 3 {
+	// The last page is written whole, with what was there behind the image.
+	if want := 3 * 2048 / flashplan.BlockSize; res.BlocksProgrammed != want || s.writeCount != want || s.eraseCount != 3 {
 		t.Fatalf("blocks=%d writes=%d erases=%d want %d/%d/3", res.BlocksProgrammed, s.writeCount, s.eraseCount, want, want)
 	}
 	for _, b := range plan.Blocks {
@@ -204,14 +205,9 @@ func TestProgramReadbackAndChunking(t *testing.T) {
 	if !bytes.Equal(s.flash[0x1000:0x1000+5000], img) {
 		t.Fatal("flash does not hold the image")
 	}
-	// The rest of the last erased page is blank; everything else is untouched.
 	for i := range s.flash {
-		in := i >= 0x1000 && i < 0x1000+3*2048
-		switch {
-		case in && i >= 0x1000+5000 && s.flash[i] != 0xFF:
-			t.Fatalf("tail of erased page not blank at %#x", i)
-		case !in && s.flash[i] != orig[i]:
-			t.Fatalf("byte outside the plan changed at %#x", i)
+		if (i < 0x1000 || i >= 0x1000+5000) && s.flash[i] != orig[i] {
+			t.Fatalf("byte outside the image changed at %#x", i)
 		}
 	}
 }
@@ -251,7 +247,7 @@ func TestProgramVerifyModes(t *testing.T) {
 		_, d := progSession(t, progPerms())
 		plan := buildPlan(t, d, nil, 0x4000, pattern(3000, 9), flashplan.PreserveDeviceConfig)
 		res, err := d.Program(plan, ProgramOptions{Confirm: ConfirmProgram, Verify: mode})
-		if err != nil || !res.Verified || res.Verify != mode || res.CRCs != len(plan.Blocks) {
+		if err != nil || !res.Verified || res.Verify != mode || res.CRCs != 2*2048/flashplan.BlockSize {
 			t.Fatalf("%s: %+v, %v", mode, res, err)
 		}
 	}

@@ -9,6 +9,7 @@
 package flashplan
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -162,8 +163,10 @@ type Plan struct {
 	ChipErase  bool    // erase the whole chip (full-chip-image only)
 	ErasePages []int   // pages to erase, ascending; empty with ChipErase
 	Blocks     []Block // blocks to program, ascending, all-0xFF blocks skipped
-	// Preserve lists ranges that must be read before their page is erased and
-	// rewritten afterwards (the secondary IEEE in preserve-mac mode).
+	// Preserve lists the ranges of the erased pages that the image does not
+	// cover, ascending: they are read before the erase and written back, like
+	// the gaps between HEX segments and the secondary IEEE in preserve-mac
+	// mode. Empty with ChipErase.
 	Preserve []Range
 	// TouchesConfig is true if the plan modifies the lock-bit page; such a plan
 	// needs the device-configuration write permission.
@@ -233,9 +236,6 @@ func Build(g target.Geometry, lock *target.Lock, img Image, opt Options) (Plan, 
 			pages[pg] = true
 		}
 	}
-	if p.TouchesConfig && opt.Mode == PreserveMAC {
-		p.Preserve = []Range{{macStart, target.IEEESize}}
-	}
 	if !opt.ChipErase {
 		for pg := range pages {
 			if lock != nil && lock.PageLocked(pg) {
@@ -244,30 +244,67 @@ func Build(g target.Geometry, lock *target.Lock, img Image, opt Options) (Plan, 
 			p.ErasePages = append(p.ErasePages, pg)
 		}
 		sort.Ints(p.ErasePages)
+		p.Preserve = uncovered(g.PageSize, p.ErasePages, img)
 	}
-	// Preserved bytes are rewritten from the backup, so the image must not
-	// carry them: Build already rejected overlap above.
-	for _, s := range img.Sections {
-		for off := 0; off < len(s.Data); {
-			addr := s.Addr + off
-			// Cut at BlockSize alignment so a block never crosses a page.
-			end := min(s.End(), (addr/BlockSize+1)*BlockSize)
-			bs := addr &^ (target.WordSize - 1)
-			be := (end + target.WordSize - 1) &^ (target.WordSize - 1)
-			buf := make([]byte, be-bs)
-			for i := range buf {
-				buf[i] = 0xFF
-			}
-			copy(buf[addr-bs:], s.Data[off:off+(end-addr)])
-			if allFF(buf) {
-				p.SkippedBlocks++
-			} else {
-				p.Blocks = mergeBlock(p.Blocks, Block{bs, buf})
-			}
-			off += end - addr
+	for _, b := range split(img) {
+		bs := b.Addr &^ (target.WordSize - 1)
+		be := (b.Addr + len(b.Data) + target.WordSize - 1) &^ (target.WordSize - 1)
+		buf := bytes.Repeat([]byte{0xFF}, be-bs)
+		copy(buf[b.Addr-bs:], b.Data)
+		if allFF(buf) {
+			p.SkippedBlocks++
+		} else {
+			p.Blocks = mergeBlock(p.Blocks, Block{bs, buf})
 		}
 	}
 	return p, nil
+}
+
+// split cuts the image at BlockSize alignment, so no block crosses a page.
+func split(img Image) []Block {
+	var out []Block
+	for _, s := range img.Sections {
+		for addr := s.Addr; addr < s.End(); {
+			end := min(s.End(), (addr/BlockSize+1)*BlockSize)
+			out = append(out, Block{addr, s.Data[addr-s.Addr : end-s.Addr]})
+			addr = end
+		}
+	}
+	return out
+}
+
+// VerifyBlocks are the exact bytes of the image, 0xFF included, for a
+// comparison with the flash.
+func VerifyBlocks(g target.Geometry, img Image) ([]Block, error) {
+	if len(img.Sections) == 0 || img.Sections[0].Addr < 0 || img.Highest() > g.FlashSize {
+		return nil, fmt.Errorf("image is empty or ends at 0x%X, beyond the %d-byte flash", img.Highest(), g.FlashSize)
+	}
+	return split(img), nil
+}
+
+// uncovered returns the ranges of pages (ascending) without image bytes.
+func uncovered(size int, pages []int, img Image) []Range {
+	var out []Range
+	secs := img.Sections
+	for _, pg := range pages {
+		at, end := pg*size, (pg+1)*size
+		for at < end {
+			for len(secs) > 0 && secs[0].End() <= at {
+				secs = secs[1:]
+			}
+			next := end
+			if len(secs) > 0 {
+				next = min(end, secs[0].Addr)
+			}
+			if at < next {
+				out = append(out, Range{at, next - at})
+			}
+			if at = next; at < end {
+				at = secs[0].End()
+			}
+		}
+	}
+	return out
 }
 
 // mergeBlock adds b, coalescing with the previous block when contiguous and

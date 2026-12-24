@@ -266,7 +266,7 @@ func programMap(r native.ProgramResult, path string) map[string]any {
 	return map[string]any{
 		"ok": true, "path": path, "chip": r.Chip, "mode": string(r.Mode), "erased_pages": er,
 		"blocks_programmed": float64(r.BlocksProgrammed), "bytes_programmed": float64(r.BytesProgrammed),
-		"skipped_blank_blocks": float64(r.SkippedBlocks), "verify": string(r.Verify), "verified": r.Verified,
+		"skipped_blank_blocks": float64(r.SkippedBlocks), "preserved_bytes": float64(r.PreservedBytes), "verify": string(r.Verify), "verified": r.Verified,
 		"crc_checks": float64(r.CRCs), "elapsed_ms": float64(r.Elapsed.Milliseconds()),
 		"reset_required": r.ResetRequired,
 		"note":           "the target must be reset (reset_halt) before it runs again; programming clobbers scratch RAM and DMA state",
@@ -344,22 +344,17 @@ func (p *Plugin) nativeVerify(id string, args map[string]any) (map[string]any, e
 	if err != nil {
 		return nil, mapErr(err)
 	}
-	lk, err := d.ReadLock()
-	if err != nil {
-		return nil, mapErr(err)
-	}
-	plan, err := flashplan.Build(ci.Geometry, &lk, img, flashplan.Options{Mode: flashplan.FullChipImage})
+	blocks, err := flashplan.VerifyBlocks(ci.Geometry, img)
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
-	crcs, err := d.VerifyFlash(plan.Blocks, vm, nil)
+	crcs, err := d.VerifyFlash(blocks, vm, nil)
 	if err != nil {
 		return nil, mapErr(err)
 	}
 	return map[string]any{
-		"ok": true, "path": path, "chip": ci.Chip, "verify": string(vm), "blocks": float64(len(plan.Blocks)),
-		"crc_checks": float64(crcs), "image_bytes": float64(plan.ImageBytes),
-		"note": "all-0xFF blocks of the image are not compared",
+		"ok": true, "path": path, "chip": ci.Chip, "verify": string(vm), "blocks": float64(len(blocks)),
+		"crc_checks": float64(crcs), "image_bytes": float64(img.Size()),
 	}, nil
 }
 

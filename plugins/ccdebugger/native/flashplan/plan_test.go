@@ -3,6 +3,7 @@ package flashplan
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -125,7 +126,7 @@ func TestBuildPreservationPolicy(t *testing.T) {
 		t.Error("default mode wrote the lock page")
 	}
 	p, err := Build(g, unlocked(), img(t, lp, []byte{1, 2, 3, 4}), Options{Mode: PreserveMAC})
-	if err != nil || !p.TouchesConfig || len(p.Preserve) != 1 || p.Preserve[0] != (Range{g.SecondaryIEEEAddr(), 8}) {
+	if err != nil || !p.TouchesConfig || len(p.Preserve) != 1 || p.Preserve[0] != (Range{lp + 4, g.PageSize - 4}) {
 		t.Fatalf("preserve-mac: %+v %v", p, err)
 	}
 	if _, err := Build(g, unlocked(), img(t, g.SecondaryIEEEAddr(), make([]byte, 8)), Options{Mode: PreserveMAC}); err == nil {
@@ -197,5 +198,24 @@ func TestIntelHex(t *testing.T) {
 		if _, err := ParseIntelHex(strings.NewReader(h)); err == nil {
 			t.Errorf("%s accepted", name)
 		}
+	}
+}
+
+// Every byte of an erased page that the image does not cover is preserved.
+func TestBuildPreservesWhatTheImageDoesNotCover(t *testing.T) {
+	g := geom(t)
+	ps := g.PageSize
+	i, err := Normalize([]Section{{3, make([]byte, 2)}, {10, make([]byte, ps)}, {4*ps - 1, []byte{1}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := Build(g, unlocked(), i, Options{})
+	want := []Range{{0, 3}, {5, 5}, {ps + 10, ps - 10}, {3 * ps, ps - 1}}
+	if err != nil || !slices.Equal(p.Preserve, want) {
+		t.Fatalf("%v, want %v (%v)", p.Preserve, want, err)
+	}
+	whole, err := Build(g, unlocked(), img(t, 2*ps, make([]byte, 2*ps)), Options{})
+	if err != nil || len(whole.Preserve) != 0 {
+		t.Fatalf("%v %v", whole.Preserve, err)
 	}
 }

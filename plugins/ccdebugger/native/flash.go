@@ -346,6 +346,11 @@ func planCheck(plan flashplan.Plan, live target.Geometry, lock target.Lock) erro
 		return errPreflightf("plan has no blocks to program")
 	}
 	erased := map[int]bool{}
+	for _, r := range plan.Preserve {
+		if r.Addr < 0 || r.Len < 1 || r.Addr+r.Len > live.FlashSize || r.Addr/live.PageSize != (r.Addr+r.Len-1)/live.PageSize {
+			return errPreflightf("preserved range 0x%X+%d is not inside one page of the flash", r.Addr, r.Len)
+		}
+	}
 	for _, pg := range plan.ErasePages {
 		if pg < 0 || pg >= live.Pages {
 			return errPreflightf("erase page %d outside 0..%d", pg, live.Pages-1)
@@ -433,20 +438,12 @@ func (d *Debugger) Program(plan flashplan.Plan, opt ProgramOptions) (res Program
 		return res, err
 	}
 	g := live.Geometry
-	blocks := append([]flashplan.Block(nil), plan.Blocks...)
-	for _, r := range plan.Preserve {
-		saved, err := d.ReadFlashBytes(r.Addr, r.Len)
-		if err != nil {
-			return res, err
-		}
-		blocks = append(blocks, flashplan.Block{Addr: r.Addr, Data: saved})
+	blocks, err := d.mergePreserved(g, plan)
+	if err != nil {
+		return res, err
 	}
-	sort.Slice(blocks, func(i, j int) bool { return blocks[i].Addr < blocks[j].Addr })
-	// Preserved data replaces, never duplicates, image bytes (Build rejects overlap).
-	for i := 1; i < len(blocks); i++ {
-		if blocks[i].Addr < blocks[i-1].Addr+len(blocks[i-1].Data) {
-			return res, errPreflightf("preserved range overlaps an image block")
-		}
+	for _, r := range plan.Preserve {
+		res.PreservedBytes += r.Len
 	}
 	pages := plan.ErasePages
 	if plan.ChipErase {
@@ -524,6 +521,46 @@ func (d *Debugger) Program(plan flashplan.Plan, opt ProgramOptions) (res Program
 	}
 	res.Elapsed = d.cfg.Now().Sub(start)
 	return res, nil
+}
+
+// mergePreserved reads the ranges of the plan that the erase would lose and
+// returns the blocks with them: pages with such a range are written whole.
+func (d *Debugger) mergePreserved(g target.Geometry, plan flashplan.Plan) ([]flashplan.Block, error) {
+	pages := map[int][]byte{}
+	for _, r := range plan.Preserve {
+		pg := r.Addr / g.PageSize
+		if pages[pg] == nil {
+			old, err := d.ReadFlashBytes(pg*g.PageSize, g.PageSize)
+			if err != nil {
+				return nil, fmt.Errorf("reading page %d, which the image covers only in part; nothing was erased: %w", pg, err)
+			}
+			pages[pg] = old
+		}
+	}
+	old := map[int][]byte{}
+	for pg, b := range pages {
+		old[pg] = bytes.Clone(b)
+	}
+	var out []flashplan.Block
+	for _, b := range plan.Blocks {
+		if p := pages[b.Addr/g.PageSize]; p != nil {
+			copy(p[b.Addr%g.PageSize:], b.Data)
+		} else {
+			out = append(out, b)
+		}
+	}
+	// Last, because blocks are padded to whole words with 0xFF.
+	for _, r := range plan.Preserve {
+		pg, off := r.Addr/g.PageSize, r.Addr%g.PageSize
+		copy(pages[pg][off:off+r.Len], old[pg][off:])
+	}
+	for pg, p := range pages {
+		for off := 0; off < len(p); off += flashplan.BlockSize {
+			out = append(out, flashplan.Block{Addr: pg*g.PageSize + off, Data: p[off:min(off+flashplan.BlockSize, len(p))]})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Addr < out[j].Addr })
+	return out, nil
 }
 
 func allFFBytes(b []byte) bool {

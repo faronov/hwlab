@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/codes"
 
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
+	"github.com/faronov/hwlab/plugins/ccdebugger/native"
 )
 
 func flashCfg() map[string]any {
@@ -226,4 +227,35 @@ func TestNativeFlashMethodsDanger(t *testing.T) {
 	if len(seen) != len(want) {
 		t.Fatalf("missing methods: %v", seen)
 	}
+}
+
+// The rest of the pages an image touches used to be erased, and verify did
+// not look at 0xFF bytes of the image.
+func TestNativeProgramKeepsWhatIsOutsideTheImage(t *testing.T) {
+	p, o := nativePlugin(t, &fakeTool{err: os.ErrNotExist})
+	openWith(t, p, flashCfg())
+	call(t, p, pluginv1.CapDebugProbe, "attach", nil)
+	call(t, p, pluginv1.CapDebugProbe, "enable_dma", nil)
+	flash := func() []byte { b, _ := native.SimulatorFlash(o.last.Transport); return bytes.Clone(b) }
+	want := flash()
+	file := func(name, s string) string {
+		f := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(f, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	// 3 bytes at 0x1001 and 2 at 0x100A in one page, 1 at 0x3003 in another.
+	path := file("a.hex", ":03100100010203E6\n:02100A000405DB\n:0130030006C6\n:00000001FF\n")
+	copy(want[0x1001:], []byte{1, 2, 3})
+	copy(want[0x100A:], []byte{4, 5})
+	want[0x3003] = 6
+	r := call(t, p, pluginv1.CapFlashProgramming, "program", map[string]any{"path": path, "confirm": "program-flash"})
+	if !bytes.Equal(flash(), want) || r["preserved_bytes"] != float64(2*2048-6) {
+		t.Fatalf("flash differs outside the image: %v", r)
+	}
+	call(t, p, pluginv1.CapFlashProgramming, "verify", map[string]any{"path": path})
+	blank := file("ff.bin", string(bytes.Repeat([]byte{0xFF}, 16)))
+	_, err := invoke(t, p, pluginv1.CapFlashProgramming, "verify", "90000003", map[string]any{"path": blank, "base": "0x1000"})
+	wantCode(t, err, codes.DataLoss)
 }
