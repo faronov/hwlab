@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"github.com/faronov/hwlab/internal/testutil"
 	"hash/crc32"
 	"strings"
 	"testing"
@@ -214,4 +215,20 @@ func TestCheckConfigCC2538(t *testing.T) {
 	if s := strings.Join(v, ";"); !strings.Contains(s, "debug lock") || !strings.Contains(s, "bootloader would be disabled") {
 		t.Fatal(v)
 	}
+}
+
+func TestInterruptedEntryReleasesTheLines(t *testing.T) {
+	fastEntry(t)
+	var last [2]bool
+	set := func(d, r bool) (bool, error) { last = [2]bool{d, r}; return true, nil }
+	testutil.CancelEverywhere(t, func(ctx *testutil.Fuse) error {
+		if _, err := Enter(ctx, set, EntryDTRRTS); err != nil {
+			return err
+		}
+		return Release(set, EntryDTRRTS)
+	}, func(at int) {
+		if last != [2]bool{} {
+			t.Fatalf("cancelled at %d: lines stay %v", at, last)
+		}
+	})
 }

@@ -2,6 +2,7 @@ package bsl
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -86,6 +87,13 @@ func Enter(ctx context.Context, set Lines, e Entry) (atomic bool, err error) {
 	}
 	bslLow, resetLow, _ := e.levels()
 	atomic = true
+	defer func() { // a chip must not stay in reset when this stops early
+		if err != nil {
+			if rerr := Release(set, e); rerr != nil {
+				err = errors.Join(err, fmt.Errorf("RESET and the backdoor pin could not be released: %w", rerr))
+			}
+		}
+	}()
 	for _, st := range []struct {
 		lv [2]bool
 		d  time.Duration

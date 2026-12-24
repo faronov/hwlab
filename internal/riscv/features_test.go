@@ -3,6 +3,7 @@ package riscv_test
 import (
 	"bytes"
 	"errors"
+	"github.com/faronov/hwlab/internal/testutil"
 	"testing"
 
 	"github.com/faronov/hwlab/internal/jtag"
@@ -493,4 +494,38 @@ func TestBusBatch(t *testing.T) {
 	if _, err := dm.BusBatch(ctx, []riscv.BusOp{{Kind: riscv.BusRead, Addr: 0x60003000, Words: 0}}); err == nil {
 		t.Fatal("empty read accepted")
 	}
+}
+
+// A cancelled call must not leave the hart in reset, with a request pending or
+// with the debugger's own settings.
+func TestCancelledCallsLeaveNoRequestBehind(t *testing.T) {
+	const requests = 1<<31 | 1<<30 | 1<<29 | 1<<1 // haltreq, resumereq, hartreset, ndmreset
+	dm, tgt := setup(t, fullCfg())
+	clean := func(what string, bits uint32) func(int) {
+		return func(at int) {
+			if tgt.Control&bits != 0 {
+				t.Fatalf("%s cancelled at %d: dmcontrol stays 0x%08x", what, at, tgt.Control)
+			}
+		}
+	}
+	for _, k := range []riscv.ResetKind{riscv.ResetSystem, riscv.ResetHart} {
+		testutil.CancelEverywhere(t, func(c *testutil.Fuse) error { return dm.Reset(c, k, false) }, clean(string(k), requests))
+	}
+	testutil.CancelEverywhere(t, func(c *testutil.Fuse) error { _, err := dm.Resume(c); return err }, clean("resume", requests))
+	testutil.CancelEverywhere(t, func(c *testutil.Fuse) error { _, err := dm.Halt(c); return err }, clean("halt", requests))
+	dcsr := tgt.CSR(0, 0x7B0)
+	testutil.CancelEverywhere(t, func(c *testutil.Fuse) error { _, err := dm.StepN(c, 2); return err }, func(at int) {
+		clean("step", requests)(at)
+		if v := tgt.CSR(0, 0x7B0); v&4 != dcsr&4 {
+			t.Fatalf("step cancelled at %d: dcsr.step stays set (0x%08x)", at, v)
+		}
+	})
+	if err := dm.WriteReg(ctx, riscv.CSRTSelect, 1); err != nil {
+		t.Fatal(err)
+	}
+	testutil.CancelEverywhere(t, func(c *testutil.Fuse) error { _, err := dm.Triggers(c); return err }, func(at int) {
+		if v, err := dm.ReadReg(ctx, riscv.CSRTSelect); err != nil || v != 1 {
+			t.Fatalf("triggers cancelled at %d: tselect is %d (%v)", at, v, err)
+		}
+	})
 }

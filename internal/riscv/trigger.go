@@ -69,7 +69,7 @@ func (m *DM) Triggers(ctx context.Context) ([]Trigger, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: tselect not readable (no trigger module?): %w", ErrTrigger, err)
 	}
-	defer func() { _ = m.WriteReg(ctx, CSRTSelect, orig) }()
+	defer func() { _ = m.WriteReg(context.WithoutCancel(ctx), CSRTSelect, orig) }()
 	var out []Trigger
 	for i := 0; i < maxTriggers; i++ {
 		if err := m.WriteReg(ctx, CSRTSelect, uint32(i)); err != nil {
@@ -127,7 +127,7 @@ func (m *DM) RestoreTriggers(ctx context.Context, saved []TriggerState) error {
 		return err
 	}
 	orig, _ := m.ReadReg(ctx, CSRTSelect)
-	defer func() { _ = m.WriteReg(ctx, CSRTSelect, orig) }()
+	defer func() { _ = m.WriteReg(context.WithoutCancel(ctx), CSRTSelect, orig) }()
 	for _, s := range saved {
 		if err := m.WriteReg(ctx, CSRTSelect, uint32(s.Index)); err != nil {
 			return err
@@ -169,7 +169,7 @@ func (m *DM) SetBreakpoint(ctx context.Context, addr uint32) (Breakpoint, error)
 		return Breakpoint{}, err
 	}
 	orig, _ := m.ReadReg(ctx, CSRTSelect)
-	defer func() { _ = m.WriteReg(ctx, CSRTSelect, orig) }()
+	defer func() { _ = m.WriteReg(context.WithoutCancel(ctx), CSRTSelect, orig) }()
 	var errs []string
 	for _, t := range ts {
 		if t.InUse || t.DMode {
@@ -199,7 +199,7 @@ func (m *DM) tryTrigger(ctx context.Context, t Trigger, typ int, addr uint32) (B
 	}
 	want := ExecTrigger(typ)
 	fail := func(why string) (Breakpoint, error) {
-		_ = m.RestoreTriggers(ctx, []TriggerState{saved})
+		_ = m.RestoreTriggers(context.WithoutCancel(ctx), []TriggerState{saved})
 		return Breakpoint{}, fmt.Errorf("%w: slot %d type %d: %s", ErrTrigger, t.Index, typ, why)
 	}
 	if err := m.WriteReg(ctx, CSRTData1, 0); err != nil {

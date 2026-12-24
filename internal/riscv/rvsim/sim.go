@@ -75,12 +75,14 @@ const (
 
 // Target is the simulated chip. It is not safe for concurrent use.
 type Target struct {
-	cfg   Config
-	state jtag.State
-	ir    uint32
-	irSh  uint64
-	drSh  uint64
-	drLen int
+	// Control is the last value written to dmcontrol.
+	Control uint32
+	cfg     Config
+	state   jtag.State
+	ir      uint32
+	irSh    uint64
+	drSh    uint64
+	drLen   int
 
 	// DTM
 	sticky  int // 0 ok, 3 busy
@@ -385,6 +387,7 @@ func (t *Target) dmWrite(a, v uint32) {
 }
 
 func (t *Target) dmControl(v uint32) {
+	t.Control = v
 	was := t.active
 	t.active = v&1 == 1
 	if !t.active {
@@ -753,7 +756,10 @@ func (p Port) clock(tms, tdi bool) bool {
 }
 
 // TMS implements jtag.Port.
-func (p Port) TMS(_ context.Context, tms []bool, tdi bool) error {
+func (p Port) TMS(ctx context.Context, tms []bool, tdi bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	for _, b := range tms {
 		p.clock(b, tdi)
 	}
@@ -761,7 +767,10 @@ func (p Port) TMS(_ context.Context, tms []bool, tdi bool) error {
 }
 
 // Shift implements jtag.Port.
-func (p Port) Shift(_ context.Context, tdi []byte, nbits int, exit, capture bool) ([]byte, error) {
+func (p Port) Shift(ctx context.Context, tdi []byte, nbits int, exit, capture bool) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if nbits < 1 {
 		return nil, errors.New("rvsim: zero-bit shift")
 	}
@@ -790,7 +799,10 @@ type BatchPort struct {
 }
 
 // Batch implements jtag.Batcher.
-func (p *BatchPort) Batch(_ context.Context, ops []jtag.Op) ([][]byte, error) {
+func (p *BatchPort) Batch(ctx context.Context, ops []jtag.Op) ([][]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	p.Calls++
 	var res [][]byte
 	for _, op := range ops {

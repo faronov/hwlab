@@ -3,6 +3,7 @@ package espusbjtag
 import (
 	"context"
 	"encoding/hex"
+	"github.com/faronov/hwlab/internal/testutil"
 	"strings"
 	"sync"
 	"testing"
@@ -501,5 +502,26 @@ func TestSyntheticSimEnv(t *testing.T) {
 	}
 	if !sawSim {
 		t.Fatalf("%v", ds)
+	}
+}
+
+func TestCancelledCallsLetTheHartRun(t *testing.T) {
+	cfg, burn := SimConfig(), func() {}
+	cfg.OnTransfer = func() { burn() }
+	r := newRigCfg(t, cfg)
+	if err := r.OpenDevice(context.Background(), wantID, map[string]any{"allow_reset": true}); err != nil {
+		t.Fatal(err)
+	}
+	for method, a := range map[string]map[string]any{"read_registers": nil, "reset": {"kind": "hart"}, "list_breakpoints": nil} {
+		args, _ := structpb.NewStruct(a)
+		testutil.CancelEverywhere(t, func(ctx *testutil.Fuse) error {
+			burn = ctx.Burn
+			_, err := r.Invoke(ctx, &pluginv1.InvokeRequest{DeviceId: wantID, Capability: "DebugProbe", Method: method, Args: args})
+			return err
+		}, func(at int) {
+			if r.target.Halted(0) {
+				t.Fatalf("%s cancelled at %d: the hart stays halted", method, at)
+			}
+		})
 	}
 }

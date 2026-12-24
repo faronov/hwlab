@@ -300,7 +300,10 @@ func (s *Sim) dhcsr() uint32 {
 }
 
 // Read32 implements Bus.
-func (s *Sim) Read32(_ context.Context, addr uint32) (uint32, error) {
+func (s *Sim) Read32(ctx context.Context, addr uint32) (uint32, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.read32(addr)
@@ -357,7 +360,10 @@ func (s *Sim) read32(addr uint32) (uint32, error) {
 }
 
 // Write32 implements Bus.
-func (s *Sim) Write32(_ context.Context, addr, v uint32) error {
+func (s *Sim) Write32(ctx context.Context, addr, v uint32) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.write32(addr, v)

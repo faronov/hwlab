@@ -351,7 +351,8 @@ func (d *device) connectInfo() (map[string]any, error) {
 	return res, nil
 }
 
-func (d *device) attach(a map[string]any) (map[string]any, error) {
+func (d *device) attach(a map[string]any) (_ map[string]any, err error) {
+	activated := false
 	mode := "hard"
 	if v, ok := a["mode"]; ok && v != nil {
 		if s, isStr := v.(string); !isStr || (s != "hard" && s != "soft") {
@@ -372,6 +373,13 @@ func (d *device) attach(a map[string]any) (map[string]any, error) {
 		return nil, argErr(err)
 	}
 	if mode == "hard" {
+		// The activation releases RST. When it is not reached, or fails, RST
+		// is released here.
+		defer func() {
+			if err != nil && !activated {
+				err = errors.Join(err, d.prog.ReleaseReset())
+			}
+		}()
 		if err := d.prog.SetReset(false); err != nil {
 			return nil, fmt.Errorf("hold RST low: %w", err)
 		}
@@ -383,6 +391,7 @@ func (d *device) attach(a map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("activate: %w", err)
 	}
+	activated = true
 	res := map[string]any{"mode": mode, "activation_pc": hex32(pc), "reset_ms": float64(resetMs), "activate_ms": float64(actMs)}
 	rev, id, err := d.prog.ReadChipID()
 	if err != nil {
@@ -643,12 +652,8 @@ func (d *device) reset(a map[string]any) (map[string]any, error) {
 		}
 		return map[string]any{"kind": kind, "note": "the target restarted; SWire is inactive until attach"}, nil
 	}
-	if err := d.prog.SetReset(false); err != nil {
-		return nil, fmt.Errorf("hold RST low: %w", err)
-	}
-	time.Sleep(time.Duration(resetMs) * time.Millisecond)
-	if err := d.prog.SetReset(true); err != nil {
-		return nil, fmt.Errorf("release RST: %w", err)
+	if err := d.prog.PulseReset(time.Duration(resetMs) * time.Millisecond); err != nil {
+		return nil, err
 	}
 	time.Sleep(releaseWait)
 	return map[string]any{"kind": kind, "reset_ms": float64(resetMs), "note": "the target is running; SWire is inactive until attach"}, nil

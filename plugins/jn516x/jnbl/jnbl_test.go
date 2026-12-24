@@ -2,8 +2,10 @@ package jnbl
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
+	"github.com/faronov/hwlab/internal/testutil"
 	"os"
 	"testing"
 	"time"
@@ -354,4 +356,28 @@ func FuzzImage(f *testing.F) {
 			t.Fatalf("%+v", x)
 		}
 	})
+}
+
+// A sequence that stops early, by a cancelled call or a failed line change,
+// ends with both lines released.
+func TestInterruptedSequencesReleaseThePins(t *testing.T) {
+	h, sm, st := EntryHold, EntrySample, EntryStep
+	EntryHold, EntrySample, EntryStep = time.Millisecond, time.Millisecond, time.Millisecond
+	t.Cleanup(func() { EntryHold, EntrySample, EntryStep = h, sm, st })
+	for _, c := range Circuits {
+		w := Wiring{Entry: EntryDTRRTS, Circuit: c}
+		d, r := w.Idle()
+		var last [2]bool
+		set := func(d, r bool) (bool, error) { last = [2]bool{d, r}; return true, nil }
+		for name, f := range map[string]func(context.Context) error{
+			"enter": func(ctx context.Context) error { _, err := w.Enter(ctx, set); return err },
+			"reset": func(ctx context.Context) error { return w.ResetToApp(ctx, set) },
+		} {
+			testutil.CancelEverywhere(t, func(ctx *testutil.Fuse) error { return f(ctx) }, func(at int) {
+				if last != [2]bool{d, r} {
+					t.Fatalf("%v %s cancelled at %d: lines stay %v", w, name, at, last)
+				}
+			})
+		}
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/faronov/hwlab/internal/testutil"
 	"maps"
 	"os"
 	"path/filepath"
@@ -669,4 +670,18 @@ func TestNoBackupWithoutTheCfgAPID(t *testing.T) {
 	if ents, _ := os.ReadDir(r.dir); len(ents) != 0 {
 		t.Fatalf("stored %v", ents)
 	}
+}
+
+// SACI waits for the debugger: a cancelled reset must not leave the device there.
+func TestCancelledResetStartsTheApplication(t *testing.T) {
+	r := newRig(t, all)
+	r.run(t)
+	testutil.CancelEverywhere(t, func(ctx *testutil.Fuse) error {
+		_, err := r.env.S.Reset(ctx, cc23xx.ResetPin, false)
+		return err
+	}, func(at int) {
+		if st, err := r.env.S.ReadBootStatus(context.Background()); err != nil || st.SACI {
+			t.Fatalf("cancelled at %d: %+v %v", at, st, err)
+		}
+	})
 }

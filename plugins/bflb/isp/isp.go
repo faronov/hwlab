@@ -30,6 +30,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/faronov/hwlab/internal/serialio"
 	"hash/crc32"
 	"io"
 	"time"
@@ -214,7 +215,7 @@ func (c *Client) exec(cmd byte, data []byte, withData bool, timeout time.Duratio
 		if err := c.ctx.Err(); err != nil {
 			return nil, err
 		}
-		if _, err := c.link.Write(f); err != nil {
+		if _, _, err := serialio.WriteAll(c.link, f); err != nil {
 			return nil, fmt.Errorf("command 0x%02x: write: %w", cmd, err)
 		}
 		st, err := c.status(cmd, timeout)
@@ -259,7 +260,7 @@ func (c *Client) Handshake() error {
 			return err
 		}
 		_ = c.link.ResetInput()
-		if _, err := c.link.Write(sync); err != nil {
+		if _, _, err := serialio.WriteAll(c.link, sync); err != nil {
 			return fmt.Errorf("handshake: write: %w", err)
 		}
 		got, err := c.readUntilOK(handshakeTimeout)
@@ -396,7 +397,7 @@ func (c *Client) LoadHelper(img *Image, bi BootInfo) (BootInfo, error) {
 	if _, err := c.exec(cmdCheckImage, nil, false, c.Timeout); err != nil {
 		return BootInfo{}, fmt.Errorf("check image: %w", err)
 	}
-	if _, err := c.link.Write(runHelperPredata); err != nil {
+	if _, _, err := serialio.WriteAll(c.link, runHelperPredata); err != nil {
 		return BootInfo{}, fmt.Errorf("run helper: %w", err)
 	}
 	// The reference tool reads one ack; the reset may cut the rest short.
@@ -499,7 +500,7 @@ func (c *Client) Read(addr uint32, n int) ([]byte, error) {
 
 // Erase erases the sectors covering [start, end] (end inclusive).
 func (c *Client) Erase(start, end uint32) error {
-	if _, err := c.link.Write(frame(cmdErase, le32(start, end))); err != nil {
+	if _, _, err := serialio.WriteAll(c.link, frame(cmdErase, le32(start, end))); err != nil {
 		return fmt.Errorf("erase: write: %w", err)
 	}
 	deadline := time.Now().Add(c.EraseTimeout)
@@ -557,7 +558,7 @@ func (c *Client) SHA256(addr uint32, n int) ([sha256.Size]byte, error) {
 // Reset restarts the chip. With BOOT released it boots from flash. The
 // helper may reset before its answer is sent: no answer is not an error.
 func (c *Client) Reset() error {
-	if _, err := c.link.Write(frame(cmdReset, nil)); err != nil {
+	if _, _, err := serialio.WriteAll(c.link, frame(cmdReset, nil)); err != nil {
 		return fmt.Errorf("reset: %w", err)
 	}
 	_, err := c.status(cmdReset, 500*time.Millisecond)

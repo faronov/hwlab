@@ -23,6 +23,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/faronov/hwlab/internal/serialio"
 	"io"
 	"time"
 )
@@ -219,7 +220,7 @@ func (c *Client) send(frame []byte) error {
 	if c.Trace != nil {
 		c.Trace(true, frame)
 	}
-	_, err := c.l.Write(SlipEncode(frame))
+	_, _, err := serialio.WriteAll(c.l, SlipEncode(frame))
 	return err
 }
 

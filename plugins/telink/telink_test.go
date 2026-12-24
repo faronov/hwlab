@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/faronov/hwlab/internal/testutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -746,5 +747,38 @@ func TestSimulatorOnlyWhenRequested(t *testing.T) {
 		if d.Id == SimID || d.Properties["synthetic"] == "true" {
 			t.Fatalf("the simulator must not appear in the production path: %+v", d)
 		}
+	}
+}
+
+// A cancelled call must not leave the target in reset or its CPU stalled.
+func TestCancelledCallsLetTheTargetRun(t *testing.T) {
+	p, sim := armed(t)
+	prime := []any{map[string]any{"address": "0x840220", "data": "3cc35a"}}
+	for _, c := range []struct {
+		capName, method string
+		args            map[string]any
+	}{
+		{D, "reset", map[string]any{"reset_ms": 5.0}},
+		{D, "attach", map[string]any{"reset_ms": 5.0, "activate_ms": 10.0}},
+		{M, "watch", map[string]any{"address": "0x840200", "length": 4.0, "duration_ms": 1.0, "interval_ms": 0.0, "prime": prime, "halt_on_wake": true}},
+	} {
+		args, err := structpb.NewStruct(c.args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testutil.CancelEverywhere(t, func(ctx *testutil.Fuse) error {
+			_, err := p.Invoke(ctx, &pluginv1.InvokeRequest{DeviceId: SimID, Capability: c.capName, Method: c.method, Args: args})
+			return err
+		}, func(at int) {
+			if ctl, _, _, _ := sim.Stats(); sim.InReset || ctl == 0x06 {
+				t.Fatalf("%s cancelled at %d: in reset %v, CPU control 0x%02x", c.method, at, sim.InReset, ctl)
+			}
+			sim.Activated = true
+		})
+	}
+	// The answer to the first command is lost: the target may be in reset.
+	sim.LoseResetAnswer = true
+	if _, err := inv(t, p, D, "reset", map[string]any{"reset_ms": 5.0}); err == nil || sim.InReset {
+		t.Fatalf("%v, in reset %v", err, sim.InReset)
 	}
 }

@@ -25,7 +25,9 @@ var RealCaps = []byte{0x01, 0x0a, 0x01, 0x08, 0xc0, 0x12, 0x01, 0x00, 0xff, 0x00
 
 // Config configures a Device.
 type Config struct {
-	Target rvsim.Config
+	// OnTransfer is called before each bulk transfer (cancellation tests).
+	OnTransfer func()
+	Target     rvsim.Config
 	// Shared, when set, is the target behind the device instead of a fresh
 	// one, so state (a halted hart) survives reopening the port.
 	Shared *rvsim.Target
@@ -177,6 +179,9 @@ func (d *Device) ControlOut(ctx context.Context, rt, req uint8, value, index uin
 
 // BulkOut implements usb.Port.
 func (d *Device) BulkOut(ctx context.Context, ep uint8, data []byte, _ time.Duration) (int, error) {
+	if d.cfg.OnTransfer != nil {
+		d.cfg.OnTransfer()
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if err := d.check(ctx); err != nil {
@@ -222,6 +227,9 @@ func (d *Device) flush() {
 
 // BulkIn implements usb.Port.
 func (d *Device) BulkIn(ctx context.Context, ep uint8, length int, timeout time.Duration) ([]byte, error) {
+	if d.cfg.OnTransfer != nil {
+		d.cfg.OnTransfer()
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if err := d.check(ctx); err != nil {

@@ -429,14 +429,14 @@ func (d *device) capClock(hz uint32) (func(), error) {
 
 // pulseSRST drives nRESET low for low and releases it.
 func (d *device) pulseSRST(ctx context.Context, low time.Duration) error {
-	if err := d.probe.SetSRST(false); err != nil {
-		return err
+	err := d.probe.SetSRST(false)
+	if err == nil {
+		select {
+		case <-ctx.Done():
+		case <-time.After(low):
+		}
 	}
-	select {
-	case <-ctx.Done():
-	case <-time.After(low):
-	}
-	return d.probe.SetSRST(true)
+	return errors.Join(err, d.probe.SetSRST(true)) // also when the first answer was lost
 }
 
 func (d *device) attachErr(err error) error {

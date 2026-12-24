@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/faronov/hwlab/internal/testutil"
 	"testing"
 )
 
@@ -366,6 +367,17 @@ func TestResetReportsLostDebugAccess(t *testing.T) {
 			if !errors.Is(err, ErrDebugLost) || !res.DebugLost || res.Halted {
 				t.Fatalf("halt=%v: %+v %v", halt, res, err)
 			}
+		}
+	})
+}
+
+// VC_CORERESET left set halts the core at its next reset.
+func TestCancelledResetClearsTheVectorCatch(t *testing.T) {
+	s := NewSim()
+	c := New(s)
+	testutil.CancelEverywhere(t, func(ctx *testutil.Fuse) error { _, err := c.Reset(ctx, ResetSystem, true); return err }, func(at int) {
+		if v, _ := s.Read32(ctx, AddrDEMCR); v&DEMCRVCCoreReset != 0 {
+			t.Fatalf("cancelled at %d: DEMCR 0x%08x", at, v)
 		}
 	})
 }

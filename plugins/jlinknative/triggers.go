@@ -360,14 +360,14 @@ func (d *device) reset(ctx context.Context, a map[string]any) (map[string]any, e
 // it. Whether the pin reaches the target depends on the wiring: the caller
 // only claims a reset that the target side confirms (observedReset).
 func (d *device) pulseNRESET(ctx context.Context) error {
-	if err := d.client.SetReset(ctx, true); err != nil {
-		return err
+	err := d.client.SetReset(ctx, true)
+	if err == nil {
+		select {
+		case <-ctx.Done():
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
-	select {
-	case <-ctx.Done():
-	case <-time.After(100 * time.Millisecond):
-	}
-	return d.client.SetReset(context.WithoutCancel(ctx), false)
+	return errors.Join(err, d.client.SetReset(context.WithoutCancel(ctx), false)) // also when the first answer was lost
 }
 
 // recoverByNRESET handles a hardware reset requested while the debug port is

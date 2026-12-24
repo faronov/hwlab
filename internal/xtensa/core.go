@@ -367,17 +367,18 @@ func (c *Core) Reset(ctx context.Context, halt bool) error {
 	var q Queue
 	q.PwrCtl(PwrWake | PwrCoreReset)
 	q.PwrCtl(PwrOn | PwrCoreReset)
-	if _, err := c.DM.Run(ctx, &q); err != nil {
-		return err
-	}
+	_, err := c.DM.Run(ctx, &q)
 	time.Sleep(10 * time.Millisecond)
+	// Released also when the call was cancelled or the first part failed.
+	ctx = context.WithoutCancel(ctx)
 	q = Queue{}
 	if halt {
 		q.Write(RegDCRSET, DCREnableOCD|DCRDebugInterrupt)
 	}
 	q.PwrCtl(PwrWake)
 	q.PwrCtl(PwrOn)
-	if _, err := c.DM.Run(ctx, &q); err != nil {
+	_, rerr := c.DM.Run(ctx, &q)
+	if err := errors.Join(err, rerr); err != nil {
 		return err
 	}
 	c.halted = false

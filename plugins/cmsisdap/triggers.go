@@ -376,24 +376,19 @@ func (d *device) reset(ctx context.Context, a map[string]any) (map[string]any, e
 // pulseNRESET drives the nRESET output low for 100 ms and releases it.
 // pulseNRESETLow drives nRESET low for low and releases it.
 func (d *device) pulseNRESETLow(ctx context.Context, low time.Duration) error {
-	if _, err := d.probe.Pins(0, dap.PinnRESET, 0); err != nil {
-		return err
+	_, err := d.probe.Pins(0, dap.PinnRESET, 0)
+	if err == nil {
+		select {
+		case <-ctx.Done():
+		case <-time.After(low):
+		}
 	}
-	select {
-	case <-ctx.Done():
-	case <-time.After(low):
-	}
-	_, err := d.probe.Pins(dap.PinnRESET, dap.PinnRESET, 0)
-	return err
+	_, rerr := d.probe.Pins(dap.PinnRESET, dap.PinnRESET, 0) // also when the first answer was lost
+	return errors.Join(err, rerr)
 }
 
 func (d *device) pulseNRESET() error {
-	if _, err := d.probe.Pins(0, dap.PinnRESET, 0); err != nil {
-		return err
-	}
-	time.Sleep(100 * time.Millisecond)
-	_, err := d.probe.Pins(dap.PinnRESET, dap.PinnRESET, 0)
-	return err
+	return d.pulseNRESETLow(context.Background(), 100*time.Millisecond)
 }
 
 // recoverByNRESET handles a hardware reset requested while the debug port is

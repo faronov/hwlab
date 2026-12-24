@@ -37,7 +37,7 @@ func (m *DM) Harts(ctx context.Context, max int) ([]HartReport, error) {
 		return nil, err
 	}
 	prev := m.hart
-	defer func() { _ = m.Select(ctx, prev) }()
+	defer func() { _ = m.Select(context.WithoutCancel(ctx), prev) }()
 	acs, err := m.dtm.Read(ctx, regAbstractCS)
 	if err != nil {
 		return nil, err
@@ -109,7 +109,7 @@ func (m *DM) hartReport(ctx context.Context, h uint32, progbuf int) (HartReport,
 // HartCount returns the number of contiguous harts that exist, up to max.
 func (m *DM) HartCount(ctx context.Context, max int) (int, error) {
 	prev := m.hart
-	defer func() { _ = m.Select(ctx, prev) }()
+	defer func() { _ = m.Select(context.WithoutCancel(ctx), prev) }()
 	n := 0
 	for h := 0; h < max; h++ {
 		if err := m.Select(ctx, uint32(h)); errors.Is(err, ErrNoHart) {

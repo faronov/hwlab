@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/faronov/hwlab/internal/testutil"
 	"testing"
 	"time"
 )
@@ -507,4 +508,13 @@ func TestFlashUID(t *testing.T) {
 	if err != nil || !bytes.Equal(uid, SimFlashUID[:]) {
 		t.Fatalf("%x %v", uid, err)
 	}
+}
+
+func TestShortWritesAreContinued(t *testing.T) {
+	testutil.ShortWrites(t, func(l *testutil.ShortLink) {
+		p := New(l)
+		p.SetTimeout(5 * time.Millisecond)
+		p.SetRetries(0)
+		_, _ = p.Version()
+	})
 }

@@ -73,7 +73,7 @@ func (m *DM) resumeStart(ctx context.Context) error {
 }
 
 func (m *DM) clearRequests(ctx context.Context) error {
-	return m.dtm.Write(ctx, regDMControl, m.control(0))
+	return m.dtm.Write(context.WithoutCancel(ctx), regDMControl, m.control(0))
 }
 
 // Step executes exactly one instruction of the halted hart with dcsr.step and
@@ -101,21 +101,21 @@ func (m *DM) StepN(ctx context.Context, n int) (res []StepResult, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := m.WriteReg(ctx, CSRDCSR, orig|dcsrStep); err != nil {
-		return nil, err
-	}
 	defer func() {
-		if rerr := m.WriteReg(ctx, CSRDCSR, orig); rerr != nil && err == nil {
+		if rerr := m.WriteReg(context.WithoutCancel(ctx), CSRDCSR, orig); rerr != nil && err == nil {
 			err = fmt.Errorf("restoring dcsr: %w", rerr)
 		}
 	}()
+	if err := m.WriteReg(ctx, CSRDCSR, orig|dcsrStep); err != nil {
+		return nil, err
+	}
 	pc, err := m.ReadReg(ctx, CSRDPC)
 	if err != nil {
 		return nil, err
 	}
 	for i := 0; i < n; i++ {
 		if err := m.resumeStart(ctx); err != nil {
-			return res, err
+			return res, errors.Join(err, m.clearRequests(ctx))
 		}
 		st, werr := m.waitResumedHalted(ctx, 2*time.Second)
 		if cerr := m.clearRequests(ctx); werr == nil {

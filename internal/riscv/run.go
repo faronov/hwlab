@@ -2,6 +2,7 @@ package riscv
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -31,13 +32,7 @@ func (m *DM) ResumeNoWait(ctx context.Context) error {
 	if err := m.Activate(ctx); err != nil {
 		return err
 	}
-	if err := m.resumeStart(ctx); err != nil {
-		return err
-	}
-	_, err := m.poll(ctx, "resume acknowledge", func(s Status) bool { return s.ResumeAck })
-	if cerr := m.clearRequests(ctx); err == nil {
-		err = cerr
-	}
+	_, err := m.request(ctx, dmcResumeReq, "resume acknowledge", func(s Status) bool { return s.ResumeAck })
 	return err
 }
 
@@ -104,14 +99,10 @@ func (m *DM) Reset(ctx context.Context, kind ResetKind, haltAfter bool) error {
 			halt = dmcHaltReq
 		}
 	}
-	if err := m.dtm.Write(ctx, regDMControl, m.control(bit|halt)); err != nil {
-		return err
-	}
-	// Deassert the reset (keeping haltreq/resethaltreq) so the hart can run.
-	if err := m.dtm.Write(ctx, regDMControl, m.control(halt)); err != nil {
-		return err
-	}
-	return nil
+	err = m.dtm.Write(ctx, regDMControl, m.control(bit|halt))
+	// Deassert the reset (keeping haltreq/resethaltreq) so the hart can run,
+	// also when the call was cancelled or the assertion failed half way.
+	return errors.Join(err, m.dtm.Write(context.WithoutCancel(ctx), regDMControl, m.control(halt)))
 }
 
 // FinishReset acknowledges havereset and drops haltreq/resethaltreq.

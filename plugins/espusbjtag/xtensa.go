@@ -197,14 +197,14 @@ func xtWithHalted(ctx context.Context, c *xtensa.Core, fn func() error) (wasHalt
 	if wasHalted {
 		return true, fn()
 	}
-	if _, err := c.Halt(ctx); err != nil {
-		return false, err
-	}
 	defer func() {
 		if rerr := c.Resume(context.WithoutCancel(ctx)); rerr != nil && err == nil {
 			err = fmt.Errorf("operation done but the core did not resume: %w", rerr)
 		}
 	}()
+	if _, err := c.Halt(ctx); err != nil {
+		return false, err
+	}
 	return false, fn()
 }
 
@@ -384,11 +384,6 @@ func (s *session) xtRegisters(ctx context.Context, x *xtTarget, args map[string]
 		return nil, err
 	}
 	wasRunning := !halted
-	if wasRunning {
-		if _, err := c.Halt(ctx); err != nil {
-			return nil, err
-		}
-	}
 	defer func() {
 		if wasRunning && !keep {
 			if rerr := c.Resume(context.WithoutCancel(ctx)); rerr != nil && err == nil {
@@ -398,6 +393,11 @@ func (s *session) xtRegisters(ctx context.Context, x *xtTarget, args map[string]
 			}
 		}
 	}()
+	if wasRunning {
+		if _, err := c.Halt(ctx); err != nil {
+			return nil, err
+		}
+	}
 	vals, err := c.ReadRegisters(ctx, xtensa.CoreRegisters)
 	if err != nil {
 		return nil, err

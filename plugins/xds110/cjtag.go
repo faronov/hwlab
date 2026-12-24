@@ -294,6 +294,9 @@ const romBase, romEnd = 0x10000000, 0x10040000
 // run to a breakpoint on the application's reset vector (halt true).
 func (d *device) releaseBoot(ctx context.Context, halt bool) (map[string]any, error) {
 	res := map[string]any{}
+	if !halt { // only this lets the core out of the boot ROM
+		ctx = context.WithoutCancel(ctx)
+	}
 	hs, err := d.core.Halt(ctx)
 	if err != nil {
 		return nil, err

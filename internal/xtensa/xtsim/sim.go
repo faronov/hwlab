@@ -610,7 +610,10 @@ type Clocker interface {
 type Port struct{ C Clocker }
 
 // TMS implements jtag.Port.
-func (p Port) TMS(_ context.Context, tms []bool, tdi bool) error {
+func (p Port) TMS(ctx context.Context, tms []bool, tdi bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	for _, b := range tms {
 		p.C.Clock(b, tdi)
 	}
@@ -618,7 +621,10 @@ func (p Port) TMS(_ context.Context, tms []bool, tdi bool) error {
 }
 
 // Shift implements jtag.Port.
-func (p Port) Shift(_ context.Context, tdi []byte, nbits int, exit, capture bool) ([]byte, error) {
+func (p Port) Shift(ctx context.Context, tdi []byte, nbits int, exit, capture bool) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if nbits < 1 {
 		return nil, errors.New("xtsim: zero-bit shift")
 	}
@@ -646,7 +652,10 @@ type BatchPort struct {
 }
 
 // Batch implements jtag.Batcher.
-func (p *BatchPort) Batch(_ context.Context, ops []jtag.Op) ([][]byte, error) {
+func (p *BatchPort) Batch(ctx context.Context, ops []jtag.Op) ([][]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	p.Calls++
 	var res [][]byte
 	for _, op := range ops {

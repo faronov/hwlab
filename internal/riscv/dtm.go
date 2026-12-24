@@ -136,7 +136,9 @@ func (d *DTM) Reset(ctx context.Context) error {
 }
 
 func (d *DTM) selectIR(ctx context.Context, ir uint32) error {
-	if d.irOK && d.ir == ir {
+	// A failed or cancelled scan leaves the TAP state unknown. The next one
+	// starts with a TAP reset, which selects IDCODE.
+	if d.irOK && d.ir == ir && d.drv.State() != jtag.StateUnknown {
 		return nil
 	}
 	d.irOK = false

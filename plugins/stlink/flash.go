@@ -139,6 +139,7 @@ func (s *session) requireHalted(ctx context.Context) (wasRunning bool, err error
 		return false, nil
 	}
 	if _, err := s.core.Halt(ctx); err != nil {
+		_, _ = s.core.Resume(context.WithoutCancel(ctx)) // the request may be out
 		return false, err
 	}
 	return true, nil

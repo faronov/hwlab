@@ -429,11 +429,6 @@ func (s *session) registers(ctx context.Context, args map[string]any) (res map[s
 		return nil, err
 	}
 	wasRunning := !st.Halted
-	if wasRunning {
-		if _, err := s.core.Halt(ctx); err != nil {
-			return nil, err
-		}
-	}
 	defer func() {
 		if wasRunning && !keep {
 			if _, rerr := s.core.Resume(context.WithoutCancel(ctx)); rerr != nil && err == nil {
@@ -443,6 +438,11 @@ func (s *session) registers(ctx context.Context, args map[string]any) (res map[s
 			}
 		}
 	}()
+	if wasRunning {
+		if _, err := s.core.Halt(ctx); err != nil {
+			return nil, err
+		}
+	}
 	r, err := s.core.ReadAll(ctx)
 	if err != nil {
 		return nil, err

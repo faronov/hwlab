@@ -2,6 +2,7 @@ package jnbl
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -148,8 +149,16 @@ type step struct {
 	d           time.Duration
 }
 
-func (w Wiring) run(ctx context.Context, set Lines, steps []step) (bool, error) {
-	atomic := true
+// run drives the steps. When it stops early it releases both pins.
+func (w Wiring) run(ctx context.Context, set Lines, steps []step) (atomic bool, err error) {
+	atomic = true
+	defer func() {
+		if err != nil {
+			if rerr := w.Release(set); rerr != nil {
+				err = errors.Join(err, fmt.Errorf("RESET and the program pin could not be released: %w", rerr))
+			}
+		}
+	}()
 	for _, st := range steps {
 		dtr, rts, ok := w.Levels(st.prog, st.reset)
 		if !ok {

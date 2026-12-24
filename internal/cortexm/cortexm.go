@@ -572,7 +572,8 @@ func (c *Core) Reset(ctx context.Context, kind ResetKind, haltAfter bool) (Reset
 		if err := c.Bus.Write32(ctx, AddrDEMCR, demcr|DEMCRVCCoreReset); err != nil {
 			return res, err
 		}
-		defer func() { _ = c.Bus.Write32(ctx, AddrDEMCR, demcr&^DEMCRVCCoreReset) }()
+		// Left set, the next reset of the board would halt it.
+		defer func() { _ = c.Bus.Write32(context.WithoutCancel(ctx), AddrDEMCR, demcr&^DEMCRVCCoreReset) }()
 	}
 	_ = c.ClearCause(ctx)
 	if _, err := c.Status(ctx); err != nil { // clear the sticky S_RESET_ST

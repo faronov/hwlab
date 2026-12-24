@@ -298,14 +298,7 @@ func (m *DM) Halt(ctx context.Context) (Status, error) {
 	if err := m.Activate(ctx); err != nil {
 		return Status{}, err
 	}
-	if err := m.dtm.Write(ctx, regDMControl, m.control(dmcHaltReq)); err != nil {
-		return Status{}, err
-	}
-	st, err := m.poll(ctx, "halt", func(s Status) bool { return s.State == HartHalted })
-	// Always drop haltreq, even if the wait failed.
-	if werr := m.dtm.Write(ctx, regDMControl, m.control(0)); err == nil {
-		err = werr
-	}
+	st, err := m.request(ctx, dmcHaltReq, "halt", func(s Status) bool { return s.State == HartHalted })
 	if err != nil && errors.Is(err, ErrNoHart) {
 		return st, err
 	}
@@ -320,12 +313,18 @@ func (m *DM) Resume(ctx context.Context) (Status, error) {
 	if err := m.Activate(ctx); err != nil {
 		return Status{}, err
 	}
-	if err := m.dtm.Write(ctx, regDMControl, m.control(dmcResumeReq)); err != nil {
-		return Status{}, err
+	return m.request(ctx, dmcResumeReq, "resume acknowledge", func(s Status) bool { return s.ResumeAck && s.State == HartRunning })
+}
+
+// request sets a request bit, waits for its effect and always drops it again:
+// also when the wait failed, the call was cancelled, or nobody knows whether
+// the request arrived.
+func (m *DM) request(ctx context.Context, bit uint32, what string, done func(Status) bool) (st Status, err error) {
+	if err = m.dtm.Write(ctx, regDMControl, m.control(bit)); err == nil {
+		st, err = m.poll(ctx, what, done)
 	}
-	st, err := m.poll(ctx, "resume acknowledge", func(s Status) bool { return s.ResumeAck && s.State == HartRunning })
-	if werr := m.dtm.Write(ctx, regDMControl, m.control(0)); err == nil {
-		err = werr
+	if cerr := m.clearRequests(ctx); err == nil {
+		err = cerr
 	}
 	return st, err
 }

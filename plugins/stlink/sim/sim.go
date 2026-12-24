@@ -21,6 +21,8 @@ var RealVersion = [6]byte{0x29, 0xc7, 0x83, 0x04, 0x48, 0x37}
 
 // Config configures a Device.
 type Config struct {
+	// OnTransfer is called before each bulk transfer (cancellation tests).
+	OnTransfer func()
 	// Serial is the raw USB serial string as the probe reports it.
 	Serial string
 	// Version overrides RealVersion.
@@ -241,6 +243,9 @@ func (d *Device) Close() error {
 
 // BulkIn implements usb.Port.
 func (d *Device) BulkIn(ctx context.Context, ep uint8, length int, _ time.Duration) ([]byte, error) {
+	if d.cfg.OnTransfer != nil {
+		d.cfg.OnTransfer()
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	switch {
@@ -262,7 +267,13 @@ func (d *Device) BulkIn(ctx context.Context, ep uint8, length int, _ time.Durati
 }
 
 // BulkOut implements usb.Port.
-func (d *Device) BulkOut(_ context.Context, ep uint8, data []byte, _ time.Duration) (int, error) {
+func (d *Device) BulkOut(ctx context.Context, ep uint8, data []byte, _ time.Duration) (int, error) {
+	if d.cfg.OnTransfer != nil {
+		d.cfg.OnTransfer()
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	switch {

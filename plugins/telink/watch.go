@@ -79,6 +79,11 @@ func asleep(err error) bool {
 	return errors.As(err, &se) && se.Code == sws.ErrRead
 }
 
+// letGo resumes the CPU also when the call was cancelled.
+func (d *device) letGo() error {
+	return d.prog.Uncancelled(func() error { _, err := d.run(); return err })
+}
+
 // primeOnWake makes the prime writes on a target that just answered. With
 // haltOnWake it stalls the CPU first, because a sleepy target is awake for a
 // few milliseconds only, and always lets it run again before returning. It
@@ -94,8 +99,8 @@ func (d *device) primeOnWake(primes []primeWrite, haltOnWake bool, checked *bool
 				halted["pc"] = fmt.Sprintf("0x%08x", pc)
 			}
 			defer func() {
-				if _, rerr := d.run(); rerr != nil {
-					res, err = nil, fmt.Errorf("resume after the prime writes: %w", rerr)
+				if rerr := d.letGo(); rerr != nil {
+					res, err = nil, errors.Join(err, fmt.Errorf("resume after the prime writes: %w", rerr))
 					return
 				}
 				if res != nil {
@@ -104,8 +109,8 @@ func (d *device) primeOnWake(primes []primeWrite, haltOnWake bool, checked *bool
 			}()
 		case asleep(herr):
 			return nil, nil
-		default:
-			return nil, herr
+		default: // the answer may be lost and the CPU stalled
+			return nil, errors.Join(herr, d.letGo())
 		}
 	}
 	if !*checked {

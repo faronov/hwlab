@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/faronov/hwlab/internal/serialio"
 	"io"
 	"time"
 )
@@ -118,6 +119,15 @@ func (p *Programmer) SetContext(ctx context.Context) {
 	p.ctx = ctx
 }
 
+// Uncancelled runs fn, which lets go of the target (releases its reset,
+// resumes its CPU), also when the context has ended.
+func (p *Programmer) Uncancelled(fn func() error) error {
+	ctx := p.ctx
+	defer func() { p.ctx = ctx }()
+	p.ctx = context.WithoutCancel(ctx)
+	return fn()
+}
+
 // SetTimeout changes the per-command answer timeout.
 func (p *Programmer) SetTimeout(d time.Duration) { p.timeout = d }
 
@@ -158,7 +168,7 @@ func (p *Programmer) transact(req []byte, dataLen int, timeout time.Duration) (c
 		return 0, nil, err
 	}
 	frame := withCRC(append([]byte(nil), req...))
-	if _, err = p.link.Write(frame); err != nil {
+	if _, _, err = serialio.WriteAll(p.link, frame); err != nil {
 		return 0, nil, err
 	}
 	var hdr [4]byte
@@ -314,6 +324,26 @@ func (p *Programmer) Configure(swdiv, addrLen byte, swbuf [6]byte) error {
 	}
 	p.ver.SWDiv, p.ver.AddrLen = d[0], d[1]
 	copy(p.ver.SWBuf[:], d[2:8])
+	return nil
+}
+
+// PulseReset holds the target in reset for hold and releases it, also when the
+// context ends or the answer to the first command is lost.
+func (p *Programmer) PulseReset(hold time.Duration) error {
+	err := p.SetReset(false)
+	if err != nil {
+		err = fmt.Errorf("hold RST low: %w", err)
+	} else {
+		time.Sleep(hold)
+	}
+	return errors.Join(err, p.ReleaseReset())
+}
+
+// ReleaseReset releases RST whatever the state of the context.
+func (p *Programmer) ReleaseReset() error {
+	if err := p.Uncancelled(func() error { return p.SetReset(true) }); err != nil {
+		return fmt.Errorf("release RST (the target may still be held in reset; replug the programmer): %w", err)
+	}
 	return nil
 }
 

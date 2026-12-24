@@ -16,6 +16,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/faronov/hwlab/internal/serialio"
 	"io"
 	"time"
 )
@@ -190,17 +191,8 @@ func (c *Client) write(p []byte) error {
 	if err := c.ctx.Err(); err != nil {
 		return err
 	}
-	for len(p) > 0 {
-		n, err := c.l.Write(p)
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return io.ErrShortWrite
-		}
-		p = p[n:]
-	}
-	return nil
+	_, _, err := serialio.WriteAll(c.l, p)
+	return err
 }
 
 // maxJunk bounds the bytes skipped while waiting for an ACK.

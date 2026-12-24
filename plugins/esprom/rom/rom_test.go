@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"github.com/faronov/hwlab/internal/testutil"
 	"strings"
 	"testing"
 	"time"
@@ -568,4 +569,44 @@ func TestBlockTimeoutCoversEraseAndWire(t *testing.T) {
 	if got := c.blockTimeout(); got < 10*time.Second {
 		t.Fatalf("115200: %v", got)
 	}
+}
+
+// A sequence that stops early, by a cancelled call or a failed line change,
+// ends with both lines released.
+func TestInterruptedSequencesReleaseTheLines(t *testing.T) {
+	fastTiming(t)
+	for _, e := range []Entry{EntryClassic, EntryUSJ} {
+		for name, f := range map[string]func(context.Context, Lines) error{
+			"enter": func(ctx context.Context, l Lines) error { _, err := EnterBootloader(ctx, l, e, false); return err },
+			"reset": func(ctx context.Context, l Lines) error { _, err := HardReset(ctx, l, e); return err },
+		} {
+			var last [2]bool
+			testutil.CancelEverywhere(t, func(ctx *testutil.Fuse) error {
+				return f(ctx, func(d, r bool) (bool, error) { last = [2]bool{d, r}; return true, nil })
+			}, func(at int) {
+				if last != [2]bool{} {
+					t.Fatalf("%s %s cancelled at %d: lines stay %v", e, name, at, last)
+				}
+			})
+			for fail := 1; fail < 4; fail++ {
+				n := 0
+				err := f(context.Background(), func(d, r bool) (bool, error) {
+					if last, n = [2]bool{d, r}, n+1; n == fail {
+						return false, errors.New("lost")
+					}
+					return true, nil
+				})
+				if err == nil && n >= fail || last != [2]bool{} {
+					t.Fatalf("%s %s: change %d failed: %v, lines stay %v", e, name, fail, err, last)
+				}
+			}
+		}
+	}
+}
+
+func TestShortWritesAreContinued(t *testing.T) {
+	testutil.ShortWrites(t, func(l *testutil.ShortLink) {
+		c := New(l)
+		_ = c.send(make([]byte, 40))
+	})
 }

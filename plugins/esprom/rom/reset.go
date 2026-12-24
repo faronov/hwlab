@@ -2,6 +2,7 @@ package rom
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -101,8 +102,17 @@ func (e *LineError) Error() string {
 
 func (e *LineError) Unwrap() error { return e.Err }
 
-func run(ctx context.Context, set Lines, steps []Step) (bool, error) {
+// run drives the steps. When it stops early it releases both lines: a chip
+// must not stay in reset or with its boot strap low.
+func run(ctx context.Context, set Lines, steps []Step) (atomic bool, err error) {
 	atomic, reset := true, false
+	defer func() {
+		if err != nil {
+			if _, rerr := set(false, false); rerr != nil {
+				err = errors.Join(err, fmt.Errorf("the reset and boot lines could not be released: %w", rerr))
+			}
+		}
+	}()
 	for _, s := range steps {
 		a, err := set(s.DTR, s.RTS)
 		if err != nil {

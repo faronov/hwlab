@@ -111,6 +111,12 @@ type ResetResult struct {
 func (s *Session) Reset(ctx context.Context, via ResetVia, halt bool) (ResetResult, error) {
 	t0 := time.Now()
 	r := ResetResult{Via: via}
+	if err := ctx.Err(); err != nil {
+		return r, err
+	}
+	if !halt { // SACI waits for the debugger: only this lets the application start
+		ctx = context.WithoutCancel(ctx)
+	}
 	st, err := s.EnterSACI(ctx, via)
 	r.Boot = st
 	if err != nil {

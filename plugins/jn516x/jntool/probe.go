@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/faronov/hwlab/internal/serialio"
 	"time"
 
 	"github.com/faronov/hwlab/plugins/jn516x/jnbl"
@@ -114,7 +115,7 @@ func ProbeFirmware(l jnbl.Link) (string, error) {
 	next := time.Now()
 	for time.Now().Before(deadline) {
 		if !time.Now().Before(next) {
-			if _, err := l.Write(ZiGateFrame(0x0010, nil)); err != nil {
+			if _, _, err := serialio.WriteAll(l, ZiGateFrame(0x0010, nil)); err != nil {
 				return "", err
 			}
 			next = time.Now().Add(time.Second)

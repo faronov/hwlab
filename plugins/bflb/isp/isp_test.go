@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"github.com/faronov/hwlab/internal/testutil"
 	"hash/crc32"
 	"testing"
 	"time"
@@ -189,4 +190,15 @@ func TestSyncBytesFor(t *testing.T) {
 	if SyncBytesFor(115200) != 34 || SyncBytesFor(9600) != DefaultSyncBytes {
 		t.Fatal(SyncBytesFor(115200), SyncBytesFor(9600))
 	}
+}
+
+func TestShortWritesAreContinued(t *testing.T) {
+	testutil.ShortWrites(t, func(l *testutil.ShortLink) {
+		c := New(l)
+		c.Timeout = 5 * time.Millisecond
+		_ = c.Handshake()
+		_, _ = c.exec(cmdGetBootInfo, nil, true, c.Timeout)
+		_ = c.Erase(0, 0xFFF)
+		_ = c.Reset()
+	})
 }

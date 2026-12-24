@@ -358,11 +358,7 @@ func (d *device) reset(ctx context.Context, a map[string]any) (map[string]any, e
 
 // pulseNRESET drives the nRESET output low for 100 ms and releases it.
 func (d *device) pulseNRESET() error {
-	if err := d.probe.SetSRST(false); err != nil {
-		return err
-	}
-	time.Sleep(100 * time.Millisecond)
-	return d.probe.SetSRST(true)
+	return d.pulseSRST(context.Background(), 100*time.Millisecond)
 }
 
 // recoverByNRESET handles a hardware reset requested while the debug port is

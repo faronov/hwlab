@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"github.com/faronov/hwlab/internal/testutil"
 	"strings"
 	"testing"
 	"time"
@@ -663,4 +664,13 @@ func TestMemBatch(t *testing.T) {
 	if r.t.AR(3) != 0x5a5a1234 || r.t.DSR()&(xtensa.DSRExecException|xtensa.DSRExecOverrun) != 0 {
 		t.Fatalf("a3 %#x, DSR %#x", r.t.AR(3), r.t.DSR())
 	}
+}
+
+func TestCancelledResetReleasesTheCore(t *testing.T) {
+	r := newRig(t)
+	testutil.CancelEverywhere(t, func(ctx *testutil.Fuse) error { return r.c.Reset(ctx, false) }, func(at int) {
+		if r.t.InReset() {
+			t.Fatalf("cancelled at %d: the core stays in reset", at)
+		}
+	})
 }

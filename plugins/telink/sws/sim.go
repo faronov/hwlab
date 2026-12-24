@@ -38,8 +38,12 @@ type Sim struct {
 	ResetLevel bool
 	// StuckPC models a core parked in a hardware stall (waiting for an
 	// interrupt): steps are accepted but retire nothing.
-	StuckPC   bool
-	Activated bool
+	StuckPC bool
+	// InReset is set while RST is held low.
+	InReset bool
+	// LoseResetAnswer loses the answer to the next command that pulls RST low.
+	LoseResetAnswer bool
+	Activated       bool
 
 	fw       uint16
 	swdiv    byte
@@ -134,7 +138,12 @@ func (s *Sim) Write(frame []byte) (int, error) {
 		s.rx = append(s.rx, s.answer(frame[0], ErrCRC, 0, nil)...)
 		return len(frame), nil
 	}
-	s.rx = append(s.rx, s.handle(frame[:len(frame)-2])...)
+	answer := s.handle(frame[:len(frame)-2])
+	if s.LoseResetAnswer && s.InReset {
+		s.LoseResetAnswer = false
+		return len(frame), nil
+	}
+	s.rx = append(s.rx, answer...)
 	return len(frame), nil
 }
 
@@ -207,6 +216,7 @@ func (s *Sim) handle(r []byte) []byte {
 			return s.ok(cmd, uint16(len(d)), d)
 		case fnReset:
 			s.ResetLevel = r[2] != 0
+			s.InReset = !s.ResetLevel
 			if !s.ResetLevel {
 				s.Activated = false
 			}
@@ -215,6 +225,7 @@ func (s *Sim) handle(r []byte) []byte {
 			if s.NoTarget {
 				return s.fail(cmd, ErrRead)
 			}
+			s.InReset = false
 			s.Activated = true
 			s.ctl = cpuGo
 			var d [4]byte

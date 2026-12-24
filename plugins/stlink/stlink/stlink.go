@@ -585,17 +585,17 @@ func (c *Conn) Connected() bool { return c.connected }
 // PinReset drives the NRST line low for lowFor, then releases it. The probe
 // cannot tell whether NRST is wired; the caller must verify the effect.
 func (c *Conn) PinReset(ctx context.Context, lowFor time.Duration) error {
-	if _, err := c.dbg(ctx, "DRIVE_NRST_LOW", 2, dbgDriveNRST, 0); err != nil {
-		return err
+	_, err := c.dbg(ctx, "DRIVE_NRST_LOW", 2, dbgDriveNRST, 0)
+	if err == nil {
+		select {
+		case <-ctx.Done():
+			err = ctx.Err()
+		case <-time.After(lowFor):
+		}
 	}
-	select {
-	case <-ctx.Done():
-		_, _ = c.dbg(context.Background(), "DRIVE_NRST_HIGH", 2, dbgDriveNRST, 1)
-		return ctx.Err()
-	case <-time.After(lowFor):
-	}
-	_, err := c.dbg(ctx, "DRIVE_NRST_HIGH", 2, dbgDriveNRST, 1)
-	return err
+	// Whatever happened: a target must not stay in reset.
+	_, rerr := c.dbg(context.WithoutCancel(ctx), "DRIVE_NRST_HIGH", 2, dbgDriveNRST, 1)
+	return errors.Join(err, rerr)
 }
 
 // rwStatus reads the status of the last memory command.

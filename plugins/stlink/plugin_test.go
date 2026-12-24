@@ -3,7 +3,9 @@ package stlinkplugin
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"github.com/faronov/hwlab/internal/testutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -661,5 +663,42 @@ func TestChipEraseTierAndBackupBinding(t *testing.T) {
 		if b != 0xFF {
 			t.Fatal("not erased")
 		}
+	}
+}
+
+// A cancelled call must not leave the target halted.
+func TestCancelledCallsLetTheTargetRun(t *testing.T) {
+	r, id, f := flashRig(t, allowAll)
+	burn := func() {}
+	r.cfg("SIMF").OnTransfer = func() { burn() }
+	if err := errors.Join(r.CloseDevice(context.Background(), id), r.OpenDevice(context.Background(), id, allowAll)); err != nil {
+		t.Fatal(err)
+	}
+	bk := r.must(t, id, flash, "backup", map[string]any{"dir": t.TempDir()})["path"]
+	f.Flash[0] ^= 0xFF // the backup does not serve any more: erase is refused
+	for _, c := range []struct {
+		capName, method string
+		args            map[string]any
+		refused         bool
+	}{
+		{dbg, "read_registers", nil, false},
+		{flash, "erase", map[string]any{"mode": "region", "address": "0x08000000", "length": 16384.0, "confirm": tokEraseReg, "backup": bk}, true},
+	} {
+		args, err := structpb.NewStruct(c.args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testutil.CancelEverywhere(t, func(ctx *testutil.Fuse) error {
+			burn = ctx.Burn
+			_, err := r.Invoke(ctx, &pluginv1.InvokeRequest{DeviceId: id, Capability: c.capName, Method: c.method, Args: args})
+			if c.refused && status.Code(err) == codes.FailedPrecondition && !strings.Contains(err.Error(), "context canceled") {
+				return nil
+			}
+			return err
+		}, func(at int) {
+			if v, err := f.Read32(context.Background(), 0xE000EDF0); err != nil || v&(1<<17) != 0 {
+				t.Fatalf("%s cancelled at %d: DHCSR 0x%08x, %v", c.method, at, v, err)
+			}
+		})
 	}
 }

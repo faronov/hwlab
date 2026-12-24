@@ -121,7 +121,10 @@ func (s *Sim) Close() error { return nil }
 // Exchange implements usb.Transport with the real probe's framing rules: a
 // reply may be read in several transfers, and sending a command while reply
 // bytes are unread wedges the probe, as observed on hardware.
-func (s *Sim) Exchange(_ context.Context, cmd []byte, n int) ([]byte, error) {
+func (s *Sim) Exchange(ctx context.Context, cmd []byte, n int) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.wedged {

@@ -296,14 +296,14 @@ func (s *session) withHalted(ctx context.Context, dm *riscv.DM, fn func() error)
 	case riscv.HartHalted:
 		return fn()
 	case riscv.HartRunning:
-		if _, err := dm.Halt(ctx); err != nil {
-			return err
-		}
 		defer func() {
 			if _, rerr := dm.Resume(context.WithoutCancel(ctx)); rerr != nil && err == nil {
 				err = fmt.Errorf("operation done but the hart did not resume: %w", rerr)
 			}
 		}()
+		if _, err := dm.Halt(ctx); err != nil {
+			return err
+		}
 		return fn()
 	}
 	return fmt.Errorf("hart %d is %s", dm.Hart(), st.State)
@@ -566,6 +566,12 @@ func (s *session) reset(ctx context.Context, args map[string]any) (map[string]an
 	// A hart that is already in debug mode is not reliably released by a reset
 	// without halt on this debug module, so the reset always halts at the reset
 	// vector and the "run" variant resumes from there.
+	// The hart halts at its reset vector and is let go below: a call that is
+	// cancelled from here on must not leave it there. The wait has its own limit.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ctx = context.WithoutCancel(ctx)
 	if err := dm.Reset(ctx, rk, true); err != nil {
 		return nil, err
 	}

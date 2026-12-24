@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/faronov/hwlab/internal/cortexm"
+	"github.com/faronov/hwlab/internal/testutil"
 	"github.com/faronov/hwlab/internal/usb"
 	"github.com/faronov/hwlab/plugins/stlink/sim"
 	"github.com/faronov/hwlab/plugins/stlink/stlink"
@@ -240,4 +241,20 @@ func TestStatusNames(t *testing.T) {
 	if stlink.StatusName(stlink.StatusAPFault) == "" || stlink.StatusName(0x55) != "UNKNOWN_0x55" {
 		t.Fatalf("%q %q", stlink.StatusName(stlink.StatusAPFault), stlink.StatusName(0x55))
 	}
+}
+
+func TestCancelledPinResetReleasesTheLine(t *testing.T) {
+	low, burn := false, func() {}
+	c, _ := open(t, sim.Config{Target: cortexm.NewSim(), OnNRST: func(l bool) { low = l }, OnTransfer: func() { burn() }})
+	if _, err := c.Connect(context.Background(), stlink.ConnectConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	testutil.CancelEverywhere(t, func(ctx *testutil.Fuse) error {
+		burn = ctx.Burn
+		return c.PinReset(ctx, time.Millisecond)
+	}, func(at int) {
+		if low {
+			t.Fatalf("cancelled at %d: NRST stays low", at)
+		}
+	})
 }

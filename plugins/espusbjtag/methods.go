@@ -769,13 +769,8 @@ func (s *session) registers(ctx context.Context, args map[string]any) (res map[s
 		return nil, err
 	}
 	wasRunning := st.State == riscv.HartRunning
-	if st.State != riscv.HartHalted {
-		if !wasRunning {
-			return nil, fmt.Errorf("hart %d is %s and cannot be halted", dm.Hart(), st.State)
-		}
-		if _, err := dm.Halt(ctx); err != nil {
-			return nil, err
-		}
+	if st.State != riscv.HartHalted && !wasRunning {
+		return nil, fmt.Errorf("hart %d is %s and cannot be halted", dm.Hart(), st.State)
 	}
 	defer func() {
 		// Restore the run state even when a read failed.
@@ -787,6 +782,11 @@ func (s *session) registers(ctx context.Context, args map[string]any) (res map[s
 			}
 		}
 	}()
+	if wasRunning {
+		if _, err := dm.Halt(ctx); err != nil {
+			return nil, err
+		}
+	}
 	regs := map[string]any{}
 	for n := 0; n < 32; n++ {
 		v, err := dm.ReadReg(ctx, riscv.GPR(n))
