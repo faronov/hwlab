@@ -171,6 +171,7 @@ type ProgramOptions struct {
 	Verify        VerifyMode
 	Confirm       string // ConfirmProgram
 	ConfirmConfig string // ConfirmConfig, required when the plan touches the lock-bit page
+	ConfirmLock   string // ConfirmDebugLock, needed when the result debug-locks the target
 	Progress      Progress
 }
 

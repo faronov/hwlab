@@ -445,6 +445,12 @@ func (d *Debugger) Program(plan flashplan.Plan, opt ProgramOptions) (res Program
 	for _, r := range plan.Preserve {
 		res.PreservedBytes += r.Len
 	}
+	// The debug lock is the top bit of the last flash byte.
+	for _, b := range blocks {
+		if b.Addr+len(b.Data) == g.FlashSize && b.Data[len(b.Data)-1]&0x80 == 0 && opt.ConfirmLock != ConfirmDebugLock {
+			return res, policyf("this image debug-locks the target: only a chip erase opens it again; it requires the confirmation %q", ConfirmDebugLock)
+		}
+	}
 	pages := plan.ErasePages
 	if plan.ChipErase {
 		seen := map[int]bool{}
@@ -806,5 +812,5 @@ func (d *Debugger) WriteDeviceConfig(ch ConfigChange, opt ConfigOptions) (Progra
 	if err != nil {
 		return res, err
 	}
-	return d.Program(plan, ProgramOptions{Verify: opt.Verify, Confirm: ConfirmProgram, ConfirmConfig: ConfirmConfig})
+	return d.Program(plan, ProgramOptions{Verify: opt.Verify, Confirm: ConfirmProgram, ConfirmConfig: ConfirmConfig, ConfirmLock: opt.ConfirmLock})
 }

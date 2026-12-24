@@ -259,3 +259,43 @@ func TestNativeProgramKeepsWhatIsOutsideTheImage(t *testing.T) {
 	_, err := invoke(t, p, pluginv1.CapFlashProgramming, "verify", "90000003", map[string]any{"path": blank, "base": "0x1000"})
 	wantCode(t, err, codes.DataLoss)
 }
+
+// The debug lock needs its own confirmation whichever way it is written.
+func TestAnImageThatLocksTheChipNeedsTheLockToken(t *testing.T) {
+	p, o := nativePlugin(t, &fakeTool{err: os.ErrNotExist})
+	openWith(t, p, flashCfg())
+	call(t, p, pluginv1.CapDebugProbe, "attach", nil)
+	call(t, p, pluginv1.CapDebugProbe, "enable_dma", nil)
+	img, _ := native.SimulatorFlash(o.last.Transport)
+	img = bytes.Clone(img)
+	img[len(img)-1] = 0x7F
+	dir := t.TempDir()
+	full, page := filepath.Join(dir, "full.bin"), filepath.Join(dir, "page.bin")
+	for f, b := range map[string][]byte{full: img, page: img[len(img)-2:]} {
+		if err := os.WriteFile(f, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args := map[string]any{"path": page, "base": float64(len(img) - 2), "mode": "full-chip-image", "confirm": "program-flash", "confirm_config": "write-device-config"}
+	_, err := invoke(t, p, pluginv1.CapFlashProgramming, "program", "90000003", args)
+	wantCode(t, err, codes.PermissionDenied)
+	if _, n := native.SimulatorFlash(o.last.Transport); n != 0 {
+		t.Fatal("flash changed")
+	}
+	args["confirm_lock"] = "lock-debug-interface"
+	call(t, p, pluginv1.CapFlashProgramming, "program", args)
+	if b, _ := native.SimulatorFlash(o.last.Transport); b[len(b)-1] != 0x7F {
+		t.Fatalf("lock byte 0x%02X", b[len(b)-1])
+	}
+
+	ft := &fakeTool{}
+	tp := NewWith(sysfsWith(t, ccDebugger), ft)
+	_, err = invoke(t, tp, pluginv1.CapFlashProgramming, "program", "90000003", map[string]any{"path": full})
+	wantCode(t, err, codes.PermissionDenied)
+	if len(ft.runs) != 0 {
+		t.Fatalf("cc-tool was started: %v", ft.runs)
+	}
+	if _, err = invoke(t, tp, pluginv1.CapFlashProgramming, "program", "90000003", map[string]any{"path": full, "confirm_lock": "lock-debug-interface"}); err != nil {
+		t.Fatal(err)
+	}
+}

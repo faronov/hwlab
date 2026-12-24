@@ -103,7 +103,7 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 		spec(safe, pluginv1.CapFlashProgramming, "read", "read flash into a new file; args: path, overwrite (default false). Native backend (allow_memory_access): also address, length for a range, atomic file write. backend=cc-tool: whole flash, fast (default true). Non-destructive", `{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"address":{},"length":{},"overwrite":{"type":"boolean"},"fast":{"type":"boolean"}}}`),
 		spec(safe, pluginv1.CapFlashProgramming, "read_info_page", "read the target's 2 KB information page into a new file; args: path, overwrite", `{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"overwrite":{"type":"boolean"}}}`),
 		spec(confirm, pluginv1.CapFlashProgramming, "erase", "erase the whole target flash, lock bits and secondary IEEE (destroys the firmware). Native: needs allow_chip_erase and confirm=\"erase-entire-chip\"; does not resume the target; not yet verified on real hardware", `{"type":"object","properties":{"confirm":{"type":"string"}}}`),
-		spec(confirm, pluginv1.CapFlashProgramming, "program", "program a .hex/.bin file. Native (allow_flash_program, not yet verified on real hardware): validates against the identified chip, erases only needed pages (what the image does not cover there, like gaps in a HEX file, is read first and written back), programs and verifies; args: path, base (.bin), mode (preserve-device-config default|preserve-mac|full-chip-image), chip_erase (full-chip-image only), verify (readback default|crc|both|none), confirm=\"program-flash\", confirm_config=\"write-device-config\" if the lock page is touched. backend=cc-tool: args path, verify (crc|read), preserve_mac, reset, fast", `{"type":"object","required":["path"],"properties":{"path":{"type":"string"},`+progarg.LoadProps+`,"mode":{"type":"string","enum":["preserve-device-config","preserve-mac","full-chip-image"]},"chip_erase":{"type":"boolean"},"verify":{"type":"string","enum":["crc","read","readback","both","none"]},"confirm":{"type":"string"},"confirm_config":{"type":"string"},"preserve_mac":{"type":"boolean"},"reset":{"type":"boolean"},"fast":{"type":"boolean"}}}`),
+		spec(confirm, pluginv1.CapFlashProgramming, "program", "program a .hex/.bin file. Native (allow_flash_program, not yet verified on real hardware): validates against the identified chip, erases only needed pages (what the image does not cover there, like gaps in a HEX file, is read first and written back), programs and verifies; args: path, base (.bin), mode (preserve-device-config default|preserve-mac|full-chip-image), chip_erase (full-chip-image only), verify (readback default|crc|both|none), confirm=\"program-flash\", confirm_config=\"write-device-config\" if the lock page is touched. backend=cc-tool: args path, verify (crc|read), preserve_mac, reset, fast. An image that sets the debug lock needs confirm_lock=\"lock-debug-interface\" with either backend", `{"type":"object","required":["path"],"properties":{"path":{"type":"string"},`+progarg.LoadProps+`,"mode":{"type":"string","enum":["preserve-device-config","preserve-mac","full-chip-image"]},"chip_erase":{"type":"boolean"},"verify":{"type":"string","enum":["crc","read","readback","both","none"]},"confirm":{"type":"string"},"confirm_config":{"type":"string"},"confirm_lock":{"type":"string"},"preserve_mac":{"type":"boolean"},"reset":{"type":"boolean"},"fast":{"type":"boolean"}}}`),
 	}
 	var dangerous []string
 	if p.open != nil {
@@ -493,7 +493,7 @@ func toolImage(path string, args map[string]any) error {
 		if hexName {
 			return fmt.Errorf("%s: cc-tool reads a file named .hex as Intel HEX, whatever raw says: rename it to .bin", path)
 		}
-		return nil
+		return toolLock(uint64(len(b)), b[len(b)-1], args)
 	}
 	if f := progarg.Detect(b); f == progarg.IntelHEX {
 		if !hexName {
@@ -503,10 +503,32 @@ func toolImage(path string, args map[string]any) error {
 		return fmt.Errorf("%s is not an Intel HEX file", path)
 	}
 	if hexName {
-		_, err = progarg.ParseHex(b, 1<<20)
+		segs, err := progarg.ParseHex(b, 1<<20)
+		if err != nil {
+			return err
+		}
+		last := segs[len(segs)-1]
+		return toolLock(last.End(), last.Data[len(last.Data)-1], args)
+	}
+	if err := progarg.CheckRaw(path, b); err != nil {
 		return err
 	}
-	return progarg.CheckRaw(path, b)
+	return toolLock(uint64(len(b)), b[len(b)-1], args)
+}
+
+// toolLock asks for the token of the debug lock, the top bit of the last
+// flash byte. cc-tool does not say how large the flash is before it writes, so
+// an image that ends where the flash of any CC253x/CC254x ends counts.
+func toolLock(end uint64, last byte, args map[string]any) error {
+	switch end {
+	case 32 << 10, 64 << 10, 128 << 10, 256 << 10:
+	default:
+		return nil
+	}
+	if last&0x80 != 0 || args["confirm_lock"] == native.ConfirmDebugLock {
+		return nil
+	}
+	return status.Errorf(codes.PermissionDenied, "the last byte of this %d KiB image debug-locks a chip with that much flash: only a chip erase opens it again; it requires confirm_lock=%q", end>>10, native.ConfirmDebugLock)
 }
 
 func (p *Plugin) program(ctx context.Context, id string, args map[string]any) (map[string]any, error) {
@@ -517,7 +539,9 @@ func (p *Plugin) program(ctx context.Context, id string, args map[string]any) (m
 	if fi, err := os.Stat(path); err != nil || fi.IsDir() {
 		return nil, status.Errorf(codes.InvalidArgument, "firmware file %s not found", path)
 	}
-	if err := toolImage(path, args); err != nil {
+	if err := toolImage(path, args); status.Code(err) == codes.PermissionDenied {
+		return nil, err
+	} else if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	method := "c"

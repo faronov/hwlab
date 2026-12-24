@@ -316,7 +316,7 @@ func (p *Plugin) nativeProgram(id string, args map[string]any) (map[string]any, 
 		return nil, err
 	}
 	r, err := d.Program(plan, native.ProgramOptions{
-		Verify: vm, Confirm: stringArg(args, "confirm"), ConfirmConfig: stringArg(args, "confirm_config"),
+		Verify: vm, Confirm: stringArg(args, "confirm"), ConfirmConfig: stringArg(args, "confirm_config"), ConfirmLock: stringArg(args, "confirm_lock"),
 	})
 	if err != nil {
 		return nil, mapErr(err)
