@@ -25,10 +25,18 @@ unbounded side holds only an observed floor, never a claim.
   (no DUT): `[-4.16 ms, +0.03 ms]`. Both hold at the start of the capture and
   widen by an assumed drift of 200 ppm from there
   ([ADR 0052](0052-what-limits-a-measurement.md)).
-- **nRF802154 sniffer** — `[0, +∞)`. Timestamps come from the device timer and
-  are mapped to host time by a minimum-offset estimator; they are never early
-  but late by an unknown USB transit. Observed transit is reported in the note
+- **nRF802154 sniffer** — `[-1.6 ms, +∞)`. Timestamps come from the device timer
+  and are mapped to host time by a minimum-offset estimator over the last 8
+  seconds; they are late by an unknown USB transit, and early only by the drift
+  of these 8 seconds, for which 200 ppm is assumed. (Until 2026-12 the estimator
+  kept 8 *messages with their second*, however old: in sparse traffic stamps
+  were early by the drift of minutes.) Observed transit is reported in the note
   as a statistic, not a bound.
+
+`explain` uses the clock of what the anchor is: the power capture for a spike,
+the receiver for a packet, none for a time given by the user. For two packets of
+one receiver the offset cancels, and with its own timestamps (`dev_ts_us`) the
+delta is as exact as its timer.
 
 Combining two captures A and B: `true Δ = measured Δ − (eB − eA)`. The lower
 end needs `B.max`, `A.min`; the upper end `B.min`, `A.max`. With the sniffer
@@ -40,7 +48,8 @@ guessing. Nanosecond-level cross-device accuracy is not claimed.
 
 - `hwlab explain SESSION --spike N | --packet N | --at T [--window D]
   [--plot FILE]` (MCP `timeline_explain`): the anchor, packets before/after,
-  first DATA and the ACK after it, energy and charge, clock summaries and the
+  first DATA and its ACK (same receiver, channel and sequence number, requested
+  by the frame, within 10 ms; any other ACK is only mentioned), energy and charge, clock summaries and the
   timing interval. Packet kind comes from the 802.15.4 frame-control bits; no
   payload is returned. Plots number spikes with the same `#N`.
 - `hwlab calibrate --a-… --b-… --window D`: pairs events that are truly

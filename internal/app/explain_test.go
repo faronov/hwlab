@@ -172,8 +172,11 @@ func TestExplainPacketAndTimeAnchors(t *testing.T) {
 	if x.Anchor != "packet" || x.Spike == nil || x.Spike.Index != 1 || x.Spike.DistanceNs == 0 {
 		t.Fatalf("packet anchor: %+v", x)
 	}
-	if x.Timing == nil || x.Timing.LowBounded || !strings.Contains(x.Timing.Statement, "missing") {
-		t.Errorf("missing radio clock must be said: %+v", x.Timing)
+	if x.Timing != nil {
+		t.Errorf("no other packet is near, and one is no time away from itself: %+v", x.Timing)
+	}
+	if x, err := a.Explain(context.Background(), app.ExplainQuery{Session: "latest", Spike: 2}); err != nil || x.Timing == nil || x.Timing.LowBounded || !strings.Contains(x.Timing.Statement, "missing") {
+		t.Errorf("missing radio clock must be said: %+v %v", x.Timing, err)
 	}
 	y, err := a.Explain(context.Background(), app.ExplainQuery{Session: "latest", AtNs: 400_500_000, HasAt: true})
 	if err != nil {
@@ -181,6 +184,27 @@ func TestExplainPacketAndTimeAnchors(t *testing.T) {
 	}
 	if y.Spike == nil || y.Spike.Index != 2 || y.Spike.DistanceNs != 0 || y.Nearest == nil {
 		t.Fatalf("time anchor: %+v", y)
+	}
+}
+
+// The first packet is the anchor, so its own receiver's clock counts, not that
+// of the power meter, and for two packets of one receiver it cancels.
+func TestExplainUsesTheClockOfTheAnchor(t *testing.T) {
+	a := buildExplainSession(t, &session.ClockMeta{Source: "sniffer", ErrorMinBounded: true})
+	x, err := a.Explain(context.Background(), app.ExplainQuery{Session: "latest", Packet: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tm := x.Timing; tm == nil || !tm.SameClock || tm.Order != "after" || tm.Reference != "ACK of the anchor" || tm.DeltaNs != 300_000 || tm.AnchorClock != "sniffer" || tm.PowerClock != "" || strings.Contains(tm.Statement, "earlier than shown") {
+		t.Errorf("two packets of one receiver: %+v", tm)
+	}
+	// A time given by the user has no clock error of its own.
+	x, err = a.Explain(context.Background(), app.ExplainQuery{Session: "latest", AtNs: 400_500_000, HasAt: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tm := x.Timing; tm == nil || tm.AnchorClock != "session time" || !tm.HighBounded || tm.TrueHighNs != tm.DeltaNs {
+		t.Errorf("time anchor: %+v", tm)
 	}
 }
 

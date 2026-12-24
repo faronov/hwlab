@@ -22,8 +22,9 @@ type stub struct {
 	start   func(ctx context.Context, req *pluginv1.StartCaptureRequest) error
 	stop    func(id string, abandon bool) (*pluginv1.StopCaptureResponse, error)
 	invoke  func(ctx context.Context, req *pluginv1.InvokeRequest) error
-	stream  func(ctx context.Context) // nil: the stream ends at once
-	planned []int64                   // duration_ns of every start
+	stream  func(ctx context.Context)       // nil: the stream ends at once
+	batches map[string]*pluginv1.EventBatch // by alias: what its stream sends
+	planned []int64                         // duration_ns of every start
 
 	mu      sync.Mutex
 	opened  []map[string]any
@@ -115,7 +116,11 @@ func (s *stub) StopCapture(_ context.Context, id string, abandon bool) (*pluginv
 	}
 	return &pluginv1.StopCaptureResponse{}, nil
 }
-func (s *stub) StreamEvents(ctx context.Context, _ string, _ func(*pluginv1.EventBatch) error) error {
+func (s *stub) StreamEvents(ctx context.Context, id string, fn func(*pluginv1.EventBatch) error) error {
+	_, alias, _ := strings.Cut(id, "/")
+	if b := s.batches[alias]; b != nil {
+		return fn(b)
+	}
 	if s.stream != nil {
 		s.stream(ctx)
 	}
