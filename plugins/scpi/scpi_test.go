@@ -181,6 +181,10 @@ func TestCommandCheckError(t *testing.T) {
 	for _, prof := range []string{"generic", "rigol", "tektronix"} {
 		t.Run(prof, func(t *testing.T) {
 			p, _, id := fakePlugin(t, prof)
+			// One connection for all calls: only then are they in order.
+			if err := p.OpenDevice(context.Background(), id, nil); err != nil {
+				t.Fatal(err)
+			}
 			// A rejected command is a failed step, or the next one switches the
 			// output on with the old voltage.
 			_, err := invoke(t, p, id, pluginv1.CapSCPI, "command", map[string]any{"command": ":BOGUS 1", "check_error": true})
@@ -200,7 +204,7 @@ func TestCommandCheckError(t *testing.T) {
 				return // the generic fake knows no setting
 			}
 			r, err := invoke(t, p, id, pluginv1.CapSCPI, "command", map[string]any{"command": good, "check_error": true})
-			if err != nil || len(r["earlier_errors"].([]any)) != 1 {
+			if earlier, _ := r["earlier_errors"].([]any); err != nil || len(earlier) != 1 {
 				t.Errorf("good command: %v %v", r, err)
 			}
 		})

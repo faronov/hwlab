@@ -145,6 +145,7 @@ func TestInterruptedDangerousCallHasAnUnknownOutcome(t *testing.T) {
 	if _, err := Invoke(ctx, b, slow, true); !unknown(err) {
 		t.Errorf("cut off: %v", err)
 	}
+	<-ctx.Done() // the plugin's side can see the deadline a moment earlier
 	if _, err := Invoke(ctx, b, slow, true); unknown(err) || err == nil {
 		t.Errorf("never sent: %v", err)
 	}
