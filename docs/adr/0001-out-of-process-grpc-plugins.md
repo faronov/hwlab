@@ -13,7 +13,7 @@ without recompiling the core.
 Each plugin is a separate executable named `hwlab-plugin-<id>`. The core
 launches it, the plugin serves the gRPC service from
 `proto/hwlab/plugin/v1/plugin.proto` on a unix socket and announces it with one
-stdout line `HWLAB-PLUGIN|1|unix|<path>`. The handshake carries
+stdout line `HWLAB-PLUGIN|<version>|unix|<path>`. The handshake carries
 `ProtocolVersion`; mismatches are refused. High-rate data uses server-streaming
 `StreamEvents` with batched payloads; gRPC flow control provides backpressure.
 Plugins are discovered from `--plugin-path`, `$HWLAB_PLUGIN_PATH`,

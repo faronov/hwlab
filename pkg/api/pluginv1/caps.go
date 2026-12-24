@@ -1,7 +1,8 @@
 package pluginv1
 
-// ProtocolVersion is the plugin protocol version spoken by this build.
-const ProtocolVersion uint32 = 1
+// ProtocolVersion is the plugin protocol version spoken by this build. A core
+// and a plugin with different versions refuse to work together.
+const ProtocolVersion uint32 = 2
 
 // Process-level handshake between core and plugin executables.
 const (

@@ -13,7 +13,7 @@ writing flash or sending raw SCPI can damage hardware.
   that changes electrical state, and `MethodSpec.danger`
   (`SAFE` / `CONFIRM`) per invokable method.
 - A configuration can be dangerous without such a key (a default, an alias).
-  Since [ADR 0047](0047-effective-configuration.md) the plugin describes the
+  Since [ADR 0048](0048-effective-configuration.md) the plugin describes the
   effective configuration and the core authorises that.
 - The core's `policy.Policy` (default: `RequireConfirmation`) authorises every
   `Action`; unconfirmed dangerous actions fail with `ConfirmationRequired`.

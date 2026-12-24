@@ -37,14 +37,15 @@ func TestSamePort(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
-		a, b string
-		want bool
+		os, a, b string
+		want     bool
 	}{
-		{port, port, true}, {link, port, true}, {"/dev/tty.usbmodem1", "/dev/cu.usbmodem1", true},
-		{"/dev/ttyACM0", "/dev/ttyACM1", false}, {"", "", false},
+		{"linux", port, port, true}, {"linux", link, port, true}, {"linux", "/dev/ttyACM0", "/dev/ttyACM1", false}, {"linux", "", "", false},
+		{"darwin", "/dev/tty.usbmodem1", "/dev/cu.usbmodem1", true}, {"linux", "/dev/tty.usbmodem1", "/dev/cu.usbmodem1", false},
+		{"windows", `\\.\COM12`, "COM12", true}, {"windows", "com3", "COM3", true}, {"windows", "COM1", "COM12", false},
 	} {
-		if got := SamePort(c.a, c.b); got != c.want {
-			t.Errorf("SamePort(%q, %q) = %v", c.a, c.b, got)
+		if got := samePort(c.os, c.a, c.b); got != c.want {
+			t.Errorf("%s: samePort(%q, %q) = %v", c.os, c.a, c.b, got)
 		}
 	}
 }

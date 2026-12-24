@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -33,20 +34,27 @@ func WriteAll(w io.Writer, p []byte) (n, writes int, err error) {
 	return n, writes, nil
 }
 
-// SamePort reports whether two paths name one serial port: the same path, a
-// symlink to it (/dev/serial/by-id/...) or the other half of a macOS
-// cu./tty. pair.
-func SamePort(a, b string) bool {
-	return a != "" && b != "" && canonical(a) == canonical(b)
+// SamePort reports whether two paths name one serial port of this host: the
+// same path, a symlink to it (/dev/serial/by-id/...), the other half of a macOS
+// cu./tty. pair, or another spelling of a Windows COM port.
+func SamePort(a, b string) bool { return samePort(runtime.GOOS, a, b) }
+
+func samePort(goos, a, b string) bool {
+	return a != "" && b != "" && canonical(goos, a) == canonical(goos, b)
 }
 
-func canonical(p string) string {
+func canonical(goos, p string) string {
+	if goos == "windows" {
+		return strings.ToUpper(strings.TrimPrefix(p, `\\.\`))
+	}
 	if r, err := filepath.EvalSymlinks(p); err == nil {
 		p = r
 	}
-	dir, base := filepath.Split(filepath.Clean(p))
-	if rest, ok := strings.CutPrefix(base, "tty."); ok {
-		base = "cu." + rest
+	p = filepath.Clean(p)
+	if goos == "darwin" {
+		if rest, ok := strings.CutPrefix(p, "/dev/tty."); ok {
+			return "/dev/cu." + rest
+		}
 	}
-	return dir + base
+	return p
 }

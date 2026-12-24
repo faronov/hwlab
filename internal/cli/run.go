@@ -204,13 +204,14 @@ func runAdhoc(ctx context.Context, g *globals, spec app.RunSpec) (retErr error) 
 	return err
 }
 
-// ppk2Spec passes the settings on as given: which spellings mean source mode
-// and what that needs is for the plugin to say.
+// ppk2Spec passes the settings on as given: which spellings mean source mode,
+// and whether the voltage is a supply or only the calibration value of ampere
+// mode, is for the plugin to say.
 func ppk2Spec(dev, mode string, mv *int, dur time.Duration, yes bool) app.RunSpec {
 	cfg := map[string]any{"mode": mode}
 	nominal := 0.0
 	if mv != nil {
-		cfg["supply_mv"] = float64(*mv)
+		cfg["voltage_mv"] = float64(*mv)
 		nominal = float64(*mv) / 1000
 	}
 	return app.RunSpec{Name: "ppk2-capture", Duration: dur, Confirm: yes, Analysis: experiment.Analysis{NominalVoltage: nominal},

@@ -128,7 +128,7 @@ func launch(ctx context.Context, path, coreVersion string, log *slog.Logger) (*p
 			return fail(fmt.Errorf("%s: invalid handshake line %q", filepath.Base(path), line))
 		}
 		if v, err := strconv.Atoi(parts[1]); err != nil || uint32(v) != pluginv1.ProtocolVersion {
-			return fail(fmt.Errorf("%s: unsupported plugin protocol %q (core speaks %d)", filepath.Base(path), parts[1], pluginv1.ProtocolVersion))
+			return fail(versionMismatch(filepath.Base(path), parts[1]))
 		}
 		sock = parts[3]
 	case <-p.done:
@@ -160,11 +160,15 @@ func launch(ctx context.Context, path, coreVersion string, log *slog.Logger) (*p
 		return fail(fmt.Errorf("%s: plugin returned empty id", filepath.Base(path)))
 	}
 	if info.GetProtocolVersion() != pluginv1.ProtocolVersion {
-		return fail(fmt.Errorf("%s: plugin protocol %d != core %d", info.GetId(), info.GetProtocolVersion(), pluginv1.ProtocolVersion))
+		return fail(versionMismatch(info.GetId(), fmt.Sprint(info.GetProtocolVersion())))
 	}
 	p.info = info
 	p.log = p.log.With("plugin", info.GetId())
 	return p, nil
+}
+
+func versionMismatch(plugin, got string) error {
+	return fmt.Errorf("%s speaks plugin protocol %q, this core %d: they are from different builds, which is not safe; build core and plugins together (make build)", plugin, got, pluginv1.ProtocolVersion)
 }
 
 func (p *process) kill() {
@@ -228,12 +232,12 @@ func (p *process) ListDevices(ctx context.Context) ([]*pluginv1.Device, error) {
 	return r.GetDevices(), nil
 }
 
-func (p *process) PrepareConfig(ctx context.Context, id string, cfg map[string]any) (*pluginv1.PrepareConfigResponse, error) {
+func (p *process) PrepareConfig(ctx context.Context, id string, cfg map[string]any, use pluginv1.ConfigUse) (*pluginv1.PrepareConfigResponse, error) {
 	s, err := structpb.NewStruct(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("encode device config: %w", err)
 	}
-	r, err := p.cli.PrepareConfig(ctx, &pluginv1.PrepareConfigRequest{DeviceId: id, Config: s})
+	r, err := p.cli.PrepareConfig(ctx, &pluginv1.PrepareConfigRequest{DeviceId: id, Config: s, Use: use})
 	return r, p.wrap("prepare config", err)
 }
 
@@ -256,8 +260,8 @@ func (p *process) StartCapture(ctx context.Context, req *pluginv1.StartCaptureRe
 	return r, p.wrap("start capture", err)
 }
 
-func (p *process) StopCapture(ctx context.Context, id string) (*pluginv1.StopCaptureResponse, error) {
-	r, err := p.cli.StopCapture(ctx, &pluginv1.StopCaptureRequest{CaptureId: id})
+func (p *process) StopCapture(ctx context.Context, id string, abandon bool) (*pluginv1.StopCaptureResponse, error) {
+	r, err := p.cli.StopCapture(ctx, &pluginv1.StopCaptureRequest{CaptureId: id, Abandon: abandon})
 	return r, p.wrap("stop capture", err)
 }
 

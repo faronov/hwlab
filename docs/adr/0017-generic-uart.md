@@ -27,7 +27,7 @@ would get several divergent serial stacks. The core already has a
 - **Device ids** are the port base name (`ttyACM0`). Ports the OS does not
   enumerate are added via `HWLAB_UART_EXTRA_PORTS`, which also enables pty-based
   end-to-end tests. The `path` config key must name the port of the selected
-  device (since [ADR 0047](0047-effective-configuration.md)).
+  device (since [ADR 0048](0048-effective-configuration.md)).
 - **Library:** `go.bug.st/serial` (pure Go on Linux; enumeration needs cgo on
   macOS, as for the other USB plugins, see ADR 0009). It has no flow control, so
   `flow_control` is applied to the termios of the already-open fd, obtained from

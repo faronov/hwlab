@@ -6,10 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
-	"github.com/faronov/hwlab/internal/serialio"
 	"github.com/faronov/hwlab/internal/usbserial"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 	"github.com/faronov/hwlab/pkg/pluginsdk"
@@ -24,8 +22,6 @@ const (
 	writeTimeout = 2 * time.Second
 	drainLimit   = time.Second
 )
-
-var errWriteHung = errors.New("the serial write did not finish in time")
 
 var digitalNames = []string{"D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7"}
 
@@ -61,7 +57,7 @@ func parseOptions(cfg map[string]any) (options, error) {
 			return o, fmt.Errorf("supply_mv must be an integer in [%d,%d]", protocol.VddMinMV, protocol.VddMaxMV)
 		}
 		o.supplyMV = mv
-	} else if o.mode == protocol.ModeSource {
+	} else if _, ok := cfg["voltage_mv"]; !ok && o.mode == protocol.ModeSource {
 		return o, fmt.Errorf("source mode powers the DUT and needs an explicit supply_mv in [%d,%d] (ppk2 capture: --voltage); no voltage is assumed", protocol.VddMinMV, protocol.VddMaxMV)
 	}
 	o.vddMV = o.supplyMV
@@ -73,6 +69,18 @@ func parseOptions(cfg map[string]any) (options, error) {
 		o.vddMV = mv
 	}
 	o.dutPower = o.mode == protocol.ModeSource
+	if v, ok := cfg["voltage_mv"]; ok {
+		mv, isInt := toInt(v)
+		_, supply := cfg["supply_mv"]
+		_, vdd := cfg["vdd_mv"]
+		switch {
+		case supply || vdd:
+			return o, errors.New("give either voltage_mv or supply_mv/vdd_mv, not both")
+		case !isInt || mv < protocol.VddMinMV || mv > protocol.VddMaxMV:
+			return o, fmt.Errorf("voltage_mv must be an integer in [%d,%d]", protocol.VddMinMV, protocol.VddMaxMV)
+		}
+		o.supplyMV, o.vddMV = mv, mv
+	}
 	for k, dst := range map[string]*bool{"dut_power": &o.dutPower, "keep_dut_power": &o.keepPower} {
 		if v, ok := cfg[k]; ok {
 			b, isBool := v.(bool)
@@ -90,6 +98,10 @@ func (o options) effective(cfg map[string]any) map[string]any {
 	out := map[string]any{}
 	for k, v := range cfg {
 		out[k] = v
+	}
+	delete(out, "voltage_mv") // the supply in source mode, else the calibration voltage
+	if o.mode == protocol.ModeSource {
+		out["supply_mv"] = float64(o.supplyMV)
 	}
 	out["mode"], out["vdd_mv"] = string(o.mode), float64(o.vddMV)
 	out["dut_power"], out["keep_dut_power"] = o.dutPower, o.keepPower
@@ -114,43 +126,34 @@ func (o options) dangers() []*pluginv1.ConfigDanger {
 	return out
 }
 
+// device is one connection to a PPK2.
 type device struct {
-	p        *Plugin
-	id       string
-	name     string
-	port     usbserial.Port
-	metadata *protocol.Metadata
-	cfg      map[string]any
+	p         *Plugin
+	u         *unit
+	name      string
+	port      usbserial.Port
+	metadata  *protocol.Metadata
+	cfg       map[string]any
+	capturing bool // guarded by the unit
 
-	wmu       sync.Mutex  // serialises command writes
-	hung      atomic.Bool // a write never returned
-	capturing atomic.Bool
-	broken    atomic.Bool // a read/write failed; the next use reconnects
+	wmu  sync.Mutex // serialises command writes
+	lost error      // why this connection takes no more commands
 }
 
-// newDevice takes over the port and closes it when the device does not answer.
-func (p *Plugin) newDevice(id string, port usbserial.Port, name string, cfg map[string]any) (*device, error) {
-	d := &device{p: p, id: id, name: name, port: port, cfg: cfg}
-	if err := d.init(); err != nil {
-		d.closePort()
-		return nil, err
-	}
-	return d, nil
-}
-
-func (d *device) init() error {
+func (d *device) init(ctx context.Context) error {
+	limit, _ := ctx.Deadline()
 	if err := d.port.SetReadTimeout(100 * time.Millisecond); err != nil {
 		return err
 	}
 	// A previous session may have left the device streaming.
-	if err := d.write(protocol.CmdAverageStop); err != nil {
+	if err := d.write(limit, protocol.CmdAverageStop); err != nil {
 		return err
 	}
 	drain(d.port, 200*time.Millisecond)
-	if err := d.write(protocol.CmdGetMetaData); err != nil {
+	if err := d.write(limit, protocol.CmdGetMetaData); err != nil {
 		return err
 	}
-	md, err := readMetadata(d.port, metadataTimeout)
+	md, err := readMetadata(ctx, d.port, metadataTimeout)
 	d.metadata = md
 	return err
 }
@@ -170,11 +173,11 @@ func drain(p usbserial.Port, quiet time.Duration) {
 	}
 }
 
-func readMetadata(p usbserial.Port, timeout time.Duration) (*protocol.Metadata, error) {
+func readMetadata(ctx context.Context, p usbserial.Port, timeout time.Duration) (*protocol.Metadata, error) {
 	var sb strings.Builder
 	buf := make([]byte, 2048)
 	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
+	for time.Now().Before(deadline) && ctx.Err() == nil {
 		n, err := p.Read(buf)
 		if err != nil {
 			return nil, err
@@ -189,62 +192,10 @@ func readMetadata(p usbserial.Port, timeout time.Duration) (*protocol.Metadata, 
 	return nil, errors.New("no metadata reply (not the PPK2 command port?)")
 }
 
-// write sends one complete command. A write that hangs is abandoned after the
-// timeout; only a new connection may write again.
-func (d *device) write(b ...byte) error {
-	d.wmu.Lock()
-	defer d.wmu.Unlock()
-	if d.hung.Load() {
-		return errWriteHung
-	}
-	done := make(chan error, 1)
-	go func() {
-		_, _, err := serialio.WriteAll(d.port, b)
-		done <- err
-	}()
-	timer := time.NewTimer(d.p.writeTimeout)
-	defer timer.Stop()
-	var err error
-	select {
-	case err = <-done:
-	case <-timer.C:
-		d.hung.Store(true)
-		err = errWriteHung
-	}
-	if err != nil {
-		d.broken.Store(true)
-	}
-	return err
-}
-
-// closePort closes a port that failed. Closing one with a hung write may block
-// as well, so that is not waited for.
-func (d *device) closePort() {
-	if d.hung.Load() {
-		go func() { _ = d.port.Close() }()
-		return
-	}
-	_ = d.port.Close()
-}
-
-func (d *device) setVoltage(mv int) error {
-	return d.writeCmd(protocol.CmdSetRegulator(mv))
-}
-
-func (d *device) setDUTPower(on bool) error {
-	return d.writeCmd(protocol.CmdDUTPower(on))
-}
-
-func (d *device) writeCmd(b []byte) error { return d.write(b...) }
-
-func (d *device) close() error {
-	if d.capturing.Load() {
-		return errors.New("capture still running")
-	}
-	return d.port.Close()
-}
-
-func (d *device) startCapture(ctx context.Context, req pluginsdk.CaptureRequest, sink *pluginsdk.Sink) (pluginsdk.Capture, *pluginsdk.CaptureStart, error) {
+// start configures the device and starts streaming. energised says that a
+// command that powers the DUT was attempted; a failure after that has switched
+// the supply off. The caller holds u.
+func (p *Plugin) start(ctx context.Context, u *unit, d *device, req pluginsdk.CaptureRequest, sink *pluginsdk.Sink) (_ *capture, _ *pluginsdk.CaptureStart, energised bool, _ error) {
 	merged := map[string]any{}
 	for k, v := range d.cfg {
 		merged[k] = v
@@ -254,55 +205,57 @@ func (d *device) startCapture(ctx context.Context, req pluginsdk.CaptureRequest,
 	}
 	opts, err := parseOptions(merged)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
-	if !d.capturing.CompareAndSwap(false, true) {
-		return nil, nil, errors.New("capture already running on this device")
+	if d.capturing {
+		return nil, nil, false, errors.New("capture already running on this device")
 	}
-	powered := false
-	fail := func(err error) (pluginsdk.Capture, *pluginsdk.CaptureStart, error) {
-		if powered {
-			err = d.p.powerOffAfter(d, err)
+	source := opts.mode == protocol.ModeSource
+	command := func(energising bool, b ...byte) error {
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
 		}
-		d.capturing.Store(false)
-		return nil, nil, err
+		energised = energised || energising
+		return d.write(time.Time{}, b...)
 	}
-	if err := d.writeCmd(protocol.CmdPowerMode(opts.mode)); err != nil {
-		return fail(err)
-	}
-	if opts.mode == protocol.ModeSource {
-		if err := d.setVoltage(opts.supplyMV); err != nil {
-			return fail(err)
-		}
-	}
-	if opts.dutPower {
-		powered = true // also when the command fails: it may have arrived
-		if err := d.setDUTPower(true); err != nil {
-			return fail(err)
-		}
-	}
-	drain(d.port, 20*time.Millisecond)
-
 	c := &capture{
-		d: d, sink: sink, clock: req.Clock, duration: req.Duration,
-		powered: opts.dutPower, keepPower: opts.keepPower,
+		d: d, sink: sink, clock: req.Clock, duration: req.Duration, powered: opts.dutPower, keepPower: opts.keepPower,
 		dec: &protocol.Decoder{Cal: d.metadata.Calibration, VddMV: float64(opts.vddMV)},
 	}
-	writeNs := req.Clock.Now()
-	if err := d.write(protocol.CmdAverageStart); err != nil {
-		return fail(err)
+	var writeNs int64
+	err = command(false, protocol.CmdPowerMode(opts.mode)...)
+	if err == nil && source {
+		// The voltage of a supply that is already on changes at once.
+		err = command(u.supply != supplyOff, protocol.CmdSetRegulator(opts.supplyMV)...)
+	}
+	if err == nil && opts.dutPower {
+		if err = command(true, protocol.CmdDUTPower(true)...); err == nil {
+			u.supply = supplyOn
+		}
+	}
+	if err == nil {
+		drain(d.port, 20*time.Millisecond)
+		writeNs = req.Clock.Now()
+		err = command(false, protocol.CmdAverageStart)
+	}
+	if err != nil {
+		if energised {
+			err = p.rollback(u, d, err)
+		}
+		return nil, nil, energised, err
 	}
 	// Sample 0 is assumed to be taken when AVERAGE_START was issued; the
 	// device provides no per-sample timestamps (see ADR 0008).
 	c.t0 = req.Clock.Now()
 	c.bound = newStartBound(writeNs, c.t0)
+	d.capturing = true
 	c.wg.Add(1)
 	go c.run(ctx)
 	attrs := map[string]string{
 		"sample_period_ns": fmt.Sprint(protocol.SamplePeriod), "mode": string(opts.mode),
 		"vdd_mv": fmt.Sprint(opts.vddMV), "port": d.name,
 	}
-	return c, &pluginsdk.CaptureStart{Streams: []*pluginv1.StreamInfo{{StreamId: "current", Kind: "power", Attributes: attrs}}}, nil
+	return c, &pluginsdk.CaptureStart{Streams: []*pluginv1.StreamInfo{{StreamId: "current", Kind: "power", Attributes: attrs}}}, energised, nil
 }
 
 type capture struct {
@@ -313,8 +266,8 @@ type capture struct {
 	dec      *protocol.Decoder
 	t0       int64
 	bound    *startBound
-	// powered: this capture switched the DUT supply on. It switches it off
-	// when it ends, and with keepPower only when it fails.
+	// powered: this capture switched the DUT supply on and switches it off when
+	// it ends. With keepPower it stays on, but only after a normal end.
 	powered, keepPower bool
 
 	wg      sync.WaitGroup
@@ -327,18 +280,45 @@ type capture struct {
 func (c *capture) Wait() error { c.wg.Wait(); return c.err }
 
 func (c *capture) Result() *pluginv1.StopCaptureResponse {
-	res := &pluginv1.StopCaptureResponse{Stats: &pluginv1.CaptureStats{
+	return &pluginv1.StopCaptureResponse{Stats: &pluginv1.CaptureStats{
 		Events: c.events, Samples: uint64(c.emitted), DroppedBatches: c.sink.Dropped()},
 		Clock: c.bound.clockInfo()}
+}
+
+// finish stops streaming, settles the supply and returns what had already
+// arrived.
+func (c *capture) finish(ctx context.Context, buf []byte) (tail []byte) {
+	d, u, p := c.d, c.d.u, c.d.p
+	_ = u.acquire(context.Background()) // other calls during a capture are short
+	defer u.release()
+	defer func() { d.capturing = false }()
 	if c.err != nil {
-		res.Error = c.err.Error()
+		d.fail(c.err)
+	} else if err := d.write(time.Time{}, protocol.CmdAverageStop); err != nil {
+		c.err = fmt.Errorf("ppk2 stop: %w", err)
 	}
-	return res
+	// A cancelled start has no owner who asked to keep the supply on.
+	normal := c.err == nil && (ctx.Err() == nil || errors.Is(context.Cause(ctx), pluginsdk.ErrStopped))
+	switch {
+	case !c.powered || c.keepPower && normal:
+	case c.err != nil:
+		c.err = p.rollback(u, d, c.err)
+	default:
+		c.err = p.switchOff(u, d)
+	}
+	if d.isLost() {
+		return nil
+	}
+	n, err := d.port.Read(buf)
+	if err != nil {
+		return nil
+	}
+	drain(d.port, 50*time.Millisecond)
+	return buf[:n]
 }
 
 func (c *capture) run(ctx context.Context) {
 	defer c.wg.Done()
-	defer c.d.capturing.Store(false)
 	if c.duration > 0 {
 		c.limit = int64((c.duration + protocol.SamplePeriod - 1) / protocol.SamplePeriod)
 	}
@@ -349,7 +329,6 @@ func (c *capture) run(ctx context.Context) {
 		n, err := c.d.port.Read(buf)
 		if err != nil {
 			c.err = fmt.Errorf("ppk2 read: %w", err)
-			c.d.broken.Store(true)
 			break
 		}
 		arrive := c.clock.Now()
@@ -360,29 +339,14 @@ func (c *capture) run(ctx context.Context) {
 			cur, logic = cur[batchSamples:], logic[batchSamples:]
 		}
 	}
-	if err := c.d.write(protocol.CmdAverageStop); err != nil && c.err == nil {
-		c.err = fmt.Errorf("ppk2 stop: %w", err)
-	}
-	// Only a capture that switched the supply on switches it off.
-	switch {
-	case c.powered && c.err != nil:
-		c.err = c.d.p.powerOffAfter(c.d, c.err)
-	case c.powered && !c.keepPower:
-		if err := c.d.setDUTPower(false); err != nil {
-			c.err = c.d.p.powerOffAfter(c.d, fmt.Errorf("ppk2 power off: %w", err))
-		}
-	}
 	// Collect what is already in flight, then flush with a fresh context so
 	// that a cancelled capture does not lose its tail.
+	cur, logic = c.dec.Decode(c.finish(ctx, buf), cur, logic)
 	fctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if n, err := c.d.port.Read(buf); err == nil {
-		cur, logic = c.dec.Decode(buf[:n], cur, logic)
-	}
 	if len(cur) > 0 {
 		c.emit(fctx, cur, logic, true)
 	}
-	drain(c.d.port, 50*time.Millisecond)
 }
 
 // emit queues one batch. While streaming it never blocks (the device cannot

@@ -388,3 +388,17 @@ func TestPortOfAnotherDeviceIsRefused(t *testing.T) {
 		t.Errorf("own port: %v", err)
 	}
 }
+
+func TestPortThatMovedDuringTheOpenIsRefused(t *testing.T) {
+	sim, serial := protocol.NewSim(), "A"
+	p := NewWith(func() ([]usbserial.Info, error) {
+		return []usbserial.Info{{Name: "/dev/ttyACM0", VID: nordicVID, PID: snifferPID, SerialNumber: serial},
+			{Name: "/dev/ttyACM1", VID: nordicVID, PID: snifferPID, SerialNumber: map[string]string{"A": "B", "B": "A"}[serial]}}, nil
+	}, func(string) (usbserial.Port, error) { serial = "B"; return sim, nil }, noTshark())
+	if _, _, err := p.StartCapture(context.Background(), pluginsdk.CaptureRequest{DeviceID: "A", Config: map[string]any{"channel": 15.0}, Clock: pluginsdk.NewClock(0)}, pluginsdk.NewTestSink(8)); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("%v", err)
+	}
+	if cmds := sim.Commands(); len(cmds) != 0 {
+		t.Errorf("the other dongle got %q", cmds)
+	}
+}

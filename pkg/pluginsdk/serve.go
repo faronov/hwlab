@@ -110,12 +110,15 @@ func Serve(ctx context.Context, p Plugin, log *slog.Logger) (serveErr error) {
 	return nil
 }
 
+var errAbandoned = errors.New("capture start abandoned")
+
 type captureState struct {
-	cancel context.CancelFunc
-	sink   *Sink
-	done   chan struct{}
-	result *pluginv1.StopCaptureResponse
-	err    error
+	cancel    context.CancelCauseFunc
+	sink      *Sink
+	delivered bool // the core got the answer to the start; guarded by server.mu
+	done      chan struct{}
+	result    *pluginv1.StopCaptureResponse
+	err       error
 }
 
 type server struct {
@@ -142,12 +145,15 @@ func (s *server) closeAll() {
 	}
 	s.mu.Unlock()
 	for _, c := range caps {
-		c.cancel()
+		c.cancel(errAbandoned)
 		<-c.done
 	}
 }
 
 func (s *server) Handshake(_ context.Context, req *pluginv1.HandshakeRequest) (*pluginv1.HandshakeResponse, error) {
+	if v := req.GetCoreProtocolVersion(); v != pluginv1.ProtocolVersion {
+		return nil, status.Errorf(codes.FailedPrecondition, "this plugin speaks protocol %d, the core %d: build core and plugins together (make build)", pluginv1.ProtocolVersion, v)
+	}
 	info := proto.Clone(s.p.Info()).(*pluginv1.PluginInfo)
 	info.ProtocolVersion = pluginv1.ProtocolVersion
 	return &pluginv1.HandshakeResponse{Info: info}, nil
@@ -166,7 +172,7 @@ func (s *server) PrepareConfig(ctx context.Context, req *pluginv1.PrepareConfigR
 	pc := &PreparedConfig{Config: cfg, Dangers: DeclaredDangers(s.p.Info(), cfg)}
 	if p, ok := s.p.(ConfigPreparer); ok {
 		var err error
-		if pc, err = p.PrepareConfig(ctx, req.GetDeviceId(), cfg); err != nil {
+		if pc, err = p.PrepareConfig(ctx, req.GetDeviceId(), cfg, req.GetUse()); err != nil {
 			return nil, toStatus(err)
 		}
 	}
@@ -197,7 +203,7 @@ func (s *server) StartCapture(ctx context.Context, req *pluginv1.StartCaptureReq
 	if id == "" {
 		return nil, status.Error(codes.InvalidArgument, "capture_id required")
 	}
-	cctx, cancel := context.WithCancel(s.baseCtx)
+	cctx, cancel := context.WithCancelCause(s.baseCtx)
 	sink := newSink(DefaultSinkDepth)
 	// Registered before the hardware is touched, so that StopCapture and
 	// shutdown reach a capture that is still starting.
@@ -205,29 +211,26 @@ func (s *server) StartCapture(ctx context.Context, req *pluginv1.StartCaptureReq
 	s.mu.Lock()
 	if _, ok := s.captures[id]; ok {
 		s.mu.Unlock()
-		cancel()
+		cancel(nil)
 		return nil, status.Error(codes.AlreadyExists, errCaptureExists.Error())
 	}
 	s.captures[id] = st
 	s.mu.Unlock()
-	forget := func() {
-		s.mu.Lock()
-		if s.captures[id] == st {
-			delete(s.captures, id)
-		}
-		s.mu.Unlock()
-	}
 	started := false
 	defer func() { // also after a panic in the plugin
-		if !started {
-			cancel()
-			forget()
-			close(st.done)
+		if started {
+			return
 		}
+		cancel(errAbandoned)
+		close(st.done) // StopCapture collects the outcome: the answer may not arrive
 	}()
 	cr := CaptureRequest{
 		DeviceID: req.GetDeviceId(), CaptureID: id, Config: structToMap(req.GetConfig()),
 		Duration: time.Duration(req.GetDurationNs()), ArtifactDir: req.GetArtifactDir(), Clock: clock,
+	}
+	if err := ctx.Err(); err != nil {
+		s.forget(id, st)
+		return nil, status.FromContextError(err).Err() // nothing was touched
 	}
 	capture, start, err := s.p.StartCapture(cctx, cr, sink)
 	if err != nil {
@@ -237,7 +240,7 @@ func (s *server) StartCapture(ctx context.Context, req *pluginv1.StartCaptureReq
 	started = true
 
 	if cr.Duration > 0 {
-		timer := time.AfterFunc(cr.Duration, cancel)
+		timer := time.AfterFunc(cr.Duration, func() { cancel(ErrStopped) })
 		go func() { <-st.done; timer.Stop() }()
 	}
 	go func() {
@@ -247,15 +250,10 @@ func (s *server) StartCapture(ctx context.Context, req *pluginv1.StartCaptureReq
 		sink.close()
 	}()
 	if ctx.Err() != nil {
-		// The core gave up on this start (another device of the run failed)
-		// and may never stop the capture: end it here, or the device stays
-		// armed or powered.
-		cancel()
+		// The core gave up on this start: end the capture, or the device stays
+		// armed or powered. StopCapture collects the outcome.
+		cancel(errAbandoned)
 		<-st.done
-		forget()
-		if msg := st.result.GetError(); msg != "" {
-			s.log.Error("abandoned capture ended with an error", "capture", id, "err", msg)
-		}
 		return nil, status.FromContextError(ctx.Err()).Err()
 	}
 
@@ -263,30 +261,38 @@ func (s *server) StartCapture(ctx context.Context, req *pluginv1.StartCaptureReq
 	if start != nil {
 		resp.Streams = start.Streams
 	}
+	s.mu.Lock()
+	st.delivered = true
+	s.mu.Unlock()
 	return resp, nil
+}
+
+func (s *server) forget(id string, st *captureState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.captures[id] == st {
+		delete(s.captures, id)
+	}
 }
 
 func (s *server) StopCapture(ctx context.Context, req *pluginv1.StopCaptureRequest) (*pluginv1.StopCaptureResponse, error) {
 	s.mu.Lock()
 	st, ok := s.captures[req.GetCaptureId()]
+	cause := errAbandoned
+	if ok && st.delivered && !req.GetAbandon() {
+		cause = ErrStopped
+	}
 	s.mu.Unlock()
 	if !ok {
 		return nil, status.Errorf(codes.NotFound, "capture %q not found", req.GetCaptureId())
 	}
-	st.cancel()
+	st.cancel(cause)
 	select {
 	case <-st.done:
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	s.mu.Lock()
-	if s.captures[req.GetCaptureId()] == st {
-		delete(s.captures, req.GetCaptureId())
-	}
-	s.mu.Unlock()
-	if st.err != nil && ctx.Err() == nil && st.result == nil {
-		return nil, toStatus(st.err)
-	}
+	s.forget(req.GetCaptureId(), st)
 	res := st.result
 	if res == nil {
 		res = &pluginv1.StopCaptureResponse{}
@@ -295,6 +301,9 @@ func (s *server) StopCapture(ctx context.Context, req *pluginv1.StopCaptureReque
 		res.Stats = &pluginv1.CaptureStats{}
 	}
 	res.Stats.DroppedBatches = st.sink.Dropped()
+	if res.Error == "" && st.err != nil && !errors.Is(st.err, errAbandoned) && !errors.Is(st.err, context.Canceled) {
+		res.Error = st.err.Error()
+	}
 	return res, nil
 }
 

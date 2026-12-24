@@ -42,6 +42,9 @@ type Plugin struct {
 
 	mu   sync.Mutex
 	devs map[string]*device
+
+	seenMu sync.Mutex
+	seen   map[string]string // identity of each device in the last listing
 }
 
 // device is one open port.
@@ -122,7 +125,10 @@ func (p *Plugin) ListDevices(context.Context) ([]*pluginv1.Device, error) {
 		return nil, err
 	}
 	out := make([]*pluginv1.Device, 0, len(infos))
+	seen := map[string]string{}
+	defer func() { p.seenMu.Lock(); p.seen = seen; p.seenMu.Unlock() }()
 	for _, i := range infos {
+		seen[i.ID()] = i.identity()
 		props := map[string]string{"path": i.Path}
 		transport, name := "serial", i.ID()
 		if i.Alias != "" {
@@ -161,9 +167,17 @@ func (p *Plugin) resolve(id string, cfg map[string]any) (string, error) {
 	if err != nil {
 		return "", status.Error(codes.Unavailable, err.Error())
 	}
+	p.seenMu.Lock()
+	expected, listed := p.seen[id]
+	p.seenMu.Unlock()
 	path := ""
 	for _, i := range infos {
 		if i.ID() == id || i.Path == id {
+			// The id is a port name, which moves between boards when USB
+			// re-enumerates; the core selected it from the last listing.
+			if listed && i.identity() != expected {
+				return "", status.Errorf(codes.FailedPrecondition, "%s now belongs to another device (%s, selected: %s): list the devices again", id, i.identity(), expected)
+			}
 			path = i.Path
 			break
 		}
@@ -178,6 +192,19 @@ func (p *Plugin) resolve(id string, cfg map[string]any) (string, error) {
 		return "", argErr(fmt.Errorf("path %s is not the port of the selected device %q (%s); select the device of that port, or register a virtual port with %s=name=%s", want, id, path, ExtraPortsEnv, want))
 	}
 	return path, nil
+}
+
+// openPort opens the resolved port and makes sure that its name still belongs
+// to the same device.
+func (p *Plugin) openPort(id, path string, mode Mode) (Port, error) {
+	port, err := p.open(path, mode)
+	if err != nil {
+		return nil, openErr(path, err)
+	}
+	if _, err := p.resolve(id, map[string]any{"path": path}); err != nil {
+		return nil, errors.Join(err, port.Close())
+	}
+	return port, nil
 }
 
 func openErr(path string, err error) error {
@@ -213,9 +240,9 @@ func (p *Plugin) OpenDevice(_ context.Context, id string, cfg map[string]any) er
 			return openErr(path, fmt.Errorf("close previous serial port: %w", closeErr))
 		}
 	}
-	port, err := p.open(path, mode)
+	port, err := p.openPort(id, path, mode)
 	if err != nil {
-		return openErr(path, err)
+		return err
 	}
 	p.devs[id] = &device{id: id, path: path, port: port, mode: mode}
 	return nil
@@ -280,9 +307,9 @@ func (p *Plugin) StartCapture(ctx context.Context, req pluginsdk.CaptureRequest,
 		if err != nil {
 			return nil, nil, err
 		}
-		port, err := p.open(path, mode)
+		port, err := p.openPort(req.DeviceID, path, mode)
 		if err != nil {
-			return nil, nil, openErr(path, err)
+			return nil, nil, err
 		}
 		d := &device{id: req.DeviceID, path: path, port: port, mode: mode}
 		d.mu.Lock()
@@ -416,9 +443,9 @@ func (p *Plugin) transient(id string, args map[string]any) (*device, func() erro
 	if err != nil {
 		return nil, nil, err
 	}
-	port, err := p.open(path, mode)
+	port, err := p.openPort(id, path, mode)
 	if err != nil {
-		return nil, nil, openErr(path, err)
+		return nil, nil, err
 	}
 	return &device{id: id, path: path, port: port, mode: mode}, port.Close, nil
 }

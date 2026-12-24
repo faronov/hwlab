@@ -221,7 +221,7 @@ func (a *App) Target(ctx context.Context, req TargetRequest) (*TargetResult, err
 			return nil, err
 		}
 	}
-	cfg, err := a.prepareConfig(ctx, b, d, req.Config, req.Confirm)
+	cfg, err := a.prepareConfig(ctx, b, d, req.Config, pluginv1.ConfigUse_CONFIG_USE_CONTROL, req.Confirm)
 	if err != nil {
 		return nil, err
 	}

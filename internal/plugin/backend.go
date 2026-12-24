@@ -17,13 +17,14 @@ type Backend interface {
 	Info() *pluginv1.PluginInfo
 	ListDevices(ctx context.Context) ([]*pluginv1.Device, error)
 	// PrepareConfig returns the effective device configuration and its
-	// dangerous effects without touching the device. A plugin built before
-	// this call fails with the gRPC code Unimplemented.
-	PrepareConfig(ctx context.Context, deviceID string, cfg map[string]any) (*pluginv1.PrepareConfigResponse, error)
+	// dangerous effects without touching the device.
+	PrepareConfig(ctx context.Context, deviceID string, cfg map[string]any, use pluginv1.ConfigUse) (*pluginv1.PrepareConfigResponse, error)
 	OpenDevice(ctx context.Context, deviceID string, cfg map[string]any) error
 	CloseDevice(ctx context.Context, deviceID string) error
 	StartCapture(ctx context.Context, req *pluginv1.StartCaptureRequest) (*pluginv1.StartCaptureResponse, error)
-	StopCapture(ctx context.Context, captureID string) (*pluginv1.StopCaptureResponse, error)
+	// StopCapture ends a capture. abandon: its run never started, so nothing
+	// may stay switched on.
+	StopCapture(ctx context.Context, captureID string, abandon bool) (*pluginv1.StopCaptureResponse, error)
 	// StreamEvents blocks until the capture stream ends, calling fn for every
 	// batch. fn must not retain the batch after returning.
 	StreamEvents(ctx context.Context, captureID string, fn func(*pluginv1.EventBatch) error) error

@@ -25,6 +25,7 @@ const PluginID = "replay"
 const eventBatchSize = 256
 
 type capture struct {
+	source string // recorded device alias
 	ctx    context.Context
 	cancel context.CancelFunc
 }
@@ -81,7 +82,7 @@ func (b *Backend) hasDevice(id string) bool {
 }
 
 // PrepareConfig implements plugin.Backend: a replay has no hardware effects.
-func (b *Backend) PrepareConfig(_ context.Context, _ string, cfg map[string]any) (*pluginv1.PrepareConfigResponse, error) {
+func (b *Backend) PrepareConfig(_ context.Context, _ string, cfg map[string]any, _ pluginv1.ConfigUse) (*pluginv1.PrepareConfigResponse, error) {
 	s, err := structpb.NewStruct(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("replay: config: %w", err)
@@ -104,23 +105,24 @@ func (b *Backend) StartCapture(_ context.Context, req *pluginv1.StartCaptureRequ
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	b.mu.Lock()
-	b.captures[req.GetCaptureId()] = &capture{ctx: ctx, cancel: cancel}
+	b.captures[req.GetCaptureId()] = &capture{source: req.GetDeviceId(), ctx: ctx, cancel: cancel}
 	b.mu.Unlock()
 	resp := &pluginv1.StartCaptureResponse{StartedSessionNs: req.GetSessionTimeNs()}
 	return resp, nil
 }
 
-func (b *Backend) StopCapture(_ context.Context, id string) (*pluginv1.StopCaptureResponse, error) {
+func (b *Backend) StopCapture(_ context.Context, id string, _ bool) (*pluginv1.StopCaptureResponse, error) {
 	b.mu.Lock()
 	c := b.captures[id]
 	delete(b.captures, id)
 	b.mu.Unlock()
-	if c != nil {
-		c.cancel()
-	}
 	res := &pluginv1.StopCaptureResponse{}
+	if c == nil {
+		return res, nil
+	}
+	c.cancel()
 	for _, cm := range b.sess.Meta().Captures {
-		if cm.Alias == id && cm.Clock != nil {
+		if cm.Alias == c.source && cm.Clock != nil {
 			k := cm.Clock
 			note := k.Note
 			if k.OffsetAppliedNs != 0 {
@@ -132,7 +134,7 @@ func (b *Backend) StopCapture(_ context.Context, id string) (*pluginv1.StopCaptu
 		}
 	}
 	for _, a := range b.sess.Artifacts.List() {
-		if a.SourceID != id {
+		if a.SourceID != c.source {
 			continue
 		}
 		res.Artifacts = append(res.Artifacts, &pluginv1.ArtifactRef{Name: a.Name, Kind: a.Kind, MimeType: a.MimeType,
@@ -141,14 +143,15 @@ func (b *Backend) StopCapture(_ context.Context, id string) (*pluginv1.StopCaptu
 	return res, nil
 }
 
-// StreamEvents replays the device recorded under captureID (the alias).
-func (b *Backend) StreamEvents(ctx context.Context, alias string, fn func(*pluginv1.EventBatch) error) error {
+// StreamEvents replays the recorded device the capture was started for.
+func (b *Backend) StreamEvents(ctx context.Context, captureID string, fn func(*pluginv1.EventBatch) error) error {
 	b.mu.Lock()
-	c := b.captures[alias]
+	c := b.captures[captureID]
 	b.mu.Unlock()
 	if c == nil {
-		return fmt.Errorf("replay: capture %q is not running", alias)
+		return fmt.Errorf("replay: capture %q is not running", captureID)
 	}
+	alias := c.source
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	go func() {

@@ -270,7 +270,7 @@ func (t *tools) captureStop(ctx context.Context, _ *sdk.CallToolRequest, in sess
 		if res == nil {
 			return nil, nil, err
 		}
-		return nil, obj{"result": res, "error": err.Error()}, nil
+		return nil, obj{"partial": res}, err
 	}
 	return nil, obj{"result": res}, nil
 }
@@ -353,14 +353,12 @@ func (t *tools) experimentRun(ctx context.Context, req *sdk.CallToolRequest, in 
 		select {
 		case <-r.Finished():
 			res, err := r.Result()
-			if err != nil && res == nil {
-				return nil, nil, err
-			}
-			out := obj{"result": res, "session_id": r.Session.ID(), "state": "finished"}
+			out := obj{"session_id": r.Session.ID(), "state": "finished"}
 			if err != nil {
-				out["error"] = err.Error()
-				out["error_info"] = app.Classify(err)
+				out["partial"] = res
+				return nil, out, err
 			}
+			out["result"] = res
 			return nil, out, nil
 		case <-timer.C:
 			st := r.Status()
@@ -371,12 +369,10 @@ func (t *tools) experimentRun(ctx context.Context, req *sdk.CallToolRequest, in 
 			// Steps that have not started are skipped: a cancelled request
 			// must not go on to reset, flash or power anything.
 			res, err := r.Abort(context.WithoutCancel(ctx))
-			out := obj{"result": res, "session_id": r.Session.ID(), "state": "aborted"}
-			if err != nil {
-				out["error"] = err.Error()
-				out["error_info"] = app.Classify(err)
+			if err == nil {
+				err = ctx.Err()
 			}
-			return nil, out, nil
+			return nil, obj{"partial": res, "session_id": r.Session.ID(), "state": "aborted"}, err
 		case <-tick:
 			st := r.Status()
 			p := &sdk.ProgressNotificationParams{ProgressToken: token, Progress: st.Elapsed.Seconds(),

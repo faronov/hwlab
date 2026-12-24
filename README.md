@@ -133,6 +133,8 @@ experiment, in mV) and a capture that switched the DUT supply on switches it off
 again when it ends; set `keep_dut_power: true` in the device config to keep it on
 after a capture that succeeded. When anything fails after the power-on the
 supply is switched off in any case, and the error says whether that worked.
+"MAY STILL BE ON" means: disconnect the DUT. In `ampere` mode `--voltage` is the
+calibration voltage and needs no confirmation.
 
 ### 3. Experiment
 
@@ -237,13 +239,13 @@ example the PPK2 supply voltage or `PowerSource.set_voltage`). The policy layer
 refuses them unless the caller confirmed: `--yes` on the CLI,
 `confirm: true` on MCP. What has to be confirmed is what the configuration
 does, defaults and aliases included, as the plugin describes it
-([ADR 0047](docs/adr/0047-effective-configuration.md)). Plugins must also bound their own parameters.
+([ADR 0048](docs/adr/0048-effective-configuration.md)). Plugins must also bound their own parameters.
 Undeclared plugin methods are refused. Details:
 [ADR 0004](docs/adr/0004-policy-and-confirmation.md).
 
 ## Writing a plugin
 
-A plugin is any executable that prints `HWLAB-PLUGIN|1|unix|<socket>` on stdout
+A plugin is any executable that prints `HWLAB-PLUGIN|2|unix|<socket>` on stdout
 and serves the gRPC service in
 [`proto/hwlab/plugin/v1/plugin.proto`](proto/hwlab/plugin/v1/plugin.proto).
 In Go, use `pkg/pluginsdk`; [`plugins/fake`](plugins/fake) is the smallest

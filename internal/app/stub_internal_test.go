@@ -17,10 +17,14 @@ type stub struct {
 	info    *pluginv1.PluginInfo
 	devs    []*pluginv1.Device
 	prepare func(cfg map[string]any) (*pluginv1.PrepareConfigResponse, error)
+	start   func(ctx context.Context, req *pluginv1.StartCaptureRequest) error
+	stop    func(id string, abandon bool) (*pluginv1.StopCaptureResponse, error)
+	stream  func(ctx context.Context) // nil: the stream ends at once
 
 	mu      sync.Mutex
 	opened  []map[string]any
 	started []map[string]any
+	uses    []pluginv1.ConfigUse
 	done    chan struct{}
 }
 
@@ -50,7 +54,10 @@ func (s *stub) Info() *pluginv1.PluginInfo { return s.info }
 func (s *stub) ListDevices(context.Context) ([]*pluginv1.Device, error) {
 	return s.devs, nil
 }
-func (s *stub) PrepareConfig(_ context.Context, _ string, cfg map[string]any) (*pluginv1.PrepareConfigResponse, error) {
+func (s *stub) PrepareConfig(_ context.Context, _ string, cfg map[string]any, use pluginv1.ConfigUse) (*pluginv1.PrepareConfigResponse, error) {
+	s.mu.Lock()
+	s.uses = append(s.uses, use)
+	s.mu.Unlock()
 	if s.prepare != nil {
 		return s.prepare(cfg)
 	}
@@ -64,16 +71,27 @@ func (s *stub) OpenDevice(_ context.Context, _ string, cfg map[string]any) error
 	return nil
 }
 func (s *stub) CloseDevice(context.Context, string) error { return nil }
-func (s *stub) StartCapture(_ context.Context, req *pluginv1.StartCaptureRequest) (*pluginv1.StartCaptureResponse, error) {
+func (s *stub) StartCapture(ctx context.Context, req *pluginv1.StartCaptureRequest) (*pluginv1.StartCaptureResponse, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.started = append(s.started, req.GetConfig().AsMap())
+	s.mu.Unlock()
+	if s.start != nil {
+		if err := s.start(ctx, req); err != nil {
+			return nil, err
+		}
+	}
 	return &pluginv1.StartCaptureResponse{}, nil
 }
-func (s *stub) StopCapture(context.Context, string) (*pluginv1.StopCaptureResponse, error) {
+func (s *stub) StopCapture(_ context.Context, id string, abandon bool) (*pluginv1.StopCaptureResponse, error) {
+	if s.stop != nil {
+		return s.stop(id, abandon)
+	}
 	return &pluginv1.StopCaptureResponse{}, nil
 }
-func (s *stub) StreamEvents(context.Context, string, func(*pluginv1.EventBatch) error) error {
+func (s *stub) StreamEvents(ctx context.Context, _ string, _ func(*pluginv1.EventBatch) error) error {
+	if s.stream != nil {
+		s.stream(ctx)
+	}
 	return nil
 }
 func (s *stub) Invoke(context.Context, *pluginv1.InvokeRequest) (*pluginv1.InvokeResponse, error) {

@@ -2,11 +2,10 @@ package app
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/faronov/hwlab/internal/experiment"
@@ -65,23 +64,23 @@ func TestEffectiveConfigurationIsAuthorised(t *testing.T) {
 	}
 }
 
-// A plugin built before PrepareConfig cannot say what its configuration does,
-// so every configuration of one that has dangerous keys needs confirmation.
-func TestPluginThatCannotDescribeItsConfiguration(t *testing.T) {
-	old := func(map[string]any) (*pluginv1.PrepareConfigResponse, error) {
-		return nil, status.Error(codes.Unimplemented, "unknown method PrepareConfig")
-	}
+// The plugin is told what the device is opened for, since a setting may have
+// no effect in one of the uses.
+func TestPrepareConfigIsToldTheUse(t *testing.T) {
 	a := internalApp(t)
-	addStub(t, a, &stub{info: &pluginv1.PluginInfo{DangerousConfigKeys: []string{"supply_mv"}}, prepare: old})
-	if err := captureOf(a, map[string]any{"mode": "source"}, false); !policy.IsConfirmationRequired(err) {
-		t.Errorf("want a confirmation request, got %v", err)
-	}
+	s := addStub(t, a, &stub{info: &pluginv1.PluginInfo{Methods: []*pluginv1.MethodSpec{{Capability: pluginv1.CapDebugProbe, Name: "info", Danger: pluginv1.Danger_DANGER_SAFE}}}})
 	if err := captureOf(a, nil, false); err != nil {
-		t.Errorf("without configuration: %v", err)
+		t.Fatal(err)
 	}
-	b := internalApp(t)
-	addStub(t, b, &stub{prepare: old})
-	if err := captureOf(b, map[string]any{"speed": 1.0}, false); err != nil {
-		t.Errorf("a plugin without dangerous keys: %v", err)
+	if _, err := a.RunExperiment(context.Background(), &experiment.Experiment{Name: "x", Duration: experiment.Duration(1),
+		Devices: []experiment.DeviceSpec{{Alias: "s", Plugin: "stub", Control: true}}, Steps: []experiment.Step{{Device: "s", Call: "DebugProbe.info"}}}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Target(context.Background(), TargetRequest{Plugin: "stub", Op: "info"}); err != nil {
+		t.Fatal(err)
+	}
+	want := []pluginv1.ConfigUse{pluginv1.ConfigUse_CONFIG_USE_CAPTURE, pluginv1.ConfigUse_CONFIG_USE_CONTROL, pluginv1.ConfigUse_CONFIG_USE_CONTROL}
+	if !slices.Equal(s.uses, want) {
+		t.Errorf("uses %v, want %v", s.uses, want)
 	}
 }

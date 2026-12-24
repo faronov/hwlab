@@ -92,7 +92,7 @@ func (p *Plugin) StartCapture(ctx context.Context, req pluginsdk.CaptureRequest,
 	if err != nil {
 		return nil, nil, err
 	}
-	dev, err := p.openSniffer(port)
+	dev, err := p.openSniffer(req.DeviceID, port)
 	if err != nil {
 		release()
 		return nil, nil, err

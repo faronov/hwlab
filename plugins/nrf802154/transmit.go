@@ -317,7 +317,7 @@ func (p *Plugin) transmit(ctx context.Context, deviceID string, args map[string]
 		fw = c.dev.Firmware
 		evs, err = c.transmit(ctx, t, rec.ID)
 	} else {
-		evs, fw, err = p.transmitDirect(ctx, port, t)
+		evs, fw, err = p.transmitDirect(ctx, deviceID, port, t)
 	}
 
 	res := txResult(evs)
@@ -367,13 +367,13 @@ func noTransmit(fw protocol.Firmware) error {
 }
 
 // transmitDirect opens the port for one transmit when no capture owns it.
-func (p *Plugin) transmitDirect(ctx context.Context, port string, t txArgs) ([]protocol.TxEvent, protocol.Firmware, error) {
+func (p *Plugin) transmitDirect(ctx context.Context, id, port string, t txArgs) ([]protocol.TxEvent, protocol.Firmware, error) {
 	release, err := p.acquire(port)
 	if err != nil {
 		return nil, protocol.Firmware{}, err
 	}
 	defer release()
-	dev, err := p.openSniffer(port)
+	dev, err := p.openSniffer(id, port)
 	if err != nil {
 		return nil, protocol.Firmware{}, err
 	}
@@ -462,7 +462,7 @@ func (p *Plugin) firmwareInfo(ctx context.Context, deviceID string) (map[string]
 		return nil, err
 	}
 	defer release()
-	dev, err := p.openSniffer(port)
+	dev, err := p.openSniffer(deviceID, port)
 	if err != nil {
 		return nil, err
 	}

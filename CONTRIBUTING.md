@@ -20,7 +20,8 @@ experimenting so your own sessions are untouched.
    the core talks capabilities. If the core needs something a plugin cannot
    express, extend the protocol instead.
 2. **Protocol changes are additive** (`plugin.proto`), keep `ProtocolVersion`
-   unless the change is breaking, and are accompanied by an ADR if they alter
+   unless the change is breaking or a core and a plugin of different builds
+   would not be safe together, and are accompanied by an ADR if they alter
    the contract's meaning.
 3. **High-rate data is batched** — never one message per sample, and never
    returned raw over MCP.

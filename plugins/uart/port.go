@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -44,6 +45,14 @@ func (i Info) ID() string {
 		return i.Alias
 	}
 	return filepath.Base(i.Path)
+}
+
+// identity tells apart the devices that a port name can belong to over time.
+func (i Info) identity() string {
+	if !i.USB {
+		return "not a USB port"
+	}
+	return "USB " + strings.ToLower(i.VID+":"+i.PID) + " serial " + strconv.Quote(i.Serial)
 }
 
 // ExtraPortsEnv lists ports the OS does not enumerate (pseudo terminals,

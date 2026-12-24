@@ -102,7 +102,7 @@ func (p *Plugin) scan(ctx context.Context, deviceID string, args map[string]any)
 		return nil, err
 	}
 	defer release()
-	dev, err := p.openSniffer(port)
+	dev, err := p.openSniffer(deviceID, port)
 	if err != nil {
 		return nil, err
 	}

@@ -5,6 +5,10 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -99,5 +103,21 @@ func TestBuiltinBackend(t *testing.T) {
 	m.RegisterBuiltin("b", func() (Backend, error) { called++; return nil, errors.New("boom") })
 	if _, err := m.Get(context.Background(), "b"); err == nil || called != 1 {
 		t.Errorf("builtin factory error must surface: %v (called %d)", err, called)
+	}
+}
+
+// A core and a plugin of different builds do not work together: the older one
+// lacks checks the newer one relies on.
+func TestPluginOfAnotherBuildIsRefused(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a shell script")
+	}
+	exe := filepath.Join(t.TempDir(), "hwlab-plugin-old")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\necho 'HWLAB-PLUGIN|1|unix|/nowhere'\nsleep 5\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err := launch(context.Background(), exe, "test", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err == nil || !strings.Contains(err.Error(), "make build") {
+		t.Errorf("%v", err)
 	}
 }

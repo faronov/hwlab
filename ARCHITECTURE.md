@@ -41,15 +41,16 @@ on `pkg/*` (plus the shared `usbserial` helper).
 
 ## 3. Plugin contract
 
-Defined in `proto/hwlab/plugin/v1/plugin.proto` (`ProtocolVersion` = 1):
+Defined in `proto/hwlab/plugin/v1/plugin.proto` (`ProtocolVersion` = 2; a core and a plugin
+with different versions refuse to work together, build them from one tree):
 
 | RPC | Purpose |
 |---|---|
 | `Handshake` | protocol version, `PluginInfo`: id, version, capabilities, declared `MethodSpec`s with `Danger` level, `dangerous_config_keys` |
 | `ListDevices` | discovery; devices carry capabilities and properties |
-| `PrepareConfig` | what a device configuration really does, without touching the device: the effective values and every dangerous effect; the core authorises these and opens the device with the returned configuration ([ADR 0047](docs/adr/0047-effective-configuration.md)) |
+| `PrepareConfig` | what a device configuration really does, without touching the device: the effective values and every dangerous effect; the core authorises these and opens the device with the returned configuration ([ADR 0048](docs/adr/0048-effective-configuration.md)) |
 | `OpenDevice` / `CloseDevice` | acquire/release hardware with configuration (`google.protobuf.Struct`) |
-| `StartCapture` / `StopCapture` | begin a capture with `session_time_ns`, optional `duration_ns`, `artifact_dir`; stop returns `StopCaptureResponse` with stats, artifacts and the error that ended the capture early or left the device in an unwanted state |
+| `StartCapture` / `StopCapture` | begin a capture (its id is unique per run and device, the alias is only for display) with `session_time_ns`, optional `duration_ns`, `artifact_dir`; stop returns `StopCaptureResponse` with stats, artifacts and the error that ended the capture early or left the device in an unwanted state |
 | `StreamEvents` | server stream of `EventBatch` for one capture; gRPC flow control provides backpressure |
 | `Invoke` | declared capability methods (`PowerSource.set_voltage`, …) |
 | `Shutdown` | graceful exit |
@@ -72,7 +73,7 @@ capability, never a vendor (`requires: [PowerMeasurement]`).
 1. **Discovery** — `Manager` scans the search paths for `hwlab-plugin-<id>`
    executables. Earlier paths win.
 2. **Launch** — plain `exec.Command`. The plugin starts a gRPC server on a
-   unix socket and prints `HWLAB-PLUGIN|1|unix|<path>` to stdout; the core
+   unix socket and prints `HWLAB-PLUGIN|2|unix|<path>` to stdout; the core
    dials it with a timeout (15 s for start and handshake;
    `HWLAB_PLUGIN_LAUNCH_TIMEOUT`, a Go duration, overrides it; the tests use
    90 s). stderr is forwarded to the core log.

@@ -327,7 +327,11 @@ func (a *App) resolveTargets(ctx context.Context, spec RunSpec) ([]capture.Targe
 				return nil, fmt.Errorf("device %q (%s, %q) lacks required capability %s (has: %v)", ds.Alias, d.ID, d.Name, req, d.Capabilities)
 			}
 		}
-		cfg, err := a.prepareConfig(ctx, b, d, ds.Config, spec.Confirm)
+		use := pluginv1.ConfigUse_CONFIG_USE_CAPTURE
+		if control {
+			use = pluginv1.ConfigUse_CONFIG_USE_CONTROL
+		}
+		cfg, err := a.prepareConfig(ctx, b, d, ds.Config, use, spec.Confirm)
 		if err != nil {
 			return nil, fmt.Errorf("device %q: %w", ds.Alias, err)
 		}

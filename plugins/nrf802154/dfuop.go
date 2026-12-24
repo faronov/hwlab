@@ -62,7 +62,7 @@ func (p *Plugin) dfuProgram(ctx context.Context, deviceID string, args map[strin
 	}
 	var port string
 	for _, i := range infos {
-		if i.SerialNumber == deviceID || i.Name == deviceID || filepath.Base(i.Name) == deviceID {
+		if portID(i) == deviceID {
 			if !isBootloader(i) {
 				return nil, status.Errorf(codes.FailedPrecondition,
 					"%s (%s:%s %q) is not the Open DFU bootloader (1915:521f); press the dongle's side RESET button so the red LED pulses, then use the bootloader device", deviceID, i.VID, i.PID, i.Product)
@@ -83,6 +83,9 @@ func (p *Plugin) dfuProgram(ctx context.Context, deviceID string, args map[strin
 		return nil, status.Errorf(codes.Unavailable, "open %s: %v", port, err)
 	}
 	defer func() { _ = sp.Close() }()
+	if err := p.checkOwner(deviceID, port); err != nil {
+		return nil, err
+	}
 	sum := sha256.Sum256(img.Bin)
 	trace := &dfu.Transcript{}
 	trace.Note("device %s port %s image %s bytes=%d sha256=%s version=%d", deviceID, port, img.Source, len(img.Bin), hex.EncodeToString(sum[:]), ver)

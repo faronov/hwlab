@@ -516,7 +516,7 @@ func (a *App) usbPowerCycle(ctx context.Context, req TargetRequest) (*TargetResu
 	if err := a.Policy.Authorize(act, req.Confirm); err != nil {
 		return res, err
 	}
-	cfg, err := a.prepareConfig(ctx, b, pp.hub, req.Config, req.Confirm)
+	cfg, err := a.prepareConfig(ctx, b, pp.hub, req.Config, pluginv1.ConfigUse_CONFIG_USE_CONTROL, req.Confirm)
 	if err != nil {
 		return res, err
 	}

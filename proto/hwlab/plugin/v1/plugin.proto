@@ -1,4 +1,4 @@
-// hwlab plugin protocol, version 1.
+// hwlab plugin protocol, package v1.
 //
 // Compatibility rules (see docs/adr/0001-out-of-process-grpc-plugins.md):
 //   * Only additive changes inside v1 (new fields, new enum values, new
@@ -6,6 +6,9 @@
 //   * Capability ids, event types and device config keys are strings, so new
 //     hardware never requires a protocol change.
 //   * Breaking changes require hwlab.plugin.v2 and a new protocol_version.
+//   * protocol_version is also raised when a core and a plugin of different
+//     builds would not be safe together, although they understand each other:
+//     2 = PrepareConfig, StopCapture outcomes, port ownership checks.
 syntax = "proto3";
 
 package hwlab.plugin.v1;
@@ -22,9 +25,7 @@ service Plugin {
   // touching the device: it validates it, fills in the defaults, resolves
   // aliases and names every dangerous effect. The core authorises these
   // effects and passes the returned configuration to OpenDevice and
-  // StartCapture. Plugins built before this call answer Unimplemented; the
-  // core then asks for confirmation of any configuration of a plugin that
-  // declares dangerous_config_keys.
+  // StartCapture.
   rpc PrepareConfig(PrepareConfigRequest) returns (PrepareConfigResponse);
   rpc OpenDevice(OpenDeviceRequest) returns (OpenDeviceResponse);
   rpc CloseDevice(CloseDeviceRequest) returns (CloseDeviceResponse);
@@ -123,6 +124,14 @@ message ListDevicesResponse {
 message PrepareConfigRequest {
   string device_id = 1;
   google.protobuf.Struct config = 2;
+  ConfigUse use = 3;
+}
+// ConfigUse says what the device is opened for. A setting that has no effect in
+// that use must be refused, not described as if it had.
+enum ConfigUse {
+  CONFIG_USE_UNSPECIFIED = 0;
+  CONFIG_USE_CAPTURE = 1;  // OpenDevice, then StartCapture
+  CONFIG_USE_CONTROL = 2;  // OpenDevice and Invoke only
 }
 message PrepareConfigResponse {
   // The effective configuration: preparing it again returns the same.
@@ -176,15 +185,18 @@ message StreamInfo {
 
 message StopCaptureRequest {
   string capture_id = 1;
+  // The run this capture belongs to failed to start: nobody owns its result,
+  // and nothing it switched on may stay on.
+  bool abandon = 2;
 }
 
 message StopCaptureResponse {
   repeated ArtifactRef artifacts = 1;
   CaptureStats stats = 2;
   ClockInfo clock = 3;   // how the timestamps of this capture relate to true time
-  // Why the capture ended early or left the device in an unwanted state
-  // (e.g. a supply that could not be switched off). The core marks the run
-  // failed and keeps the data.
+  // Why the capture failed to start, ended early or left the device in an
+  // unwanted state (e.g. a supply that could not be switched off). The core
+  // marks the run failed and keeps the data.
   string error = 4;
 }
 
