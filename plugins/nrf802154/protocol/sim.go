@@ -45,6 +45,8 @@ type Sim struct {
 	// RadioLab makes the simulator answer like the zigbee-rs radio lab
 	// firmware (version, power, transmit) instead of Nordic's sniffer.
 	RadioLab bool
+	// RejectChannel is a channel the firmware refuses to select.
+	RejectChannel int
 	// AckStatus is the status of "transmit ... ack" attempts (default no_ack).
 	AckStatus string
 
@@ -168,7 +170,7 @@ func (s *Sim) handle(cmd string) {
 		s.emit([]byte("shell echo off\r\n"))
 	case strings.HasPrefix(cmd, "channel "):
 		var ch int
-		if _, err := fmt.Sscanf(cmd, "channel %d", &ch); err != nil || ch < MinChannel || ch > MaxChannel {
+		if _, err := fmt.Sscanf(cmd, "channel %d", &ch); err != nil || ch < MinChannel || ch > MaxChannel || ch == s.RejectChannel {
 			s.emit([]byte("channel: invalid channel\r\n"))
 			return
 		}

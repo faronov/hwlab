@@ -153,10 +153,16 @@ func (p *Plugin) scan(ctx context.Context, deviceID string, args map[string]any)
 		}
 		results = append(results, row)
 	}
+	note := "likely_active means at least min_packets frames were heard while dwelling; it says nothing about network identity"
+	known := dev.Firmware.Name != "unknown"
+	if !known {
+		note += ". The device did not answer like a known sniffer firmware: a channel without frames may also mean that it does not receive"
+	}
 	return map[string]any{
+		"firmware": strings.TrimSpace(dev.Firmware.Name + " " + dev.Firmware.Version), "receiver_verified": known,
 		"channels": results, "likely_active": active, "dwell_ms": float64(dwell.Milliseconds()),
 		"min_packets": float64(minPk), "total_ms": float64(time.Since(started).Milliseconds()),
-		"note": "likely_active means at least min_packets frames were heard while dwelling; it says nothing about network identity",
+		"note": note,
 	}, nil
 }
 

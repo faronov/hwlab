@@ -199,7 +199,7 @@ func (c *capture) Wait() error {
 	}
 	if c.ng != nil {
 		comment := fmt.Sprintf("hwlab usbcap %s: %d packets", c.src.ID, c.packets)
-		if err := c.ng.Close(c.clock.Now(), c.packets, 0, comment); err != nil && c.err == nil {
+		if err := c.ng.Close(c.clock.Now(), c.packets, comment); err != nil && c.err == nil {
 			c.err = err
 		}
 		if err := c.buf.Flush(); err != nil && c.err == nil {
@@ -225,7 +225,7 @@ func (c *capture) meta() map[string]string {
 		"link_type": fmt.Sprint(usbcap.LinkType), "source": c.src.ID, "backend": c.src.Backend,
 		"packets": fmt.Sprint(c.packets), "submissions": fmt.Sprint(c.submits), "completions": fmt.Sprint(c.completes),
 		"errors": fmt.Sprint(c.errs), "snaplen": fmt.Sprint(c.opts.Snaplen), "truncated_by_snaplen": fmt.Sprint(c.truncated),
-		"events_dropped_batches": fmt.Sprint(c.droppedBatc), "skipped_lines": fmt.Sprint(skipped),
+		"events_dropped_batches": fmt.Sprint(c.droppedBatc), "skipped_lines": fmt.Sprint(skipped), "kernel_drops": "not measured",
 		"layout":      "usbmon mmapped header; URB level",
 		"isochronous": fmt.Sprint(c.byTransfer[usbcap.Isochronous]), "interrupt": fmt.Sprint(c.byTransfer[usbcap.Interrupt]),
 		"control": fmt.Sprint(c.byTransfer[usbcap.Control]), "bulk": fmt.Sprint(c.byTransfer[usbcap.Bulk]),
@@ -286,6 +286,9 @@ func (p *Plugin) StartCapture(ctx context.Context, req pluginsdk.CaptureRequest,
 		d = &device{src: src, opts: opts}
 	}
 	opts, err := parseOptions(opts, req.Config)
+	if err == nil {
+		err = checkSpeed(src, opts)
+	}
 	if err != nil {
 		return nil, nil, argErr(err)
 	}

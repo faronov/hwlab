@@ -207,7 +207,7 @@ func (c *capture) Wait() error {
 	}
 	c.pmu.Lock()
 	if c.ng != nil {
-		if err := c.ng.Close(c.clock.Now(), c.frames, 0, fmt.Sprintf("hwlab can %s: %d frames", c.info.Name, c.frames)); err != nil && c.err == nil {
+		if err := c.ng.Close(c.clock.Now(), c.frames, fmt.Sprintf("hwlab can %s: %d frames", c.info.Name, c.frames)); err != nil && c.err == nil {
 			c.err = err
 		}
 		if err := c.buf.Flush(); err != nil && c.err == nil {
@@ -234,7 +234,7 @@ func (c *capture) meta() map[string]string {
 		"frames": fmt.Sprint(c.frames), "rx": fmt.Sprint(c.rxFrames), "tx": fmt.Sprint(c.txFrames),
 		"fd_frames": fmt.Sprint(c.fdFrames), "rtr_frames": fmt.Sprint(c.rtrFrames), "error_frames": fmt.Sprint(c.errFrames),
 		"events_dropped_batches": fmt.Sprint(c.droppedBatches), "fd_enabled": fmt.Sprint(c.opts.FD),
-		"timestamps": "hwlab session ns",
+		"timestamps": "hwlab session ns", "kernel_drops": "not measured",
 	}
 	if c.info.Virtual {
 		m["synthetic"] = "true"

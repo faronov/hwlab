@@ -196,8 +196,10 @@ func (n *NGWriter) WritePacketOut(tsNs int64, data []byte, comment string) error
 }
 
 // Close appends an interface statistics block carrying the final counters and
-// a free-form comment (hwlab stores clock metadata there), then returns.
-func (n *NGWriter) Close(tsNs int64, received, dropped uint64, comment string) error {
+// a free-form comment (hwlab stores clock metadata there), then returns. It has
+// no drop counter: no source of hwlab measures what was lost before the file,
+// and a zero would claim that nothing was.
+func (n *NGWriter) Close(tsNs int64, received uint64, comment string) error {
 	le := binary.LittleEndian
 	body := make([]byte, 12)
 	le.PutUint32(body[4:], uint32(uint64(tsNs)>>32))
@@ -208,8 +210,6 @@ func (n *NGWriter) Close(tsNs int64, received, dropped uint64, comment string) e
 	var v [8]byte
 	le.PutUint64(v[:], received)
 	body = appendOpt(body, optISBRecv, v[:])
-	le.PutUint64(v[:], dropped)
-	body = appendOpt(body, optISBDrop, v[:])
 	body = appendOpt(body, optEnd, nil)
 	return n.block(blockISB, body)
 }
@@ -228,7 +228,7 @@ type NGFile struct {
 	Packets  []NGPacket
 	Comment  string // ISB comment
 	Received uint64
-	Dropped  uint64
+	Dropped  *uint64 // nil: not measured
 }
 
 // ReadNG parses a little-endian single-interface pcapng file as written by
@@ -292,7 +292,8 @@ func ReadNG(r io.Reader) (*NGFile, error) {
 				case code == optISBRecv && l == 8:
 					f.Received = le.Uint64(val)
 				case code == optISBDrop && l == 8:
-					f.Dropped = le.Uint64(val)
+					n := le.Uint64(val)
+					f.Dropped = &n
 				}
 				o += 4 + pad4(l)
 			}

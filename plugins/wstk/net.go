@@ -438,7 +438,7 @@ func (c *ptiCapture) finishFile() {
 		fmt.Fprintf(&sb, "%s=%s\n", k, meta[k])
 	}
 	if c.writeErr == nil {
-		c.writeErr = c.ng.Close(c.clock.Now(), c.packets, c.sink.Dropped(), sb.String())
+		c.writeErr = c.ng.Close(c.clock.Now(), c.packets, sb.String())
 	}
 	if err := c.buf.Flush(); c.writeErr == nil {
 		c.writeErr = err

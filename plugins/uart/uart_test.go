@@ -649,3 +649,24 @@ func TestSafeMethodsRefuseModemLines(t *testing.T) {
 		t.Error("the port was opened")
 	}
 }
+
+// A frame read in two parts: what the first read does not return is still
+// there for the second one.
+func TestBoundedReadKeepsTheRest(t *testing.T) {
+	p, fp := newFakePlugin(t)
+	if err := p.OpenDevice(context.Background(), "ttyACM0", nil); err != nil {
+		t.Fatal(err)
+	}
+	fp.push("HEADpayload")
+	var got []string
+	for _, n := range []float64{4, 7} {
+		_, bin, err := invoke(t, p, "ttyACM0", "read", map[string]any{"max_bytes": n, "timeout_ms": 200.0}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, string(bin))
+	}
+	if got[0] != "HEAD" || got[1] != "payload" {
+		t.Errorf("%q", got)
+	}
+}

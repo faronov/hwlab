@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -330,6 +331,19 @@ func TestScanReportsActiveChannels(t *testing.T) {
 	}
 	if sim.Channel() != 16 {
 		t.Errorf("last channel = %d", sim.Channel())
+	}
+}
+
+// A rejected channel change leaves the radio on the old channel, whose frames
+// must not be counted for the new one.
+func TestScanStopsAtARejectedChannel(t *testing.T) {
+	sim := protocol.NewSim(simFrames()...)
+	sim.RejectChannel = 16
+	p := simPlugin(sim, &decode.Tshark{})
+	args, _ := structpb.NewStruct(map[string]any{"channels": "15,16", "dwell_ms": 100.0})
+	resp, err := p.Invoke(context.Background(), &pluginv1.InvokeRequest{DeviceId: "4A6D", Capability: pluginv1.CapPacketCapture, Method: "scan", Args: args})
+	if err == nil || !strings.Contains(err.Error(), "channel 16") {
+		t.Errorf("%v %v", resp, err)
 	}
 }
 

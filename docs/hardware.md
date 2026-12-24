@@ -723,7 +723,7 @@ analyzer: no SOF, tokens or handshakes.
   The binary usbmon interface (`usbmonbin`, `/dev/usbmonN`) is read natively; it
   cannot copy the payload of some high-rate bulk endpoints (the XDS110
   EnergyTrace stream), so that payload was captured with a usbfs ioctl shim.
-- Options: `speed` (replay factor for offline sources) and `snaplen` (default
+- Options: `speed` (replay factor for offline sources, refused for a live one) and `snaplen` (default
   256 bytes of payload, `0` = headers only; payloads can hold secrets).
 - Analyse a recorded session, live or replayed:
   `hwlab usb analyze latest [--device 1:5] [--errors]` (MCP `usb_analyze`).

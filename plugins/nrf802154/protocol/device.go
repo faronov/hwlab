@@ -79,12 +79,8 @@ func (d *Device) Start(ctx context.Context, channel int) error {
 	if _, err := d.Probe(ctx); err != nil {
 		return err
 	}
-	resp, err := d.command(ctx, fmt.Sprintf("channel %d", channel))
-	if err != nil {
+	if err := d.checked(ctx, fmt.Sprintf("channel %d", channel)); err != nil {
 		return err
-	}
-	if low := strings.ToLower(resp); strings.Contains(low, "not found") || strings.Contains(low, "error") || strings.Contains(low, "invalid") {
-		return fmt.Errorf("device rejected channel %d: %s", channel, strings.TrimSpace(resp))
 	}
 	// No drain: frames start streaming immediately and belong to the capture.
 	return d.write("receive")
@@ -100,7 +96,7 @@ func (d *Device) Retune(ctx context.Context, channel int) error {
 	if _, err := d.command(ctx, "sleep"); err != nil {
 		return err
 	}
-	if _, err := d.command(ctx, fmt.Sprintf("channel %d", channel)); err != nil {
+	if err := d.checked(ctx, fmt.Sprintf("channel %d", channel)); err != nil {
 		return err
 	}
 	return d.write("receive")

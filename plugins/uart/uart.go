@@ -519,12 +519,9 @@ func (p *Plugin) read(ctx context.Context, id string, args map[string]any) (_ ma
 			wait = 50 * time.Millisecond
 		}
 		_ = port.SetReadTimeout(wait)
-		n, err := port.Read(buf)
+		// Never more than is returned: the rest belongs to the next read.
+		n, err := port.Read(buf[:min(len(buf), maxBytes-len(out))])
 		if n > 0 {
-			room := maxBytes - len(out)
-			if n > room {
-				n = room
-			}
 			out = append(out, buf[:n]...)
 			deadline = time.Now().Add(gap)
 		}

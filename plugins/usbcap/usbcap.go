@@ -231,6 +231,14 @@ func parseOptions(base Options, cfg map[string]any) (Options, error) {
 	return o, nil
 }
 
+// checkSpeed refuses to scale the timestamps of a bus that runs right now.
+func checkSpeed(src Source, o Options) error {
+	if src.Live && o.Speed != 1 {
+		return fmt.Errorf("speed %g: %s is a live source, its timestamps are not scaled; speed is for recordings", o.Speed, src.ID)
+	}
+	return nil
+}
+
 // OpenDevice implements pluginsdk.Plugin.
 func (p *Plugin) OpenDevice(_ context.Context, id string, cfg map[string]any) error {
 	src, err := p.find(id)
@@ -238,6 +246,9 @@ func (p *Plugin) OpenDevice(_ context.Context, id string, cfg map[string]any) er
 		return err
 	}
 	opts, err := parseOptions(defaultOptions(), cfg)
+	if err == nil {
+		err = checkSpeed(src, opts)
+	}
 	if err != nil {
 		return argErr(err)
 	}

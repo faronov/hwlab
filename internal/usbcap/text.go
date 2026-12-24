@@ -13,14 +13,17 @@ import (
 //	d5ea89a0 3575914555 S Ci:1:001:0 s a3 00 0000 0003 0004 4 <
 //	d5ea89a0 3575914560 C Ci:1:001:0 0 4 = 01050000
 //
-// The kernel timestamp is a 32-bit microsecond counter that wraps every ~71
-// minutes; the parser unwraps it. Packet.TimestampNs is that kernel-clock
+// The kernel timestamp counts microseconds and wraps every 4096 seconds
+// (mon_get_timestamp keeps 12 bits of the seconds); the parser unwraps it.
+// Packet.TimestampNs is that kernel-clock
 // time, not session time: the caller anchors it. The text API keeps at most 32
 // bytes of data per URB, so longer payloads arrive truncated (Length keeps the
-// real size). Isochronous lines are parsed on a best-effort basis: the
-// per-frame descriptors are skipped.
+// real size). An isochronous line has "status:interval:start_frame" (and
+// ":error_count" on completion) as its status, then the number of frame
+// descriptors, up to five descriptors "status:offset:length" and the length;
+// the descriptors are skipped.
 type TextParser struct {
-	prev  uint32
+	prev  uint64
 	epoch uint64
 	seen  bool
 }
@@ -43,7 +46,7 @@ func (tp *TextParser) Parse(line string) (p Packet, ok bool, err error) {
 		return Packet{}, false, fmt.Errorf("usbmon timestamp %q: %w", f[1], err)
 	}
 	p.URBID = urb
-	p.TimestampNs = tp.unwrap(uint32(ts)) * 1000
+	p.TimestampNs = tp.unwrap(ts) * 1000
 	if len(f[2]) != 1 || (f[2][0] != Submit && f[2][0] != Complete && f[2][0] != Error) {
 		return Packet{}, false, fmt.Errorf("usbmon event %q: want S, C or E", f[2])
 	}
@@ -109,10 +112,16 @@ func (tp *TextParser) Parse(line string) (p Packet, ok bool, err error) {
 		}
 		p.Status = int32(n)
 		rest = rest[1:]
-	}
-	// Isochronous lines carry "#ndesc" and per-frame "index:status:offset:length".
-	for len(rest) > 0 && (strings.HasPrefix(rest[0], "#") || (p.Transfer == Isochronous && strings.Contains(rest[0], ":"))) {
-		rest = rest[1:]
+		if p.Transfer == Isochronous && len(st) >= 3 && len(rest) > 0 {
+			ndesc, err := strconv.ParseUint(rest[0], 10, 32)
+			if err != nil {
+				return Packet{}, false, fmt.Errorf("usbmon descriptor count %q: %w", rest[0], err)
+			}
+			rest = rest[1:]
+			for i := uint64(0); i < min(ndesc, maxTextIsoDesc) && len(rest) > 0 && strings.Contains(rest[0], ":"); i++ {
+				rest = rest[1:]
+			}
+		}
 	}
 	if len(rest) == 0 {
 		return Packet{}, false, fmt.Errorf("usbmon line has no length field: %q", line)
@@ -132,19 +141,25 @@ func (tp *TextParser) Parse(line string) (p Packet, ok bool, err error) {
 	return p, true, nil
 }
 
-// unwrap extends the 32-bit microsecond counter, tolerating slight reordering.
-func (tp *TextParser) unwrap(ts uint32) int64 {
+const (
+	textWrapUs     = 4096 * 1_000_000 // see TextParser
+	maxTextIsoDesc = 5                // ISODESC_MAX of the kernel
+)
+
+// unwrap extends the kernel's microsecond counter, tolerating slight
+// reordering.
+func (tp *TextParser) unwrap(ts uint64) int64 {
 	if tp.seen {
 		switch {
-		case ts < tp.prev && tp.prev-ts > 1<<31:
+		case ts < tp.prev && tp.prev-ts > textWrapUs/2:
 			tp.epoch++
-		case ts > tp.prev && ts-tp.prev > 1<<31 && tp.epoch > 0:
+		case ts > tp.prev && ts-tp.prev > textWrapUs/2 && tp.epoch > 0:
 			// A line from just before the wrap, arriving after one from just after.
-			return int64((tp.epoch-1)<<32 | uint64(ts))
+			return int64((tp.epoch-1)*textWrapUs + ts)
 		}
 	}
 	tp.seen, tp.prev = true, ts
-	return int64(tp.epoch<<32 | uint64(ts))
+	return int64(tp.epoch*textWrapUs + ts)
 }
 
 // FormatText renders a packet as a usbmon text line (up to 32 data bytes), the
@@ -157,7 +172,7 @@ func FormatText(p Packet) string {
 	if p.In {
 		dir = 'i'
 	}
-	fmt.Fprintf(&sb, "%08x %d %c %c%c:%d:%03d:%d", p.URBID, (p.TimestampNs/1000)&0xffffffff, p.Event, typ, dir, p.Bus, p.Device, p.Endpoint)
+	fmt.Fprintf(&sb, "%08x %d %c %c%c:%d:%03d:%d", p.URBID, (p.TimestampNs/1000)%textWrapUs, p.Event, typ, dir, p.Bus, p.Device, p.Endpoint)
 	if p.HasSetup {
 		fmt.Fprintf(&sb, " s %02x %02x %04x %04x %04x", p.Setup[0], p.Setup[1], uint16(p.Setup[2])|uint16(p.Setup[3])<<8,
 			uint16(p.Setup[4])|uint16(p.Setup[5])<<8, uint16(p.Setup[6])|uint16(p.Setup[7])<<8)

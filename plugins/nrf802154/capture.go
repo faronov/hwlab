@@ -235,6 +235,7 @@ func (c *capture) clockMeta() map[string]string {
 		"clock.drift_ppm":       fmt.Sprintf("%.2f", s.DriftPPM),
 		"clock.device_resets":   fmt.Sprint(s.Resets),
 		"clock.resolution_ns":   "1000",
+		"capture.lost_frames":   "not measured",
 		"clock.note":            "relative timing between frames is device-timer accurate; absolute alignment is late by the unknown minimum USB transit latency",
 		"wall.start_utc":        c.wallAt.UTC().Format(time.RFC3339Nano),
 		"session.start_ns":      fmt.Sprint(c.sessAt),
@@ -251,7 +252,7 @@ func (c *capture) finishFile() {
 		fmt.Fprintf(&sb, "%s=%s\n", k, meta[k])
 	}
 	if c.writeErr == nil {
-		c.writeErr = c.ng.Close(c.clock.Now(), c.packets+c.txFrames, c.sink.Dropped(), sb.String())
+		c.writeErr = c.ng.Close(c.clock.Now(), c.packets+c.txFrames, sb.String())
 	}
 	if err := c.buf.Flush(); c.writeErr == nil {
 		c.writeErr = err

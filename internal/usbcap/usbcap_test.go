@@ -93,10 +93,21 @@ func TestTextParserDocumentedLines(t *testing.T) {
 	if err != nil || p.HasSetup || p.Length != 0 {
 		t.Errorf("%+v %v", p, err)
 	}
-	// Isochronous: per-frame descriptors are skipped.
-	p, _, err = tp.Parse("dd0f5a80 3575915300 C Zi:2:005:3 0:1:0 #2 0:0:0:4 1:0:4:4 8 = 01020304 05060708")
-	if err != nil || p.Transfer != Isochronous || p.Length != 8 || len(p.Data) != 8 {
-		t.Errorf("%+v %v", p, err)
+	// Isochronous lines as mon_text_read_u prints them: status, descriptor
+	// count, at most five descriptors, length.
+	for _, c := range []struct {
+		line   string
+		length uint32
+		data   int
+	}{
+		{"dd0f5a80 3575915300 C Zi:2:005:3 0:1:42:0 2 0:0:4 0:4:4 8 = 01020304 05060708", 8, 8},
+		{"dd0f5a80 3575915300 S Zi:2:005:3 -115:1:42 8 -18:0:1024 -18:1024:1024 -18:2048:1024 -18:3072:1024 -18:4096:1024 8192 <", 8192, 0},
+		{"dd0f5a80 3575915300 S Zo:2:005:3 -115:1:42 0 0 >", 0, 0},
+	} {
+		p, _, err = tp.Parse(c.line)
+		if err != nil || p.Transfer != Isochronous || p.Length != c.length || len(p.Data) != c.data {
+			t.Errorf("%q: %+v %v", c.line, p, err)
+		}
 	}
 }
 
@@ -131,10 +142,10 @@ func TestTextTimestampUnwrap(t *testing.T) {
 		}
 		return p
 	}
-	a := line("4294967000") // just before the 2^32 µs wrap
+	a := line("4095999700") // just before the wrap at 4096 s
 	b := line("500")        // just after
-	c := line("4294967100") // a straggler from before the wrap, arriving late
-	if b.TimestampNs-a.TimestampNs != (500+296)*1000 {
+	c := line("4095999800") // a straggler from before the wrap, arriving late
+	if b.TimestampNs-a.TimestampNs != (500+300)*1000 {
 		t.Errorf("wrap not unwrapped: %d -> %d", a.TimestampNs, b.TimestampNs)
 	}
 	if c.TimestampNs >= b.TimestampNs || c.TimestampNs <= a.TimestampNs {

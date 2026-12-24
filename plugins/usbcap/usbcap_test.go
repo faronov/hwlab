@@ -381,3 +381,16 @@ func TestPcapngDecodesInTshark(t *testing.T) {
 	}
 	_ = hid
 }
+
+// A live bus runs in real time: scaling its timestamps would falsify them.
+func TestSpeedIsForRecordings(t *testing.T) {
+	p := NewWith(func() []Source { return []Source{{ID: "usbmon0", Live: true, Path: "/nonexistent"}} })
+	err := p.OpenDevice(context.Background(), "usbmon0", map[string]any{"speed": 2.0})
+	if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "live") {
+		t.Errorf("open: %v", err)
+	}
+	_, _, err = p.StartCapture(context.Background(), pluginsdk.CaptureRequest{DeviceID: "usbmon0", Config: map[string]any{"speed": 2.0}, Clock: pluginsdk.NewClock(0)}, pluginsdk.NewTestSink(1))
+	if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "live") {
+		t.Errorf("capture: %v", err)
+	}
+}

@@ -49,7 +49,7 @@ func TestNGRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := w.Close(50_000_000_000, 3, 1, "clock: test"); err != nil {
+	if err := w.Close(50_000_000_000, 3, "clock: test"); err != nil {
 		t.Fatal(err)
 	}
 	if buf.Len()%4 != 0 {
@@ -59,7 +59,7 @@ func TestNGRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.LinkType != LinkIEEE802154TAP || len(f.Packets) != 3 || f.Received != 3 || f.Dropped != 1 || f.Comment != "clock: test" {
+	if f.LinkType != LinkIEEE802154TAP || len(f.Packets) != 3 || f.Received != 3 || f.Dropped != nil || f.Comment != "clock: test" {
 		t.Fatalf("file = %+v", f)
 	}
 	for i := range pk {
