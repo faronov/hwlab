@@ -44,7 +44,7 @@ does not answer is an error, not a chip without an id.
 | Plugin | Identity |
 |---|---|
 | `stlink`, `stm32dfu` | unique id (UID96; STM32WB: UID64); they accept each other's backups |
-| `jlink` | EFR32 DEVINFO, nRF51/nRF52/nRF5340 FICR DEVICEID, STM32 unique id; other parts have none |
+| `jlink` | EFR32 series 1 and xG21 to xG28 (not xG26) DEVINFO, nRF51/nRF52/nRF5340 FICR DEVICEID, STM32 unique id; other parts have none |
 | `espusbjtag`, `esprom` | factory MAC in eFuse |
 | CC23xx (`xds110`, `cmsisdap`) | die id, stored as a fingerprint (ADR 0032) |
 | `tibsl`, `xds110` cJTAG | FCFG1 IEEE address |
@@ -110,6 +110,7 @@ that starts its bootloader, not mixed firmware or half a network.
 
 - **J-Link.** Commander runs a fixed script and cannot stop on a wrong chip.
   hwlab reads the id and the flash in one session and writes in the next,
+  with the core halted in between,
   which saves the id (for a clone also the whole flash) before it writes. A
   board swapped between the two is noticed only after the write. For a clone
   both images are kept as backups and the error names them.

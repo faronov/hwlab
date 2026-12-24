@@ -440,6 +440,7 @@ Code, fixtures and passing tests are not hardware validation.
   - selecting a probe by serial (-USB); no serial with several probes is refused
   - connect and target identification on two different targets (EFR32MG1P via a SAM-ICE, nRF52840 via a J-Link OB), identical to J-Link Commander
   - memory read (flash, RAM, device-info registers)
+  - FlashProgramming info/backup/verify/program/erase (region)/restore on an EFR32MG24 (BRD4187A, WSTK J-Link Pro OB, Commander V9.24a): the core stays halted between the sessions, runs after reset=run and after a refusal, and the whole flash equals the backup after the restore
   - MemoryAccess.read above 64 KiB: Commander's mem8 refuses more than 0x10000 bytes ("NumBytes should be <= 0x10000", no dump), so larger reads are split into several mem8 commands of one session with the dump lines checked for continuity; 96 KiB of EFR32MG24 flash through a WSTK J-Link OB matched two jlinknative reads of the same range byte for byte
   - halt confirmed by IsHalted, resume, reset, reconnect
   - registers
@@ -451,12 +452,10 @@ Code, fixtures and passing tests are not hardware validation.
   - memory write
   - SAM-ICE authenticity (reports firmware "J-Link V9", hardware V9.70; a clone cannot be excluded)
   - RTT on the nRF52840 DK (its firmware has no RTT block)
-  - FlashProgramming info/read/verify/backup through the plugin: only a hand-written JLinkExe session with the same commands (halt, two savebins of 1 MiB, resume) ran on an EFR32MG21 (ZBT-1): identical reads in about 5 s; the plugin code is tested against a simulated Commander
-  - FlashProgramming erase/program/restore on any target (simulated Commander only; never run on hardware)
+  - FlashProgramming.erase mode=chip, a failed write, and the flash methods on any target but the EFR32MG24 (simulated Commander only)
 - known gaps:
   - RTT is up channel 0 terminal only
   - flash geometry comes from SEGGER's device list (first bank of at least 4 KiB) plus a built-in sector size for EFR32 series 1/2 and nRF5x; other targets need flash_sector_bytes in the device config before erase/program/restore
-  - the backup gate read and the write are separate Commander sessions, so running firmware could change flash between them
   - chip erase is a range erase of the main bank, not SEGGER's chip erase; hwlab never requests an unsecure of a locked part, but SEGGER's software decides on its own what happens on connect to one (older versions mass-erased without asking), so do not point it at locked chips whose contents matter
   - program accepts .bin and Intel .hex only (no .srec/.elf)
   - SEGGER's DLL shares only one probe held by a long-running Commander session with other processes at a time: with two probes run RTT on one (`rtt: false` on the other)

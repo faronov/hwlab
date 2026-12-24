@@ -299,7 +299,9 @@ device configuration only (`flash_base`, `flash_size`, `flash_sector_bytes`); ca
 arguments may only repeat it. Built-in sector sizes: EFR32 series 2 8 KiB, series 1
 2 KiB, nRF52/53/91 4 KiB, nRF51 1 KiB; for other targets set `flash_sector_bytes`.
 After a write the core runs (`reset=run`, default; `run=false` or `reset=halt` leaves
-it halted, `reset=none` keeps the state), but only when the read-back matched: from
+it halted; J-Link's flash loader resets the core before it writes, so with `reset=none`
+it starts anew when it ran before, and else stays halted), but only when the read-back
+matched: from
 the first read on it is held halted over all Commander sessions
 (`exec SetRestartOnClose = 0`), so the firmware neither changes the flash under the
 plan nor starts from a bad write. After a failed write it stays halted until a reset, a
@@ -345,10 +347,12 @@ hwlab target flash program --plugin jlink --device <serial> --yes --token progra
 ```
 
 **Status:** validated on a real J-Link OB (nRF52840 DK) and a SAM-ICE
-(EFR32MG1P), non-destructive operations only. The flash methods are tested
-against a simulated Commander; on hardware only a hand-written session with the
-same read commands ran (EFR32MG21 / ZBT-1: halt, two identical 1 MiB `savebin`
-reads, resume, about 5 s); erase/program/restore never ran on hardware. See the ADR and
+(EFR32MG1P), non-destructive operations only. The flash methods ran on an
+EFR32MG24 (BRD4187A in a WSTK, Commander V9.24a): backup, `program`, `erase` of a
+region and `restore` with every `reset` mode, the flash then equal to the backup.
+`mode=chip` and a failed write only ran against a simulated Commander. Mind the
+storage of the firmware when you pick a free page: one wiped all of its storage
+when it found foreign data there. See the ADR and
 `docs/notes/phase17-jlink-multiprobe-results.md`. SEGGER's license forbids redistribution, so
 download the pack from segger.com; on Linux install its `99-jlink.rules`.
 

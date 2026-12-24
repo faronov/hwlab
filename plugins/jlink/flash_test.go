@@ -47,21 +47,22 @@ Cortex-M33 identified.
 // flashSim plays an EFR32MG21 (1 MiB main flash, 1 KiB user data page)
 // behind J-Link Commander: halt state, savebin, loadbin and erase.
 type flashSim struct {
-	mu          sync.Mutex
-	main, user  []byte
-	halted      bool     // between the sessions
-	startHalted bool     // somebody else halts the core before every session
-	ignoreKeep  bool     // SetRestartOnClose has no effect
-	firmware    func()   // what the firmware does when it runs into a write session
-	started     []string // SHA-256 of the main flash whenever the core is let run
-	drift       bool     // the second savebin of a session sees a changed byte
-	onWrite     func()   // called once when the next write session starts
-	badErase    bool     // erase leaves one bit programmed
-	corrupt     bool     // loadbin leaves one bit wrong
-	failLoad    bool     // loadbin reports a failure
-	uid         [8]byte  // DEVINFO.EUI64
-	loads       []string
-	erases      []string
+	mu                  sync.Mutex
+	main, user          []byte
+	halted              bool     // between the sessions
+	startHalted         bool     // somebody else halts the core before every session
+	ignoreKeep          bool     // SetRestartOnClose has no effect
+	firmware            func()   // what the firmware does when it runs into a write session
+	started             []string // SHA-256 of the main flash whenever the core is let run
+	inLoader, ranLoader bool     // the PC is in the RAM code of the flash loader; it was run
+	drift               bool     // the second savebin of a session sees a changed byte
+	onWrite             func()   // called once when the next write session starts
+	badErase            bool     // erase leaves one bit programmed
+	corrupt             bool     // loadbin leaves one bit wrong
+	failLoad            bool     // loadbin reports a failure
+	uid                 [8]byte  // DEVINFO.EUI64
+	loads               []string
+	erases              []string
 }
 
 const userBase = 0x0FE00000
@@ -92,17 +93,19 @@ func (s *flashSim) mem(addr, n uint64) []byte {
 func (s *flashSim) reply(script []string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	halted, saves, keep := s.halted || s.startHalted, 0, false
+	halted, saves, keep, flashed := s.halted || s.startHalted, 0, false, false
 	if !halted && s.firmware != nil && strings.Contains(strings.Join(script, "|"), "savebin") {
 		s.firmware()
 	}
 	start := func() {
 		if halted {
 			s.started = append(s.started, sha(s.main))
+			s.ranLoader = s.ranLoader || s.inLoader
 		}
 		halted = false
 	}
 	defer func() {
+		s.inLoader = s.inLoader || flashed
 		if !keep || s.ignoreKeep { // the commander restarts the core on close
 			start()
 		}
@@ -138,7 +141,7 @@ func (s *flashSim) reply(script []string) string {
 			start()
 			out.WriteString("Memory map 'after startup completion point' is active\n")
 		case "r":
-			halted = true
+			halted, flashed, s.inLoader = true, false, false
 			out.WriteString("Reset delay: 0 ms\nReset type NORMAL: Resets core & peripherals via SYSRESETREQ & VECTRESET bit.\n")
 		case "savebin":
 			path, _ := strconv.Unquote(f[1])
@@ -159,6 +162,7 @@ func (s *flashSim) reply(script []string) string {
 			path, _ := strconv.Unquote(f[1])
 			a := num(f[2])
 			b, _ := os.ReadFile(path)
+			halted, flashed = true, true // an implicit reset
 			if s.failLoad {
 				out.WriteString("Downloading file...\nError while programming flash: Programming failed.\n")
 				return out.String()
@@ -171,6 +175,7 @@ func (s *flashSim) reply(script []string) string {
 			out.WriteString("Downloading file [" + path + "]...\nO.K.\n")
 		case "erase":
 			a, e := num(f[1]), num(f[2])
+			halted, flashed = true, true
 			for i, m := 0, s.mem(a, e-a+1); i < len(m); i++ {
 				m[i] = 0xFF
 			}
@@ -363,7 +368,7 @@ func TestFlashBackupReadsTwiceAndVerifies(t *testing.T) {
 	want := sha(sim.main)
 	path := res["path"].(string)
 	if res["sha256"] != want || res["identical_reads"] != true || res["resumed"] != true ||
-		!strings.HasPrefix(filepath.Base(path), "jlink-flash-EFR32MG21AxxxF1024-0102030405060708-"+want[:12]+"-") {
+		!strings.HasPrefix(filepath.Base(path), "jlink-flash-EFR32MG21AxxxF1024-0807060504030201-"+want[:12]+"-") {
 		t.Errorf("backup %+v", res)
 	}
 	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o600 {
@@ -540,7 +545,7 @@ func TestFlashProgramMergesWritesChangedSectorsAndVerifies(t *testing.T) {
 	if res, err = invoke(t, p, "FlashProgramming", "program", args); err != nil || res["reset"] != "halt" {
 		t.Fatalf("%+v %v", res, err)
 	}
-	if !strings.HasSuffix(scripts(f, len(f.runs)-1), "|r|IsHalted") {
+	if !sim.halted {
 		t.Errorf("run=false: %s", scripts(f, len(f.runs)-1))
 	}
 	if !bytes.Equal(sim.main[0xF0000:0xF0003], []byte{0x12, 0x34, 0xFF}) {
@@ -555,7 +560,7 @@ func TestFlashProgramMergesWritesChangedSectorsAndVerifies(t *testing.T) {
 	p, _, sim = efrPlugin(t, "allow_flash")
 	sim.failLoad = true
 	args["backup"] = backupOf(t, p)
-	if _, err := invoke(t, p, "FlashProgramming", "program", args); status.Code(err) != codes.DataLoss || !strings.Contains(err.Error(), "Programming failed") {
+	if _, err := invoke(t, p, "FlashProgramming", "program", args); status.Code(err) != codes.DataLoss || !strings.Contains(err.Error(), "Programming failed") || !sim.halted || sim.inLoader {
 		t.Errorf("failed loadbin: %v", err)
 	}
 }
@@ -572,8 +577,8 @@ func TestFlashEraseAndRestore(t *testing.T) {
 	if strings.Join(sim.erases, ",") != "0x4000..0x7FFF" || !isBlank(sim.main[0x4000:0x8000]) || !bytes.Equal(sim.main[:0x4000], before[:0x4000]) || !bytes.Equal(sim.main[0x8000:], before[0x8000:]) {
 		t.Errorf("erases %v", sim.erases)
 	}
-	// reset defaults to none: the running core is resumed, not reset.
-	if got := scripts(f, len(f.runs)-1); got != "g|IsHalted" {
+	// reset defaults to none, but the flash loader has reset the core.
+	if got := scripts(f, len(f.runs)-1); got != "r|g|IsHalted" {
 		t.Errorf("erase session %s (all: %s)", got, scripts(f, n))
 	}
 	// Erased sectors still pass the backup gate; restore writes them back.
@@ -651,7 +656,7 @@ func TestTheCoreStaysHaltedUntilTheFlashIsVerified(t *testing.T) {
 		if _, err := invoke(t, p, "FlashProgramming", method, args); err != nil {
 			t.Fatalf("%s: %v", method, err)
 		}
-		if n := len(sim.started); sim.halted || sim.started[n-1] != sha(sim.main) {
+		if n := len(sim.started); sim.halted || sim.ranLoader || sim.started[n-1] != sha(sim.main) {
 			t.Fatalf("%s: the core does not run what was written", method)
 		}
 
@@ -661,7 +666,7 @@ func TestTheCoreStaysHaltedUntilTheFlashIsVerified(t *testing.T) {
 			sim.corrupt, sim.badErase = false, true
 		}
 		_, err := invoke(t, p, "FlashProgramming", method, args)
-		if status.Code(err) != codes.DataLoss || !strings.Contains(err.Error(), "kept halted") || !sim.halted {
+		if status.Code(err) != codes.DataLoss || !strings.Contains(err.Error(), "kept halted") || !sim.halted || sim.inLoader {
 			t.Fatalf("%s with a bad write: halted %v, %v", method, sim.halted, err)
 		}
 		for _, ran := range sim.started {
@@ -677,7 +682,7 @@ func TestTheCoreStaysHaltedUntilTheFlashIsVerified(t *testing.T) {
 		} else {
 			sim.main[0x2001] ^= 0xFF
 		}
-		if _, err := invoke(t, p, "FlashProgramming", method, args); status.Code(err) != codes.FailedPrecondition || sim.halted || len(sim.loads)+len(sim.erases) != 0 {
+		if _, err := invoke(t, p, "FlashProgramming", method, args); status.Code(err) != codes.FailedPrecondition || sim.halted || sim.ranLoader || len(sim.loads)+len(sim.erases) != 0 {
 			t.Fatalf("%s with backup %s: halted %v, %v", method, bk, sim.halted, err)
 		}
 

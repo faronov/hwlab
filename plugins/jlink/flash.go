@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -410,18 +411,13 @@ func resetMode(args map[string]any, def string) (string, error) {
 	return "", argErr("reset %q: want run, halt or none", m)
 }
 
-// afterScript ends a modifying call: reset and run, reset and stay halted, or
-// leave the core as it was.
+// afterScript ends a modifying call. The write left the core halted at its
+// reset vector: run it, unless it is to stay halted or was halted before.
 func afterScript(mode string, wasHalted bool) []string {
-	switch {
-	case mode == "run":
-		return []string{"r", "g", "IsHalted"}
-	case mode == "halt":
-		return []string{keepHalted, "r", "IsHalted"}
-	case !wasHalted:
-		return []string{"g", "IsHalted"}
+	if mode == "halt" || mode == "none" && wasHalted {
+		return []string{keepHalted, "IsHalted"}
 	}
-	return []string{keepHalted, "IsHalted"}
+	return []string{"r", "g", "IsHalted"}
 }
 
 // keepHalted leaves a halted core halted when the session ends. J-Link
@@ -474,7 +470,7 @@ func (p *Plugin) hold(ctx context.Context, id string, g *geom, spans ...span) (*
 		return nil, nil, err
 	}
 	if len(uid) > 0 {
-		c.UID, data = hex.EncodeToString(data[0]), data[1:]
+		c.UID, data = g.uid(data[0]), data[1:]
 	}
 	h.chip = c
 	return h, data, nil
@@ -485,24 +481,32 @@ func (p *Plugin) hold(ctx context.Context, id string, g *geom, spans ...span) (*
 func (h *held) release(ctx context.Context, err error) error {
 	switch {
 	case h.written && err != nil:
-		return fmt.Errorf("%w (the core is kept halted, so that what is in the flash now does not start; it runs again after a reset, a power cycle or another J-Link session)", err)
+		// The script may have ended before its reset.
+		_, rerr := h.p.run(context.WithoutCancel(ctx), h.id, h.g.t, []string{keepHalted, "r", "IsHalted"})
+		if rerr != nil {
+			return errors.Join(err, fmt.Errorf("the core could not be halted at its reset vector: %w", rerr))
+		}
+		return fmt.Errorf("%w (the core is kept halted at its reset vector, so that what is in the flash now does not start; it runs again after a reset, a power cycle or another J-Link session)", err)
 	case h.written || h.wasHalted:
 		return err
 	}
 	_, rerr := h.p.run(context.WithoutCancel(ctx), h.id, h.g.t, []string{"g", "IsHalted"})
 	if rerr != nil {
-		rerr = fmt.Errorf("the core was halted for this call and could not be resumed: %w", rerr)
+		return errors.Join(err, fmt.Errorf("the core was halted for this call and could not be resumed: %w", rerr))
 	}
-	return errors.Join(err, rerr)
+	return err
 }
 
-// finish resets or resumes the core after the flash was verified.
+// finish lets the core run, or keeps it halted, after the flash was verified.
 func (h *held) finish(ctx context.Context, res map[string]any, mode string) error {
 	out, err := h.p.run(context.WithoutCancel(ctx), h.id, h.g.t, afterScript(mode, h.wasHalted))
 	if err != nil {
 		return fmt.Errorf("the flash was written and verified, but reset=%s failed: %w", mode, err)
 	}
 	res["reset"] = mode
+	if mode == "none" {
+		res["note_reset"] = "J-Link's flash loader resets the core before it writes: it starts anew at its reset vector"
+	}
 	if h, _, ok := haltState(out); ok {
 		res["halted_at_end_of_session"] = h
 	}
@@ -535,7 +539,10 @@ type write struct {
 
 // write programs every write with loadbin (SEGGER's flash loader erases and
 // programs the touched sectors) or erases ranges, then reads back
-// [rbAddr, rbAddr+rbLen) in the same halted session. The core stays halted.
+// [rbAddr, rbAddr+rbLen) in the same halted session. loadbin and erase reset
+// the core, and leave its PC in the RAM code of the flash loader when the
+// session ends with the core halted. The reset at the end of the script
+// brings it to the reset vector: resumed, it must not run the loader.
 // A commander script cannot stop on a condition, so the id of the chip, and
 // the flash the plan was made for, are saved at the start of the script and
 // compared when it has ended.
@@ -566,7 +573,7 @@ func (h *held) write(ctx context.Context, before *preimage, writes []write, eras
 		total += 4 * uint64(len(w.data))
 	}
 	h.written = true
-	out, err := h.p.run(flashTimeout(ctx, total), h.id, h.g.t, append(script, saves[len(saves)-1]))
+	out, err := h.p.run(flashTimeout(ctx, total), h.id, h.g.t, append(script, saves[len(saves)-1], "r", "IsHalted"))
 	if err != nil {
 		return nil, err
 	}
@@ -579,7 +586,7 @@ func (h *held) write(ctx context.Context, before *preimage, writes []write, eras
 	}
 	before.chip = h.chip
 	if ids > 0 {
-		before.chip.UID = hex.EncodeToString(saved[0])
+		before.chip.UID = h.g.uid(saved[0])
 	}
 	copy(before.got, saved[ids:])
 	changed := len(before.got) > 0 && !bytes.Equal(before.got[0], before.want)
@@ -839,22 +846,23 @@ var reUnsafe = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
 func safeName(s string) string { return reUnsafe.ReplaceAllString(s, "_") }
 
 // uidRegs are the unique-id registers of parts SEGGER names. Sources: Silicon
-// Labs GSDK headers (EFR32xG1x DEVINFO.UNIQUEL/H, EFR32xG21 DEVINFO.EUI64L/H),
+// Labs GSDK headers (EFR32xG1x DEVINFO.UNIQUEL/H; xG21 to xG28 but xG26 DEVINFO.EUI64L/H),
 // Nordic nrfx headers (nRF51/nRF52 FICR.DEVICEID, nRF5340 application core
 // FICR.INFO.DEVICEID), ST reference manuals (UID96; STM32WB: UID64).
 var uidRegs = []struct {
-	device *regexp.Regexp
-	addr   uint64
-	n      uint64
-	name   string
+	device  *regexp.Regexp
+	addr    uint64
+	n       uint64
+	name    string
+	msbLast bool // printed with the last byte first, like an EUI64
 }{
-	{regexp.MustCompile(`(?i)^EFR32[A-Z]{2}1[^0-9]|^EFR32[A-Z]{2}1[2-4]`), 0x0FE081F0, 8, "DEVINFO.UNIQUE"},
-	{regexp.MustCompile(`(?i)^EFR32[A-Z]{2}21`), 0x0FE08048, 8, "DEVINFO.EUI64"},
-	{regexp.MustCompile(`(?i)^NRF5[12]`), 0x10000060, 8, "FICR.DEVICEID"},
-	{regexp.MustCompile(`(?i)^NRF5340.*APP`), 0x00FF0204, 8, "FICR.INFO.DEVICEID"},
-	{regexp.MustCompile(`(?i)^STM32F1`), 0x1FFFF7E8, 12, "UID96"},
-	{regexp.MustCompile(`(?i)^STM32F4`), 0x1FFF7A10, 12, "UID96"},
-	{regexp.MustCompile(`(?i)^STM32WB5`), 0x1FFF7580, 8, "UID64"},
+	{regexp.MustCompile(`(?i)^EFR32[A-Z]{2}1[^0-9]|^EFR32[A-Z]{2}1[2-4]`), 0x0FE081F0, 8, "DEVINFO.UNIQUE", true},
+	{regexp.MustCompile(`(?i)^(EFR32[A-Z]{2}|[BFMZ]GM)2[1-578]`), 0x0FE08048, 8, "DEVINFO.EUI64", true},
+	{regexp.MustCompile(`(?i)^NRF5[12]`), 0x10000060, 8, "FICR.DEVICEID", false},
+	{regexp.MustCompile(`(?i)^NRF5340.*APP`), 0x00FF0204, 8, "FICR.INFO.DEVICEID", false},
+	{regexp.MustCompile(`(?i)^STM32F1`), 0x1FFFF7E8, 12, "UID96", false},
+	{regexp.MustCompile(`(?i)^STM32F4`), 0x1FFF7A10, 12, "UID96", false},
+	{regexp.MustCompile(`(?i)^STM32WB5`), 0x1FFF7580, 8, "UID64", false},
 }
 
 // chip is what is known of the target before its id is read, and where that is.
@@ -869,6 +877,18 @@ func (g *geom) chip() (flashbackup.Chip, []span) {
 	return c, nil
 }
 
+// uid prints the id register the way Silicon Labs' tools and labels do.
+func (g *geom) uid(b []byte) string {
+	b = bytes.Clone(b)
+	for _, r := range uidRegs {
+		if r.msbLast && r.device.MatchString(g.t.Device) {
+			slices.Reverse(b)
+			break
+		}
+	}
+	return hex.EncodeToString(b)
+}
+
 // readChip reads spans and the unique id of the chip in one halted Commander
 // session: the bytes and the id are of the same chip.
 func (p *Plugin) readChip(ctx context.Context, id string, g *geom, spans ...span) ([][]byte, flashbackup.Chip, map[string]any, error) {
@@ -878,7 +898,7 @@ func (p *Plugin) readChip(ctx context.Context, id string, g *geom, spans ...span
 		return nil, c, nil, err
 	}
 	if len(uid) > 0 {
-		c.UID, data = hex.EncodeToString(data[0]), data[1:]
+		c.UID, data = g.uid(data[0]), data[1:]
 	}
 	return data, c, info, nil
 }

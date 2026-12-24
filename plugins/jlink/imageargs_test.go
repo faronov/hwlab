@@ -125,10 +125,14 @@ func TestABoardSwappedBetweenTheSessionsIsReported(t *testing.T) {
 
 func TestUniqueIDRegisters(t *testing.T) {
 	for dev, addr := range map[string]uint64{"EFR32MG1PxxxF256": 0x0FE081F0, "EFR32MG12PxxxF1024": 0x0FE081F0, "EFR32MG21AxxxF1024": 0x0FE08048, "nRF51822_xxAA": 0x10000060,
-		"nRF52840_xxAA": 0x10000060, "nRF5340_xxAA_APP": 0x00FF0204, "nRF5340_xxAA_NET": 0, "STM32F103C8": 0x1FFFF7E8, "STM32WB55RG": 0x1FFF7580, "EFR32MG24BxxxF1536": 0} {
+		"nRF52840_xxAA": 0x10000060, "nRF5340_xxAA_APP": 0x00FF0204, "nRF5340_xxAA_NET": 0, "STM32F103C8": 0x1FFFF7E8, "STM32WB55RG": 0x1FFF7580, "EFR32MG24BxxxF1536": 0x0FE08048, "MGM240PxxxF1536": 0x0FE08048, "EFR32MG26BxxxF3200": 0} {
 		_, uid := (&geom{t: Target{Device: dev}}).chip()
 		if addr == 0 && len(uid) != 0 || addr != 0 && (len(uid) != 1 || uid[0].addr != addr) {
 			t.Errorf("%s: %v, want 0x%X", dev, uid, addr)
 		}
+	}
+	// As Simplicity Commander and the label print it.
+	if id := (&geom{t: Target{Device: "EFR32MG24BxxxF1536"}}).uid([]byte{8, 7, 6, 0xFE, 0xFF, 3, 2, 1}); id != "010203fffe060708" {
+		t.Errorf("EUI64 %s", id)
 	}
 }
