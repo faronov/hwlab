@@ -3,7 +3,7 @@
 | Device | Plugin | Status | Notes |
 |---|---|---|---|
 | nRF52840 DK, nRF 802.15.4 Sniffer firmware (1915:154b) | `nrf802154` | **validated** (scan, capture, pcapng/TAP, tshark decode, replay); transmit (zigbee-rs radio lab firmware) and dongle DFU **simulator-only** | see below |
-| Nordic PPK2 (1915:c00a) | `ppk2` | **validated** (ampere, source, 10 min stress, replug); calibration vs. known load and digital signals unverified | [results](notes/phase2-ppk2-results.md) |
+| Nordic PPK2 (1915:c00a) | `ppk2` | **validated** (ampere, source, 10 min stress, replug); calibration vs. known load, digital signals and [recovery from a cut command](#ppk2-open-check-of-a-cut-command) unverified | [results](notes/phase2-ppk2-results.md) |
 | SEGGER J-Link / RTT (`jlink-segger`) | `jlink` | **hardware-validated (non-destructive ops on a J-Link OB); target RTT data, write and flash unverified** | see below, [ADR 0012](adr/0012-jlink-debugprobe.md), [results](notes/phase3c-jlink-results.md) |
 | SEGGER J-Link, native (`jlink-native`) | `jlinknative` | **real-hardware-validated on an EFR32MG1P** (SWD, Cortex-M debug, RTT, unplug/replug); JTAG untested, nRF52840/multi-probe not run. **macOS:** read-only run on a J-Link OB (discovery, info, SWD identify, memory reads, halt/resume, busy) | [J-Link native](#j-link-native-jlink-native), [ADR 0034](adr/0034-native-jlink.md), [results](notes/phase-native-jlink-results.md), [macOS](#native-usb-probes-on-macos) |
 | TI CC-Debugger (0451:16a2) or Chipcon SmartRF04DD (11a0:eb20) + CC2530 | `ccdebugger` | **read/debug validated** (native identify, lock/IEEE/info page, registers, SFR, XDATA scratch write, halt/resume, breakpoint, step, flash read and CRC verify matching cc-tool; replay); native chip/page erase, program and config write implemented, **not run on hardware** | see below, [ADR 0018](adr/0018-native-ccdebugger.md), [ADR 0013](adr/0013-ccdebugger-backend.md), [results](notes/phase3d-native-results.md), [phase 15](notes/phase15-ccdebugger-results.md) |
@@ -131,6 +131,73 @@ Verified on hardware: both devices recording in one session with real clock
 bounds (PPK2 `[-4.16, +0.03] ms`) and replay without devices
 (`testdata/real-session`, no DUT attached, so noise only). Not verified: a
 real spike ↔ DATA ↔ ACK correlation.
+
+## PPK2: open check of a cut command
+
+Not run on hardware yet. When a write fails in the middle, `ppk2` opens the
+port again and switches the DUT supply off over the new connection. The PPK2
+may still wait for the rest of the cut command then, and take the next byte as
+its argument. The simulator does that, and the supply ends up off; what the
+firmware does is unknown. With a cut `0c` (supply on/off) the stop command sent
+first could even switch the supply **on** for a moment.
+
+1. Disconnect the DUT. Connect only a voltmeter between VOUT and GND of the
+   PPK2. End every hwlab process that uses it.
+2. `hwlab devices` shows the two ports of the PPK2. Only one of them takes
+   commands; the script says so when it was given the other one.
+3. Save as `ppk2cut.py` (needs `pip install pyserial`):
+
+   ```python
+   import sys, time, serial
+
+   STOP, META = b"\x07", b"\x19"
+
+   def open_port():
+       return serial.Serial(sys.argv[1], timeout=0.1, write_timeout=2)
+
+   def read(p, seconds):
+       end, data = time.time() + seconds, b""
+       while time.time() < end:
+           data += p.read(4096)
+       return data
+
+   def connect():  # what hwlab sends on every new connection
+       p = open_port()
+       p.write(STOP); read(p, 0.3)
+       p.write(META)
+       return p, b"END" in read(p, 1)
+
+   p, ok = connect()
+   if not ok:
+       sys.exit("no metadata: use the other port")
+   for cut in (b"\x0c", b"\x0d", b"\x0d\x03"):
+       p.write(b"\x11\x02"); p.write(b"\x0d\x03\xe8"); p.write(b"\x0c\x01")
+       input(f"cut {cut.hex()}: supply on, 1.0 V expected. Meter? ")
+       p.write(cut); p.flush(); p.close(); time.sleep(0.25)
+       for attempt in range(1, 4):
+           p, ok = connect()
+           if ok:
+               break
+           p.close()
+       print(f"  metadata after {attempt} attempt(s): {ok}")
+       input("  before the OFF command. Meter? ")
+       p.write(b"\x0c\x00"); p.flush()
+       input("  after the OFF command, 0 V expected. Meter? ")
+   p.close()
+   ```
+
+4. Run `python3 ppk2cut.py /dev/ttyACM0` and answer every question with the
+   reading of the meter. Keep the whole terminal output.
+5. Unplug the PPK2 before a DUT is connected again.
+
+Reading the result:
+
+| Observation | Meaning |
+|---|---|
+| 0 V after OFF in all three cases | the recovery works; note it here with the firmware version |
+| not 0 V after OFF in any case | the recovery does **not** work: hwlab would report "the DUT power was switched off" while it is on; report it as a bug |
+| 1.0 V before OFF, metadata at the first attempt | opening the port again resets the command parser |
+| another voltage before OFF (about 1.8 V after `0d`, about 0.8 V after `0d 03`) or a second attempt | the first bytes were taken as arguments; harmless as long as OFF works |
 
 ## SEGGER J-Link and RTT (`jlink-segger`)
 
