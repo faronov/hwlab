@@ -279,10 +279,10 @@ over its time limit `TIMEOUT` (only the spawned `JLinkExe` is killed).
 | `info` | safe | canonical SEGGER name, flash banks from SEGGER's list, main bank (first bank of at least 4 KiB), sector size; no probe access |
 | `read` | safe | `savebin` with the core halted (`h`, confirmed by `IsHalted`) and resumed (`g`) afterwards if it was running; `halt=false` reads it running. At most 4096 bytes inline as hex, more needs `path` (a new file; `overwrite=true` replaces) |
 | `verify` | safe | compares flash with a `.bin` (`address`, default the flash base) or Intel `.hex`; `VERIFY_FAILED` names the first differing address |
-| `backup` | `--yes` | reads the whole main bank twice in one halted session, requires identical SHA-256 (else `VERIFY_FAILED`) and writes `jlink-flash-<device>-<base>-<size>-<sha12>.bin` (mode 0600) plus a `.json` manifest (format `hwlab-jlink-flash-backup/1`, both reads' SHA-256, elapsed time) to `dir` (default `$HWLAB_HOME/artifacts/jlink-flash`) |
+| `backup` | `--yes` | reads the whole main bank twice in one halted session, requires identical SHA-256 (else `VERIFY_FAILED`) and writes `jlink-flash-<device>-<chip id>-<sha12>-<key12>.bin` (mode 0600) plus a `.json` manifest (format `hwlab-jlink-flash-backup/1`, chip id, both reads' SHA-256, elapsed time), never over an existing one, to `dir` (default `$HWLAB_HOME/artifacts/jlink-flash`) |
 | `erase` | `--yes`, `allow_flash`+`allow_erase`, token `erase-flash-region` (`mode=region`, sector aligned) or `erase-entire-chip` (`mode=chip`, also `allow_chip_erase`), `backup=` | erases sectors, reads them back as 0xFF |
 | `program` | `--yes`, `allow_flash` (+`allow_erase` when a bit must go 0→1), token `program-flash`, `backup=` | `.bin` (with `address`) or Intel `.hex`; reads the covering sectors, merges the image, writes only changed sectors with `loadbin` (bytes outside the image are preserved) and reads them all back (`VERIFY_FAILED` on mismatch) |
-| `restore` | `--yes`, `allow_flash`+`allow_erase`, token `restore-flash` | `path=<backup .bin>` whose manifest names this device, base and size; writes differing sectors, then the whole-bank SHA-256 must equal the backup |
+| `restore` | `--yes`, `allow_flash`+`allow_erase`, token `restore-flash` | `path=<backup .bin>` whose manifest names this chip, device, base and size (another chip, or one without a readable id: see [Backups](#backups-belong-to-one-chip)); writes differing sectors, then the whole-bank SHA-256 must equal the backup |
 
 `allow_*` count only in the device configuration (`--config allow_flash=true`,
 MCP `target_op` `"config": {"allow_flash": true}` with `confirm: true`),
@@ -329,7 +329,9 @@ sectors that will be written. The ROM refuses flash
 below 0x2000; blank image sectors there are skipped. The ROM bytes it calls are
 fingerprinted, so another ROM revision is refused. Validated by restoring the
 factory AT firmware of a PB-03F (512 KiB flash, JEDEC 1340C4): 256 KiB in about
-19 s, verified, AT V1.3.0 answers afterwards.
+19 s, verified, AT V1.3.0 answers afterwards. There is no `restore` for this
+loader: `program` the backup file at `address=0x0` with
+`--arg confirm_clone=clone-addresses-and-keys` and a new path in `backup=`.
 
 ```sh
 hwlab target flash program --plugin jlink --device <serial> --yes --token program-flash \
@@ -584,6 +586,52 @@ memory, step, breakpoint, watchpoint, reset) and CMSIS-DAP v1 HID.
 - Hardware tests (opt in): `HWLAB_CMSISDAP_HW=1 go test -tags hardware -count=1 -v ./plugins/cmsisdap/...`;
   unplug (needs a person): `HWLAB_CMSISDAP_UNPLUG=1 -run HWPluginUnplugReplug`.
   Never set `HWLAB_CMSISDAP_WEDGE=1` casually: it deliberately wedges the firmware.
+
+## Backups belong to one chip
+
+`target flash backup` reads everything twice and stores it under a name made of
+the chip's identity and a digest of all regions; nothing is ever overwritten
+([ADR 0051](adr/0051-backups-belong-to-one-chip.md)). Take the path from the
+result, not from the pattern of the name.
+
+`target flash restore` puts a backup back into the chip it was read from. A
+backup of another chip is refused. With `stlink`, `stm32dfu`, `jlink`,
+`espusbjtag` and CC23xx a deliberate clone within the same MCU family and flash
+size is possible; the board then has the other one's addresses, network keys
+and counters, so never run both. hwlab first takes a backup of the connected
+board; its path is in the result (`receiver_backup`) and in any error:
+
+```sh
+hwlab target flash restore --plugin stlink --device <serial> --yes --path OTHER.bin --token restore-flash \
+    --config allow_flash=true --config allow_erase=true --arg confirm_clone=clone-addresses-and-keys
+```
+
+The same argument restores a backup made by an earlier hwlab that does not say
+which chip it is of, and one of a part without a unique id that hwlab can read;
+the latter also with `tibsl`, `esprom`, `jn516x` and `xds110` over cJTAG. As
+`backup=` of `program` and `erase` such backups work as long as they equal the
+flash.
+
+`program` refuses a backup as the image (a `.bin` with its `.json` next to it)
+and points to `restore`. A `.bin` copied without its `.json` is an ordinary
+image: that is how a stock dump of one board goes onto a sacrificial Telink
+board, where `restore` refuses the backup of another one.
+
+With `jlink` the check and the write are two sessions of J-Link Commander, which
+cannot stop on a wrong chip: a board swapped in between is noticed only after
+the write. When cloning, both images are kept and the error names them.
+
+**CC23xx.** The die id is only readable after a reset into SACI, so a backup
+restarts the application. The CCFG belongs to the backup: writing one that
+the device does not hold needs `allow_ccfg_write`, and `security_ack` too when
+it changes debug access, boot vectors or erase permissions, or when the device
+has none to compare with. After a chip erase that is always the case:
+
+```sh
+hwlab target flash restore --plugin xds110 --device <serial> --path BACKUP.bin --token restore-flash \
+    --config allow_flash=true --config allow_erase=true --config allow_chip_erase=true \
+    --config allow_ccfg_write=true --arg security_ack=accept-ccfg-security-change --yes
+```
 
 ## TI XDS110 probes
 
@@ -940,7 +988,8 @@ It uses no dfu-util, STM32CubeProgrammer, libusb or cgo. **Simulator-tested only
   * `target flash program --yes --path img.bin --arg address=0x08000000 --token program-flash --arg backup=B.bin`
     needs `allow_flash`, plus `allow_erase` when a programmed double word must change;
   * `target flash restore --yes --path B.bin --token restore-flash` needs `allow_flash` and `allow_erase`.
-    Never restore a backup onto a device that has joined a Zigbee network.
+    Never restore a backup onto a device that has joined a Zigbee network. A backup of another board is refused
+    ([clone](#backups-belong-to-one-chip)).
 * `hwlab target memory write --yes --address 0x20004000 --arg hex=0102.. --token write-memory --config allow_memory_write=true`
   (or `--path img.bin`, up to 176 KiB; `--arg data=` is an alias of `hex`, up to 4 KiB) writes SRAM1 only: the whole
   range must lie in [0x20004000, 0x20030000). The bootloader's RAM below, SRAM2a/2b, flash and peripherals are
@@ -1113,7 +1162,7 @@ hwlab target bsl identify --plugin tibsl --device cp210x-loc20-7.2
 hwlab target flash backup --plugin tibsl --device cp210x-loc20-7.2 --post FlashProgramming.reset --yes
 hwlab target bsl ccfg-info --plugin tibsl --device 00124b0020cd1d7d   # by last seen IEEE, compared live
 hwlab target flash program --plugin tibsl --device cp210x-loc20-7.2 --path fw.bin --token program-flash \
-    --arg backup=$HOME/.hwlab/artifacts/tibsl-flash/tibsl-flash-<ieee>-<sha>.bin --arg reset_after=true --yes
+    --arg backup=$HOME/.hwlab/artifacts/tibsl-flash/tibsl-flash-<ieee>-<sha>-<key>.bin --arg reset_after=true --yes
 # a full image that also changes the CCFG sector: add --token-config modify-ccfg
 hwlab target bsl reset --plugin tibsl --device cp210x-loc20-7.2 --yes
 ```
@@ -1366,7 +1415,7 @@ hwlab target bsl identify --plugin jn516x --device cp210x-loc20-1
 hwlab target flash info --plugin jn516x --device cp210x-loc20-1
 hwlab target flash backup --plugin jn516x --device cp210x-loc20-1
 FW=~/.hwlab/artifacts/mcp/zigate/ZigbeeNodeControlBridge_JN5169_GP_Proxy_COORDINATOR_115200.bin
-BK=~/.hwlab/artifacts/jn516x-flash/jn516x-flash-<mac>-<sha>.bin    # path printed by backup
+BK=~/.hwlab/artifacts/jn516x-flash/jn516x-flash-<mac>-<sha>-<key>.bin    # path printed by backup
 hwlab target flash program --plugin jn516x --device cp210x-loc20-1 --path $FW --token program-flash \
     --arg backup=$BK --arg dry_run=true --yes
 hwlab target flash program --plugin jn516x --device cp210x-loc20-1 --path $FW --token program-flash \

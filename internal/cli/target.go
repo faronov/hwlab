@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/faronov/hwlab/internal/app"
+	"github.com/faronov/hwlab/internal/ti/cc23xx/service"
 )
 
 type targetFlags struct {
@@ -140,7 +141,23 @@ additionally need the plugin's own confirmation token (--token).`,
 		add("erase", "Erase flash (destructive; plugins may require --mode region|app|chip and extra permissions)", "flash-erase", flArgs),
 		add("info", "Flash identity, geometry, security state and partition table", "flash-info", nil),
 		add("backup", "Read the whole flash twice and store a verified backup artifact (--arg dir=PATH)", "flash-backup", nil),
-		add("restore", "Restore a verified backup (destructive; --path BACKUP.bin)", "flash-restore", flArgs))
+		add("restore", "Restore a verified backup (destructive; --path BACKUP.bin)", "flash-restore", func(c *cobra.Command) {
+			flArgs(c)
+			c.Long = `Write a backup made by "target flash backup" back into the chip it was read from.
+
+A backup of another chip is refused: the chip would get the other one's
+addresses, network keys and counters. Where the plugin offers it (stlink,
+stm32dfu, jlink, espusbjtag, CC23xx), a deliberate clone needs
+--arg confirm_clone=clone-addresses-and-keys. hwlab then takes a backup of the
+connected chip before it writes and prints where it is. The same argument is
+needed when the backup or the chip has no unique id, for example for a backup
+of an earlier version.
+
+A CC23xx restore also writes the CCFG. One the device does not hold now needs
+allow_ccfg_write; when it changes security, or the device was erased and has
+none, security_ack as well.`
+			c.Example = "  # a CC23xx after a chip erase (the same with --plugin cmsisdap)\n  " + strings.ReplaceAll(service.RestoreErased, " --", " \\\n    --")
+		}))
 	bp := &cobra.Command{Use: "breakpoint", Short: "Hardware breakpoints / triggers"}
 	bpArgs := func(c *cobra.Command) {
 		c.Flags().StringVar(&f.address, "address", "", "code address (clear: or --arg all=true)")

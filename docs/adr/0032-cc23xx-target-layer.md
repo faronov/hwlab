@@ -41,7 +41,8 @@ CMSIS-DAP plugins reach the same target, so SACI cannot live in either plugin.
   permissions (`allow_flash`, `allow_erase`, `allow_chip_erase`, `allow_ccfg_write`)
   and a verified backup. Debug security is never weakened; die ID, user record,
   password and hash are never logged or returned. Backups are written mode 0600 with
-  a manifest `hwlab-cc23xx-flash-backup/1`.
+  a manifest `hwlab-cc23xx-flash-backup/1`. Which chip a backup belongs to and
+  what a restore of the CCFG needs: [ADR 0051](0051-backups-belong-to-one-chip.md).
 * **Identification** uses documented registers only. A raw PARTID is reported as is;
   no marketing name is inferred.
 * **No vendor tools or runtimes**: no UniFlash, CCS, OpenOCD, Python, cgo.

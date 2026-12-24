@@ -14,7 +14,11 @@
 #
 #   hwlab run --yes examples/stlink-stm32f1.yaml     (from the repository root)
 #
-# Backups go to /tmp (never into the repository). Adjust the SRAM scratch
+# Backups go to /tmp (never into the repository). The name of the backup holds
+# the id of the chip and digests: take a backup first and put its path into the
+# erase, program and restore steps. confirm_clone lets the restore go on when
+# the backup names no chip (an earlier hwlab, or an F1 without a unique id).
+# Adjust the SRAM scratch
 # bytes (0x20004b00, read twice while halted) for another target; the
 # acceptance image addresses are fixed by the image.
 name: stlink-stm32f1
@@ -75,7 +79,7 @@ steps:
   - {name: watchpoint-clear, at: 28s, device: stlink, call: DebugProbe.clear_watchpoint, args: {all: true}}
 
   # --- restore the original and prove it ---
-  - {name: restore, at: 29s, device: stlink, call: FlashProgramming.restore, args: {path: /tmp/hwlab-stm32-fixture/stm32-flash-410-128K-acba307bbb3f.bin, confirm: restore-flash, reset: none}}
+  - {name: restore, at: 29s, device: stlink, call: FlashProgramming.restore, args: {path: /tmp/hwlab-stm32-fixture/stm32-flash-410-128K-acba307bbb3f.bin, confirm: restore-flash, confirm_clone: clone-addresses-and-keys, reset: none}}
   - {name: backup-after-restore, at: 36s, device: stlink, call: FlashProgramming.backup, args: {dir: /tmp/hwlab-stm32-fixture-after}}
   - {name: reset-original, at: 42s, device: stlink, call: DebugProbe.reset, args: {kind: system, halt: true}}
   - {name: resume-restored, at: 42500ms, device: stlink, call: DebugProbe.resume}
