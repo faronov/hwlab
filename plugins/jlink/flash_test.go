@@ -49,12 +49,17 @@ Cortex-M33 identified.
 type flashSim struct {
 	mu          sync.Mutex
 	main, user  []byte
-	startHalted bool
-	drift       bool    // the second savebin of a session sees a changed byte
-	onWrite     func()  // called once when the next write session starts
-	corrupt     bool    // loadbin leaves one bit wrong
-	failLoad    bool    // loadbin reports a failure
-	uid         [8]byte // DEVINFO.EUI64
+	halted      bool     // between the sessions
+	startHalted bool     // somebody else halts the core before every session
+	ignoreKeep  bool     // SetRestartOnClose has no effect
+	firmware    func()   // what the firmware does when it runs into a write session
+	started     []string // SHA-256 of the main flash whenever the core is let run
+	drift       bool     // the second savebin of a session sees a changed byte
+	onWrite     func()   // called once when the next write session starts
+	badErase    bool     // erase leaves one bit programmed
+	corrupt     bool     // loadbin leaves one bit wrong
+	failLoad    bool     // loadbin reports a failure
+	uid         [8]byte  // DEVINFO.EUI64
 	loads       []string
 	erases      []string
 }
@@ -87,7 +92,22 @@ func (s *flashSim) mem(addr, n uint64) []byte {
 func (s *flashSim) reply(script []string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	halted, saves := s.startHalted, 0
+	halted, saves, keep := s.halted || s.startHalted, 0, false
+	if !halted && s.firmware != nil && strings.Contains(strings.Join(script, "|"), "savebin") {
+		s.firmware()
+	}
+	start := func() {
+		if halted {
+			s.started = append(s.started, sha(s.main))
+		}
+		halted = false
+	}
+	defer func() {
+		if !keep || s.ignoreKeep { // the commander restarts the core on close
+			start()
+		}
+		s.halted = halted
+	}()
 	var out strings.Builder
 	out.WriteString(efrBanner)
 	num := func(v string) uint64 {
@@ -101,6 +121,9 @@ func (s *flashSim) reply(script []string) string {
 	for _, l := range script {
 		fmt.Fprintf(&out, "J-Link>%s\n", l)
 		f := strings.Fields(l)
+		if l == keepHalted {
+			keep = true
+		}
 		switch f[0] {
 		case "IsHalted":
 			if halted {
@@ -112,7 +135,7 @@ func (s *flashSim) reply(script []string) string {
 			halted = true
 			out.WriteString("PC = 00033948, CycleCnt = 67E45EE9\n")
 		case "g":
-			halted = false
+			start()
 			out.WriteString("Memory map 'after startup completion point' is active\n")
 		case "r":
 			halted = true
@@ -150,6 +173,9 @@ func (s *flashSim) reply(script []string) string {
 			a, e := num(f[1]), num(f[2])
 			for i, m := 0, s.mem(a, e-a+1); i < len(m); i++ {
 				m[i] = 0xFF
+			}
+			if s.badErase {
+				s.mem(a, 1)[0] = 0xFE
 			}
 			s.erases = append(s.erases, fmt.Sprintf("0x%X..0x%X", a, e))
 			out.WriteString("Erasing selected range...\nO.K.\n")
@@ -486,7 +512,7 @@ func TestFlashProgramMergesWritesChangedSectorsAndVerifies(t *testing.T) {
 	if strings.Join(sim.loads, ",") != "0x12000+0x2000" || res["verified"] != true || res["sectors_written"] != float64(1) || res["address"] != "0x00012345" {
 		t.Errorf("loads %v result %+v", sim.loads, res)
 	}
-	if got := scripts(f, n); !strings.Contains(got, "h|IsHalted|savebin ") || !strings.Contains(got, "|loadbin ") || !strings.HasSuffix(got, "|r|g|IsHalted") {
+	if got := scripts(f, n); !strings.Contains(got, "h|IsHalted|savebin ") || !strings.Contains(got, "|loadbin ") || !strings.HasSuffix(got, "\nr|g|IsHalted") {
 		t.Errorf("program scripts:\n%s", got)
 	}
 
@@ -547,7 +573,7 @@ func TestFlashEraseAndRestore(t *testing.T) {
 		t.Errorf("erases %v", sim.erases)
 	}
 	// reset defaults to none: the running core is resumed, not reset.
-	if got := scripts(f, len(f.runs)-1); strings.Contains(got, "|r|") || !strings.HasSuffix(got, "|g|IsHalted") {
+	if got := scripts(f, len(f.runs)-1); got != "g|IsHalted" {
 		t.Errorf("erase session %s (all: %s)", got, scripts(f, n))
 	}
 	// Erased sectors still pass the backup gate; restore writes them back.
@@ -589,5 +615,89 @@ func TestReadFailureIsReported(t *testing.T) {
 	_, err := invoke(t, p, "FlashProgramming", "read", map[string]any{"target": efrTarget, "address": "0x0", "length": float64(16)})
 	if status.Code(err) != codes.Internal || !strings.Contains(err.Error(), "Could not read memory") {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+// The firmware neither changes the flash between the read, the plan and the
+// write, nor starts before what was written is compared.
+func TestTheCoreStaysHaltedUntilTheFlashIsVerified(t *testing.T) {
+	img := filepath.Join(t.TempDir(), "i.bin")
+	if err := os.WriteFile(img, []byte{1, 2, 3, 4}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for method, args := range map[string]map[string]any{
+		"program": {"path": img, "address": "0x2000", "confirm": tokProgram},
+		"erase":   {"mode": "region", "address": "0x2000", "length": 8192.0, "confirm": tokEraseReg, "reset": "run"},
+		"restore": {"confirm": tokRestore},
+	} {
+		setup := func() (*Plugin, *flashSim, string) {
+			p, _, sim := efrPlugin(t, "allow_flash", "allow_erase")
+			bk := backupOf(t, p)
+			args["backup"] = bk
+			if method == "restore" {
+				delete(args, "backup")
+				args["path"] = bk
+				sim.main[0x2000] ^= 0xFF
+			}
+			runs := 0
+			sim.firmware = func() { // it runs when the call starts; not again
+				if runs++; runs > 1 {
+					sim.main[0x2100] ^= 0xFF
+				}
+			}
+			return p, sim, bk
+		}
+		p, sim, _ := setup()
+		if _, err := invoke(t, p, "FlashProgramming", method, args); err != nil {
+			t.Fatalf("%s: %v", method, err)
+		}
+		if n := len(sim.started); sim.halted || sim.started[n-1] != sha(sim.main) {
+			t.Fatalf("%s: the core does not run what was written", method)
+		}
+
+		p, sim, _ = setup()
+		sim.corrupt = true
+		if method == "erase" { // the erase itself is fine, its result is not
+			sim.corrupt, sim.badErase = false, true
+		}
+		_, err := invoke(t, p, "FlashProgramming", method, args)
+		if status.Code(err) != codes.DataLoss || !strings.Contains(err.Error(), "kept halted") || !sim.halted {
+			t.Fatalf("%s with a bad write: halted %v, %v", method, sim.halted, err)
+		}
+		for _, ran := range sim.started {
+			if ran == sha(sim.main) {
+				t.Fatalf("%s: the core ran flash that failed the comparison", method)
+			}
+		}
+
+		// A refusal lets the core run again.
+		p, sim, bk := setup()
+		if method == "restore" {
+			sim.uid[0]++
+		} else {
+			sim.main[0x2001] ^= 0xFF
+		}
+		if _, err := invoke(t, p, "FlashProgramming", method, args); status.Code(err) != codes.FailedPrecondition || sim.halted || len(sim.loads)+len(sim.erases) != 0 {
+			t.Fatalf("%s with backup %s: halted %v, %v", method, bk, sim.halted, err)
+		}
+
+		// Software that restarts the core anyway: a lost change is reported.
+		p, sim, _ = setup()
+		sim.ignoreKeep = true
+		if _, err := invoke(t, p, "FlashProgramming", method, args); method != "restore" && (status.Code(err) != codes.DataLoss || !strings.Contains(err.Error(), "0x00002100")) {
+			t.Fatalf("%s without SetRestartOnClose: %v", method, err)
+		} else if method == "restore" && err != nil {
+			t.Fatalf("restore replaces what the firmware wrote: %v", err)
+		}
+	}
+}
+
+func TestARegionOverTheWholeFlashIsAChipErase(t *testing.T) {
+	for tok, perms := range map[string][]string{tokEraseChip: {"allow_flash", "allow_erase"}, tokEraseReg: {"allow_flash", "allow_erase", "allow_chip_erase"}} {
+		p, _, sim := efrPlugin(t, perms...)
+		_, err := invoke(t, p, "FlashProgramming", "erase", map[string]any{"mode": "region", "address": "0x0", "length": float64(len(sim.main)), "confirm": tok, "backup": backupOf(t, p)})
+		if status.Code(err) != codes.PermissionDenied || len(sim.erases) != 0 {
+			t.Fatalf("%s %v: %v", tok, perms, err)
+		}
 	}
 }

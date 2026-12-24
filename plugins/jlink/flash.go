@@ -410,19 +410,122 @@ func resetMode(args map[string]any, def string) (string, error) {
 	return "", argErr("reset %q: want run, halt or none", m)
 }
 
-// afterScript ends a modifying session: reset and run, reset and stay halted
-// (until the commander session ends), or leave the core as it was.
+// afterScript ends a modifying call: reset and run, reset and stay halted, or
+// leave the core as it was.
 func afterScript(mode string, wasHalted bool) []string {
-	switch mode {
-	case "run":
+	switch {
+	case mode == "run":
 		return []string{"r", "g", "IsHalted"}
-	case "halt":
-		return []string{"r", "IsHalted"}
-	}
-	if !wasHalted {
+	case mode == "halt":
+		return []string{keepHalted, "r", "IsHalted"}
+	case !wasHalted:
 		return []string{"g", "IsHalted"}
 	}
-	return []string{"IsHalted"}
+	return []string{keepHalted, "IsHalted"}
+}
+
+// keepHalted leaves a halted core halted when the session ends. J-Link
+// restarts it by default (SEGGER wiki, J-Link Command Strings).
+const keepHalted = "exec SetRestartOnClose = 0"
+
+// held is a chip that a modifying call keeps halted from its first read until
+// what it wrote is verified, over all the Commander sessions in between: the
+// firmware neither changes the flash under the plan nor starts from flash
+// that nobody has compared yet.
+type held struct {
+	p         *Plugin
+	id        string
+	g         *geom
+	chip      flashbackup.Chip
+	wasHalted bool
+	written   bool
+}
+
+// hold halts the chip and reads its id and the spans.
+func (p *Plugin) hold(ctx context.Context, id string, g *geom, spans ...span) (*held, [][]byte, error) {
+	dir, err := ownedtemp.New("hwlab-jlink-hold-")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	h := &held{p: p, id: id, g: g}
+	c, uid := g.chip()
+	script := []string{keepHalted, "IsHalted", "h", "IsHalted"}
+	saves, total := saveScript(dir, append(uid, spans...))
+	out, err := p.run(flashTimeout(ctx, total), id, g.t, append(script, saves...))
+	st := reHalted.FindAllStringSubmatch(out, -1)
+	h.wasHalted = len(st) > 0 && st[0][1] == ""
+	var data [][]byte
+	switch {
+	case err != nil:
+	case len(st) < 2 || st[1][1] != "":
+		err = status.Errorf(codes.Unknown, "J-Link: %v before the flash read; nothing was read", cortexm.ErrNotHalted)
+	case cmdFailure(out) != "":
+		err = status.Errorf(codes.Internal, "J-Link: flash read failed: %s", cmdFailure(out))
+	default:
+		if data, err = readSaved(dir, append(uid, spans...)); err != nil {
+			err = status.Errorf(codes.Internal, "J-Link: %v: %v", err, tail(out, 3))
+		}
+	}
+	if err != nil {
+		if len(st) > 0 || ctx.Err() != nil { // the halt may have been done
+			err = h.release(ctx, err)
+		}
+		return nil, nil, err
+	}
+	if len(uid) > 0 {
+		c.UID, data = hex.EncodeToString(data[0]), data[1:]
+	}
+	h.chip = c
+	return h, data, nil
+}
+
+// release lets a core run again that ran before, unless something was written:
+// then only finish does, after the comparison.
+func (h *held) release(ctx context.Context, err error) error {
+	switch {
+	case h.written && err != nil:
+		return fmt.Errorf("%w (the core is kept halted, so that what is in the flash now does not start; it runs again after a reset, a power cycle or another J-Link session)", err)
+	case h.written || h.wasHalted:
+		return err
+	}
+	_, rerr := h.p.run(context.WithoutCancel(ctx), h.id, h.g.t, []string{"g", "IsHalted"})
+	if rerr != nil {
+		rerr = fmt.Errorf("the core was halted for this call and could not be resumed: %w", rerr)
+	}
+	return errors.Join(err, rerr)
+}
+
+// finish resets or resumes the core after the flash was verified.
+func (h *held) finish(ctx context.Context, res map[string]any, mode string) error {
+	out, err := h.p.run(context.WithoutCancel(ctx), h.id, h.g.t, afterScript(mode, h.wasHalted))
+	if err != nil {
+		return fmt.Errorf("the flash was written and verified, but reset=%s failed: %w", mode, err)
+	}
+	res["reset"] = mode
+	if h, _, ok := haltState(out); ok {
+		res["halted_at_end_of_session"] = h
+	}
+	return nil
+}
+
+func saveScript(dir *ownedtemp.Dir, spans []span) (script []string, total uint64) {
+	for i, s := range spans {
+		script = append(script, fmt.Sprintf("savebin %q 0x%X 0x%X", dir.File(fmt.Sprintf("saved%d.bin", i)), s.addr, s.n))
+		total += s.n
+	}
+	return script, total
+}
+
+func readSaved(dir *ownedtemp.Dir, spans []span) (data [][]byte, err error) {
+	for i, s := range spans {
+		b, err := os.ReadFile(dir.File(fmt.Sprintf("saved%d.bin", i)))
+		if err != nil || uint64(len(b)) != s.n {
+			return nil, fmt.Errorf("savebin 0x%X+0x%X returned %d bytes: %w", s.addr, s.n, len(b), err)
+		}
+		data = append(data, b)
+	}
+	return data, nil
 }
 
 type write struct {
@@ -430,30 +533,26 @@ type write struct {
 	data []byte
 }
 
-// writeSpans programs every write with loadbin (SEGGER's flash loader erases
-// and programs the touched sectors) or erases ranges, then reads back
-// [rbAddr, rbAddr+rbLen) in the same halted session.
+// write programs every write with loadbin (SEGGER's flash loader erases and
+// programs the touched sectors) or erases ranges, then reads back
+// [rbAddr, rbAddr+rbLen) in the same halted session. The core stays halted.
 // A commander script cannot stop on a condition, so the id of the chip, and
-// for a restore its whole flash, are saved at the start of the script and
-// compared with what the plan was made for when it has ended.
-func (p *Plugin) writeSession(ctx context.Context, id string, g *geom, live flashbackup.Chip, before *preimage, wasHalted bool, writes []write, erases []span, rbAddr, rbLen uint64, mode string) (rb []byte, out string, err error) {
+// the flash the plan was made for, are saved at the start of the script and
+// compared when it has ended.
+func (h *held) write(ctx context.Context, before *preimage, writes []write, erases []span, rbAddr, rbLen uint64) (rb []byte, err error) {
 	dir, err := ownedtemp.New("hwlab-jlink-write-")
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	defer func() { err = errors.Join(err, dir.Close()) }()
-	t := g.t
-	script := []string{"h", "IsHalted"}
-	total := rbLen
-	_, uid := g.chip()
-	pre := uid
-	if before != nil {
-		pre = append(pre, span{g.base, g.size}, span{g.base, g.size}) // twice, like any backup
+	_, spans := h.g.chip()
+	ids := len(spans)
+	for range before.got {
+		spans = append(spans, before.span)
 	}
-	for i, s := range pre {
-		script = append(script, fmt.Sprintf("savebin %q 0x%X 0x%X", dir.File(fmt.Sprintf("before%d.bin", i)), s.addr, s.n))
-		total += s.n
-	}
+	spans = append(spans, span{rbAddr, rbLen})
+	saves, total := saveScript(dir, spans)
+	script := append([]string{keepHalted, "h", "IsHalted"}, saves[:len(saves)-1]...)
 	for _, e := range erases {
 		script = append(script, fmt.Sprintf("erase 0x%X 0x%X", e.addr, e.addr+e.n-1))
 		total += e.n
@@ -461,65 +560,59 @@ func (p *Plugin) writeSession(ctx context.Context, id string, g *geom, live flas
 	for i, w := range writes {
 		f := dir.File(fmt.Sprintf("write%d.bin", i))
 		if err := os.WriteFile(f, w.data, 0o600); err != nil {
-			return nil, "", err
+			return nil, err
 		}
 		script = append(script, fmt.Sprintf("loadbin %q 0x%X", f, w.addr))
 		total += 4 * uint64(len(w.data))
 	}
-	rbf := dir.File("readback.bin")
-	script = append(script, fmt.Sprintf("savebin %q 0x%X 0x%X", rbf, rbAddr, rbLen))
-	script = append(script, afterScript(mode, wasHalted)...)
-	out, err = p.run(flashTimeout(ctx, total), id, t, script)
+	h.written = true
+	out, err := h.p.run(flashTimeout(ctx, total), h.id, h.g.t, append(script, saves[len(saves)-1]))
 	if err != nil {
-		return nil, out, err
+		return nil, err
 	}
-	if h, ok := firstHaltState(out); !ok || !h {
-		return nil, out, status.Errorf(codes.Unknown, "J-Link: %v: refusing to continue; the commander output: %v", cortexm.ErrNotHalted, tail(out, 3))
+	if halted, ok := firstHaltState(out); !ok || !halted {
+		return nil, status.Errorf(codes.Unknown, "J-Link: %v: refusing to continue; the commander output: %v", cortexm.ErrNotHalted, tail(out, 3))
 	}
-	chip := live
-	if len(uid) > 0 {
-		b, err := os.ReadFile(dir.File("before0.bin"))
-		if err != nil {
-			return nil, out, status.Errorf(codes.DataLoss, "J-Link: the chip id was not saved before the write: %v", err)
-		}
-		chip.UID = hex.EncodeToString(b)
+	saved, err := readSaved(dir, spans[:len(spans)-1])
+	if err != nil {
+		return nil, status.Errorf(codes.DataLoss, "J-Link: the chip was not saved before the write: %v: %v", err, tail(out, 3))
 	}
-	if before != nil {
-		for i := range before.got {
-			if before.got[i], err = os.ReadFile(dir.File(fmt.Sprintf("before%d.bin", len(uid)+i))); err != nil {
-				return nil, out, status.Errorf(codes.DataLoss, "J-Link: the flash was not saved before the write: %v", err)
-			}
-		}
-		before.chip, before.changed = chip, chip.UID != live.UID || !bytes.Equal(before.got[0], before.want)
-	} else if chip.UID != live.UID {
-		return nil, out, status.Errorf(codes.DataLoss, "J-Link: chip %s was written to, but chip %s was read and checked before: the board was changed in between; restore the backup of the board that is connected now", chip.UID, live.UID)
+	before.chip = h.chip
+	if ids > 0 {
+		before.chip.UID = hex.EncodeToString(saved[0])
+	}
+	copy(before.got, saved[ids:])
+	changed := len(before.got) > 0 && !bytes.Equal(before.got[0], before.want)
+	switch before.changed = changed || before.chip.UID != h.chip.UID; {
+	case before.chip.UID != h.chip.UID:
+		return nil, status.Errorf(codes.DataLoss, "J-Link: chip %s was written to, but chip %s was read and checked before: the board was changed in between; restore the backup of the board that is connected now", before.chip.UID, h.chip.UID)
+	case changed:
+		at := before.span.addr + uint64(firstDiff(before.want, before.got[0]))
+		return nil, status.Errorf(codes.DataLoss, "J-Link: the flash changed between reading and writing, first at %s: the core ran in between, or the board was changed. What it wrote there is lost", hexAddr(at))
 	}
 	if f := cmdFailure(out); f != "" {
-		return nil, out, status.Errorf(codes.DataLoss, "J-Link: flash write failed: %s; the flash may be partly written: restore the backup", f)
+		return nil, status.Errorf(codes.DataLoss, "J-Link: flash write failed: %s; the flash may be partly written: restore the backup", f)
 	}
-	rb, err = os.ReadFile(rbf)
+	rb, err = os.ReadFile(dir.File(fmt.Sprintf("saved%d.bin", len(spans)-1)))
 	if err != nil || uint64(len(rb)) != rbLen {
-		return nil, out, status.Errorf(codes.DataLoss, "J-Link: no read-back after the write (%d of %d bytes): %v", len(rb), rbLen, tail(out, 3))
+		return nil, status.Errorf(codes.DataLoss, "J-Link: no read-back after the write (%d of %d bytes): %v", len(rb), rbLen, tail(out, 3))
 	}
-	return rb, out, nil
+	return rb, nil
 }
 
-// preimage is the whole flash as the write session found it.
+// preimage is flash as the write session found it: read as often as got is
+// long, and compared with want.
 type preimage struct {
+	span    span
 	want    []byte
-	got     [2][]byte
+	got     [][]byte
 	chip    flashbackup.Chip
 	changed bool
 }
 
-func finalState(res map[string]any, out, mode string) {
-	res["reset"] = mode
-	if h, _, ok := haltState(out); ok {
-		res["halted_at_end_of_session"] = h
-	}
-	if mode == "halt" {
-		res["note_reset"] = "the core was reset and halted; J-Link Commander lets it run again when its session ends"
-	}
+// planned expects the flash that a plan was made for.
+func planned(addr uint64, want []byte) *preimage {
+	return &preimage{span: span{addr, uint64(len(want))}, want: want, got: make([][]byte, 1)}
 }
 
 func isBlank(b []byte) bool {
@@ -876,7 +969,7 @@ func needsErase(cur, want []byte) bool {
 	return false
 }
 
-func (p *Plugin) program(ctx context.Context, id string, args map[string]any) (map[string]any, error) {
+func (p *Plugin) program(ctx context.Context, id string, args map[string]any) (_ map[string]any, err error) {
 	if fl, _ := args["flash_loader"].(string); fl != "" {
 		if fl != FlashLoaderPHY62xx {
 			return nil, argErr("unknown flash_loader %q (supported: %s)", fl, FlashLoaderPHY62xx)
@@ -933,11 +1026,16 @@ func (p *Plugin) program(ctx context.Context, id string, args map[string]any) (m
 	if !g.inMain(first.addr, end-first.addr) {
 		return nil, status.Errorf(codes.OutOfRange, "image %s [%s, %s) is outside the main flash %s+0x%X of %s", path, hexAddr(first.addr), hexAddr(end), hexAddr(g.base), g.size, g.t.Device)
 	}
-	lo, n := g.cover(first.addr, end-first.addr)
-	cur, live, _, err := p.readChip(ctx, id, g, span{lo, n})
+	bpath, b, m, err := backupFor(args, "backup", g)
 	if err != nil {
 		return nil, err
 	}
+	lo, n := g.cover(first.addr, end-first.addr)
+	h, cur, err := p.hold(ctx, id, g, span{lo, n})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = h.release(ctx, err) }()
 	want := append([]byte(nil), cur[0]...)
 	var imgBytes []byte
 	for _, w := range img {
@@ -949,11 +1047,7 @@ func (p *Plugin) program(ctx context.Context, id string, args map[string]any) (m
 			return nil, err
 		}
 	}
-	bpath, b, m, err := backupFor(args, "backup", g)
-	if err != nil {
-		return nil, err
-	}
-	if err := m.ForChange(bpath, live, nil); err != nil {
+	if err := m.ForChange(bpath, h.chip, nil); err != nil {
 		return nil, err
 	}
 	bk, err := gate(bpath, b, m, g, lo, cur[0])
@@ -968,12 +1062,8 @@ func (p *Plugin) program(ctx context.Context, id string, args map[string]any) (m
 		res["unchanged"], res["verified"] = true, true
 		return g.mark(res), nil
 	}
-	wasHalted, err := p.state(ctx, id, g.t)
-	if err != nil {
-		return nil, err
-	}
 	t0 := time.Now()
-	rb, out, err := p.writeSession(ctx, id, g, live, nil, wasHalted, runs, nil, lo, n, mode)
+	rb, err := h.write(ctx, planned(lo, cur[0]), runs, nil, lo, n)
 	if err != nil {
 		return nil, err
 	}
@@ -985,12 +1075,11 @@ func (p *Plugin) program(ctx context.Context, id string, args map[string]any) (m
 		changed += uint64(len(r.data))
 	}
 	res["verified"], res["sectors_written"], res["elapsed_ms"] = true, float64(changed/g.sector), float64(time.Since(t0).Milliseconds())
-	res["was_halted"] = wasHalted
-	finalState(res, out, mode)
-	return g.mark(res), nil
+	res["was_halted"] = h.wasHalted
+	return g.mark(res), h.finish(ctx, res, mode)
 }
 
-func (p *Plugin) flashErase(ctx context.Context, id string, args map[string]any) (map[string]any, error) {
+func (p *Plugin) flashErase(ctx context.Context, id string, args map[string]any) (_ map[string]any, err error) {
 	mode, err := strArg(args, "mode")
 	if err != nil {
 		return nil, err
@@ -1013,8 +1102,10 @@ func (p *Plugin) flashErase(ctx context.Context, id string, args map[string]any)
 		if err := tokenIs(args, "confirm", tokEraseChip, "whole-flash erase"); err != nil {
 			return nil, err
 		}
-	} else if err := tokenIs(args, "confirm", tokEraseReg, "erasing a flash region"); err != nil {
-		return nil, err
+	} else if args["confirm"] != tokEraseChip { // a region may turn out to be the whole flash
+		if err := tokenIs(args, "confirm", tokEraseReg, "erasing a flash region"); err != nil {
+			return nil, err
+		}
 	}
 	rmode, err := resetMode(args, "none")
 	if err != nil {
@@ -1044,28 +1135,35 @@ func (p *Plugin) flashErase(ctx context.Context, id string, args map[string]any)
 			return nil, argErr("[%s, +%d) does not start and end on %d-byte sector boundaries (the covering sectors are %s..%s)", hexAddr(addr), l, g.sector, hexAddr(cl), hexAddr(cl+cn))
 		}
 		lo, n = addr, uint64(l)
-	}
-	cur, live, _, err := p.readChip(ctx, id, g, span{lo, n})
-	if err != nil {
-		return nil, err
+		if whole := n == g.size; whole {
+			if err := p.needPerm(id, args, "allow_chip_erase", "this region is the whole flash: erasing it"); err != nil {
+				return nil, err
+			}
+			if err := tokenIs(args, "confirm", tokEraseChip, "this region is the whole flash: erasing it"); err != nil {
+				return nil, err
+			}
+		} else if err := tokenIs(args, "confirm", tokEraseReg, "erasing a flash region"); err != nil {
+			return nil, err
+		}
 	}
 	bpath, b, m, err := backupFor(args, "backup", g)
 	if err != nil {
 		return nil, err
 	}
-	if err := m.ForChange(bpath, live, nil); err != nil {
+	h, cur, err := p.hold(ctx, id, g, span{lo, n})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = h.release(ctx, err) }()
+	if err := m.ForChange(bpath, h.chip, nil); err != nil {
 		return nil, err
 	}
 	bk, err := gate(bpath, b, m, g, lo, cur[0])
 	if err != nil {
 		return nil, err
 	}
-	wasHalted, err := p.state(ctx, id, g.t)
-	if err != nil {
-		return nil, err
-	}
 	t0 := time.Now()
-	rb, out, err := p.writeSession(ctx, id, g, live, nil, wasHalted, nil, []span{{lo, n}}, lo, n, rmode)
+	rb, err := h.write(ctx, planned(lo, cur[0]), nil, []span{{lo, n}}, lo, n)
 	if err != nil {
 		return nil, err
 	}
@@ -1074,10 +1172,9 @@ func (p *Plugin) flashErase(ctx context.Context, id string, args map[string]any)
 		return nil, status.Errorf(codes.DataLoss, "erase FAILED: flash is not blank (first at about %s); restore the backup %s", hexAddr(lo+uint64(max(i, 0))), bpath)
 	}
 	res := map[string]any{"mode": mode, "address": hexAddr(lo), "length": float64(n), "sectors_erased": float64(n / g.sector), "verified_erased": true,
-		"backup": bk, "was_halted": wasHalted, "elapsed_ms": float64(time.Since(t0).Milliseconds()), "probe_serial": NormalizeSerial(id),
+		"backup": bk, "was_halted": h.wasHalted, "elapsed_ms": float64(time.Since(t0).Milliseconds()), "probe_serial": NormalizeSerial(id),
 		"note": "mode=chip erases the main flash bank only (other banks such as user data pages are left alone); every byte was read back as 0xFF"}
-	finalState(res, out, rmode)
-	return g.mark(res), nil
+	return g.mark(res), h.finish(ctx, res, rmode)
 }
 
 func (p *Plugin) flashRestore(ctx context.Context, id string, args map[string]any) (_ map[string]any, err error) {
@@ -1111,11 +1208,12 @@ func (p *Plugin) flashRestore(ctx context.Context, id string, args map[string]an
 		return nil, err
 	}
 	t0 := time.Now()
-	cur, live, _, err := p.readChip(ctx, id, g, span{g.base, g.size}, span{g.base, g.size})
+	h, cur, err := p.hold(ctx, id, g, span{g.base, g.size}, span{g.base, g.size})
 	if err != nil {
 		return nil, err
 	}
-	clone, err := m.ForRestore(path, live, args, true)
+	defer func() { err = h.release(ctx, err) }()
+	clone, err := m.ForRestore(path, h.chip, args, true)
 	if err != nil {
 		return nil, err
 	}
@@ -1127,7 +1225,7 @@ func (p *Plugin) flashRestore(ctx context.Context, id string, args map[string]an
 		return own, err
 	}
 	own, err := flashbackup.Receive(clone, func() (map[string]any, error) {
-		path, err := save(cur[0], sha(cur[1]), live)
+		path, err := save(cur[0], sha(cur[1]), h.chip)
 		return map[string]any{"path": path}, err
 	})
 	if err != nil {
@@ -1141,16 +1239,13 @@ func (p *Plugin) flashRestore(ctx context.Context, id string, args map[string]an
 		res["unchanged"], res["whole_flash_matches_backup"] = true, true
 		return g.mark(res), nil
 	}
-	wasHalted, err := p.state(ctx, id, g.t)
-	if err != nil {
-		return nil, err
-	}
-	var before *preimage
+	before := &preimage{} // this chip's own state is meant to be replaced
 	if clone {
-		before = &preimage{want: cur[0]}
+		before = planned(g.base, cur[0])
+		before.got = make([][]byte, 2) // twice, like any backup
 	}
-	rb, out, err := p.writeSession(ctx, id, g, live, before, wasHalted, runs, nil, g.base, g.size, mode)
-	if before != nil && before.changed {
+	rb, err := h.write(ctx, before, runs, nil, g.base, g.size)
+	if clone && before.changed {
 		// The commander cannot stop on a wrong chip: keep what was there.
 		kept, serr := save(before.got[0], sha(before.got[1]), before.chip)
 		return nil, errors.Join(status.Errorf(codes.DataLoss, "the chip or its flash changed between reading and writing, and was overwritten with %s. What it held right before the write is in %s", path, kept), serr, err)
@@ -1166,7 +1261,6 @@ func (p *Plugin) flashRestore(ctx context.Context, id string, args map[string]an
 		changed += uint64(len(r.data))
 	}
 	res["whole_flash_matches_backup"], res["sectors_written"] = true, float64(changed/g.sector)
-	res["elapsed_ms"], res["was_halted"] = float64(time.Since(t0).Milliseconds()), wasHalted
-	finalState(res, out, mode)
-	return g.mark(res), nil
+	res["elapsed_ms"], res["was_halted"] = float64(time.Since(t0).Milliseconds()), h.wasHalted
+	return g.mark(res), h.finish(ctx, res, mode)
 }

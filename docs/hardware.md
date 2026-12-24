@@ -280,7 +280,7 @@ over its time limit `TIMEOUT` (only the spawned `JLinkExe` is killed).
 | `read` | safe | `savebin` with the core halted (`h`, confirmed by `IsHalted`) and resumed (`g`) afterwards if it was running; `halt=false` reads it running. At most 4096 bytes inline as hex, more needs `path` (a new file; `overwrite=true` replaces) |
 | `verify` | safe | compares flash with a `.bin` (`address`, default the flash base) or Intel `.hex`; `VERIFY_FAILED` names the first differing address |
 | `backup` | `--yes` | reads the whole main bank twice in one halted session, requires identical SHA-256 (else `VERIFY_FAILED`) and writes `jlink-flash-<device>-<chip id>-<sha12>-<key12>.bin` (mode 0600) plus a `.json` manifest (format `hwlab-jlink-flash-backup/1`, chip id, both reads' SHA-256, elapsed time), never over an existing one, to `dir` (default `$HWLAB_HOME/artifacts/jlink-flash`) |
-| `erase` | `--yes`, `allow_flash`+`allow_erase`, token `erase-flash-region` (`mode=region`, sector aligned) or `erase-entire-chip` (`mode=chip`, also `allow_chip_erase`), `backup=` | erases sectors, reads them back as 0xFF |
+| `erase` | `--yes`, `allow_flash`+`allow_erase`, token `erase-flash-region` (`mode=region`, sector aligned) or `erase-entire-chip` (`mode=chip` or a region that is the whole bank, also `allow_chip_erase`), `backup=` | erases sectors, reads them back as 0xFF |
 | `program` | `--yes`, `allow_flash` (+`allow_erase` when a bit must go 0→1), token `program-flash`, `backup=` | `.bin` (with `address`) or Intel `.hex`; reads the covering sectors, merges the image, writes only changed sectors with `loadbin` (bytes outside the image are preserved) and reads them all back (`VERIFY_FAILED` on mismatch) |
 | `restore` | `--yes`, `allow_flash`+`allow_erase`, token `restore-flash` | `path=<backup .bin>` whose manifest names this chip, device, base and size (another chip, or one without a readable id: see [Backups](#backups-belong-to-one-chip)); writes differing sectors, then the whole-bank SHA-256 must equal the backup |
 
@@ -299,7 +299,12 @@ device configuration only (`flash_base`, `flash_size`, `flash_sector_bytes`); ca
 arguments may only repeat it. Built-in sector sizes: EFR32 series 2 8 KiB, series 1
 2 KiB, nRF52/53/91 4 KiB, nRF51 1 KiB; for other targets set `flash_sector_bytes`.
 After a write the core runs (`reset=run`, default; `run=false` or `reset=halt` leaves
-it halted, `reset=none` keeps the state). Limitations: the gate read and the write
+it halted, `reset=none` keeps the state), but only when the read-back matched: from
+the first read on it is held halted over all Commander sessions
+(`exec SetRestartOnClose = 0`), so the firmware neither changes the flash under the
+plan nor starts from a bad write. After a failed write it stays halted until a reset, a
+power cycle or the next J-Link session. Should the core run in between all the same,
+the lost change is reported. Limitations: the gate read and the write
 are separate Commander sessions; chip erase is a range erase of the main bank, not
 SEGGER's chip erase; `.srec`/`.elf` are not accepted; hwlab never requests an
 unsecure, but SEGGER's software decides on its own what happens when it connects to a
