@@ -297,6 +297,24 @@ func TestUnknownMethodAndSettings(t *testing.T) {
 	}
 }
 
+// Channel B of these adapters is a UART with an MPSSE engine behind it. A safe
+// call must not take it from whoever uses the console.
+func TestUARTInterfaceNeedsConfirmation(t *testing.T) {
+	r := newRig(t, oneTAP)
+	if _, err := r.call(t, "JTAGScan", "scan", map[string]any{"interface": 1}); status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "UART") {
+		t.Errorf("scan: %v", err)
+	}
+	if len(r.opens) != 0 {
+		t.Errorf("claimed interfaces %v", r.opens)
+	}
+	for iface, danger := range map[float64]bool{0: false, 1: true} {
+		pc, err := r.PrepareConfig(context.Background(), r.id(t), map[string]any{"interface": iface}, pluginv1.ConfigUse_CONFIG_USE_CONTROL)
+		if err != nil || (len(pc.Dangers) > 0) != danger {
+			t.Errorf("interface %g: %v %v", iface, pc, err)
+		}
+	}
+}
+
 func TestSettingsCannotChangeWhileOpen(t *testing.T) {
 	r := newRig(t, oneTAP)
 	ctx := context.Background()

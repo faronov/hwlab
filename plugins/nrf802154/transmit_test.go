@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -182,30 +184,32 @@ func TestTransmitArgumentGuards(t *testing.T) {
 }
 
 func TestTransmitRateLimit(t *testing.T) {
-	var l txLimiter
+	l := txLimiter{dir: t.TempDir()}
 	t0 := time.Unix(1000, 0)
 	for i := range TxBudgetFrames / MaxTxRepeat {
-		if err := l.reserve("/dev/a", MaxTxRepeat, TxBudgetFrames, t0.Add(time.Duration(i)*time.Second)); err != nil {
+		if err := l.reserve("/dev/a", MaxTxRepeat, TxBudgetFrames, 0, t0.Add(time.Duration(i)*time.Second)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	err := l.reserve("/dev/a", 1, TxBudgetFrames, t0.Add(10*time.Second))
+	err := l.reserve("/dev/a", 1, TxBudgetFrames, 0, t0.Add(10*time.Second))
 	if codeOf(err) != codes.ResourceExhausted || !strings.Contains(err.Error(), "retry in 50s") {
 		t.Fatalf("got %v", err)
 	}
-	if err := l.reserve("/dev/b", 1, TxBudgetFrames, t0.Add(10*time.Second)); err != nil {
-		t.Fatalf("budget is per port: %v", err)
+	if err := l.reserve("/dev/b", 1, TxBudgetFrames, 0, t0.Add(10*time.Second)); err != nil {
+		t.Fatalf("budget is per device: %v", err)
 	}
 	// The first burst expires after the window.
-	if err := l.reserve("/dev/a", MaxTxRepeat, TxBudgetFrames, t0.Add(TxBudgetWindow)); err != nil {
+	if err := l.reserve("/dev/a", MaxTxRepeat, TxBudgetFrames, 0, t0.Add(TxBudgetWindow)); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.reserve("/dev/a", 1, TxBudgetFrames, t0.Add(TxBudgetWindow)); err == nil {
+	if err := l.reserve("/dev/a", 1, TxBudgetFrames, 0, t0.Add(TxBudgetWindow)); err == nil {
 		t.Fatal("budget exceeded")
 	}
 
 	p, sim := radioLabPlugin(t)
-	_ = p.txl.reserve("/dev/ttyACM0", TxBudgetFrames, TxBudgetFrames, time.Now())
+	if err := p.txLimit().reserve("4A6D", TxBudgetFrames, TxBudgetFrames, 0, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := invoke(p, pluginv1.CapPacketInjection, "transmit", map[string]any{"psdu": beaconReq, "channel": 26.0}); codeOf(err) != codes.ResourceExhausted {
 		t.Fatalf("got %v", err)
 	}
@@ -229,16 +233,67 @@ func TestTransmitRateLimit(t *testing.T) {
 	if _, err := invoke(p, pluginv1.CapPacketInjection, "transmit", map[string]any{"psdu": beaconReq, "channel": 26.0, "repeat": 5.0, "interval_ms": 10.0, "max_frames_per_min": 1.0}); codeOf(err) != codes.InvalidArgument {
 		t.Fatalf("repeat > budget: %v", err)
 	}
-	if err := l.reserve("/dev/d", 5, 1, t0); codeOf(err) != codes.InvalidArgument {
+	if err := l.reserve("/dev/d", 5, 1, 0, t0); codeOf(err) != codes.InvalidArgument {
 		t.Fatalf("reserve n > budget on an empty window: %v", err)
 	}
 	// Every frame counts against a later call's own (default) budget.
-	err = l.reserve("/dev/c", 300, MaxTxBudgetFrames, t0)
+	err = l.reserve("/dev/c", 300, MaxTxBudgetFrames, 0, t0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := l.reserve("/dev/c", 1, TxBudgetFrames, t0); codeOf(err) != codes.ResourceExhausted || !strings.Contains(err.Error(), "max_frames_per_min") {
+	if err := l.reserve("/dev/c", 1, TxBudgetFrames, 0, t0); codeOf(err) != codes.ResourceExhausted || !strings.Contains(err.Error(), "max_frames_per_min") {
 		t.Fatalf("default budget after a raised one: %v", err)
+	}
+}
+
+// The next command line call is another process, and a burst that is still being
+// sent is not over when the window of its first frame is.
+func TestTransmitBudgetOutlivesTheProcess(t *testing.T) {
+	dir, t0 := t.TempDir(), time.Unix(1000, 0)
+	if err := (txLimiter{dir: dir}).reserve("d", 300, 300, 200*time.Millisecond, t0); err != nil {
+		t.Fatal(err)
+	}
+	for at, want := range map[time.Duration]codes.Code{
+		10 * time.Second: codes.ResourceExhausted,
+		61 * time.Second: codes.ResourceExhausted, // frames of the last 59 s
+	} {
+		if err := (txLimiter{dir: dir}).reserve("d", 10, 300, 0, t0.Add(at)); codeOf(err) != want {
+			t.Errorf("after %s: %v", at, err)
+		}
+	}
+	if err := (txLimiter{dir: dir}).reserve("d", 5, 300, 0, t0.Add(61*time.Second)); err != nil {
+		t.Errorf("five frames have expired: %v", err)
+	}
+	if err := (txLimiter{dir: dir}).reserve("d", 300, 300, 0, t0.Add(200*time.Second)); err != nil {
+		t.Errorf("all have expired: %v", err)
+	}
+	// An unreadable record is not an empty one.
+	if err := os.WriteFile(filepath.Join(dir, "budget.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := (txLimiter{dir: dir}).reserve("d", 1, 300, 0, t0.Add(500*time.Second)); codeOf(err) != codes.Internal {
+		t.Errorf("broken record: %v", err)
+	}
+}
+
+func TestTransmitBudgetIsSharedBetweenCallers(t *testing.T) {
+	dir, now := t.TempDir(), time.Now()
+	var wg sync.WaitGroup
+	var booked atomic.Int32
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 10 {
+				if (txLimiter{dir: dir}).reserve("d", 1, 50, 0, now) == nil {
+					booked.Add(1)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if n := booked.Load(); n != 50 {
+		t.Errorf("%d frames booked, the budget is 50", n)
 	}
 }
 

@@ -25,6 +25,7 @@ import (
 // sync, loopback probe, TAP reset and chain scans. Nothing is written to a
 // target. A scan finding no TAP is a valid, asserted outcome.
 //
+// HWLAB_FTDI_DEVICE=<id> selects one of several adapters.
 // HWLAB_FTDI_RECORD=<file> additionally writes a sanitized evidence file.
 
 func hwEntry(t *testing.T) Entry {
@@ -40,10 +41,16 @@ func hwEntry(t *testing.T) Entry {
 	if len(es) == 0 {
 		t.Skip("no FTDI adapter attached")
 	}
-	if len(es) > 1 {
-		t.Logf("%d adapters: using %s", len(es), es[0].ID)
+	want := os.Getenv("HWLAB_FTDI_DEVICE")
+	var ids []string
+	for _, e := range es {
+		if e.ID == want || want == "" && len(es) == 1 {
+			return e
+		}
+		ids = append(ids, e.ID)
 	}
-	return es[0]
+	t.Fatalf("set HWLAB_FTDI_DEVICE to one of %v (it is %q): the test drives its pins", ids, want)
+	return Entry{}
 }
 
 // rescan reads the adapter again from sysfs (drivers and ttys change as the

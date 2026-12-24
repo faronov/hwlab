@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -40,45 +40,112 @@ const (
 	maxNote = 512
 )
 
-// txLimiter is a per-port sliding-window frame budget.
-type txLimiter struct {
-	mu   sync.Mutex
-	sent map[string][]time.Time
+// txLimiter is a sliding-window frame budget per device. It is kept in a file,
+// since every call of the command line is a new process and several can run at
+// once.
+type txLimiter struct{ dir string }
+
+// txBurst is a booked call: n frames, the first one at start.
+type txBurst struct {
+	Start    time.Time     `json:"start"`
+	N        int           `json:"n"`
+	Interval time.Duration `json:"interval_ns,omitempty"`
 }
 
-// reserve books n frames on port at now within a budget of frames per
-// TxBudgetWindow (every frame sent on the port counts, whatever budget its
-// call had), or says when it may be retried.
-func (l *txLimiter) reserve(port string, n, budget int, now time.Time) error {
+func (b txBurst) at(i int) time.Time { return b.Start.Add(time.Duration(i) * b.Interval) }
+
+const (
+	lockWait  = 2 * time.Second
+	lockStale = 10 * time.Second // the lock is held for a moment only
+)
+
+// lock serialises the processes that book frames.
+func (l txLimiter) lock() (unlock func(), err error) {
+	if err := os.MkdirAll(l.dir, 0o700); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(l.dir, "budget.lock")
+	for end := time.Now().Add(lockWait); ; time.Sleep(5 * time.Millisecond) {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			_ = f.Close()
+			return func() { _ = os.Remove(path) }, nil
+		}
+		if st, serr := os.Stat(path); serr == nil && time.Since(st.ModTime()) > lockStale {
+			_ = os.Remove(path) // its process died
+			continue
+		}
+		if time.Now().After(end) {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+	}
+}
+
+// reserve books n frames, interval apart from now on, for the device within a
+// budget of frames per TxBudgetWindow (every frame counts, whatever budget its
+// call had), or says when it may be retried. Without a record nothing is sent.
+func (l txLimiter) reserve(device string, n, budget int, interval time.Duration, now time.Time) error {
 	if n > budget {
 		return status.Errorf(codes.InvalidArgument, "%d frames in one call exceed the budget of %d frames per %s", n, budget, TxBudgetWindow)
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.sent == nil {
-		l.sent = map[string][]time.Time{}
+	path := filepath.Join(l.dir, "budget.json")
+	refuse := func(err error) error {
+		return status.Errorf(codes.Internal, "transmit refused: the frame budget in %s cannot be kept: %v", path, err)
 	}
-	keep := l.sent[port][:0]
-	for _, t := range l.sent[port] {
-		if now.Sub(t) < TxBudgetWindow {
-			keep = append(keep, t)
+	unlock, err := l.lock()
+	if err != nil {
+		return refuse(err)
+	}
+	defer unlock()
+	sent := map[string][]txBurst{}
+	if b, err := os.ReadFile(path); err == nil {
+		if err := json.Unmarshal(b, &sent); err != nil {
+			return refuse(fmt.Errorf("%w (delete the file to start again)", err))
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return refuse(err)
+	}
+	// Frames of a burst that still runs lie ahead and count as well.
+	var recent []time.Time
+	for dev, bursts := range sent {
+		var keep []txBurst
+		for _, b := range bursts {
+			if b.N < 1 || b.N > protocol.FirmwareMaxRepeat || now.Sub(b.at(b.N-1)) >= TxBudgetWindow {
+				continue
+			}
+			keep = append(keep, b)
+			for i := 0; dev == device && i < b.N; i++ {
+				if t := b.at(i); now.Sub(t) < TxBudgetWindow {
+					recent = append(recent, t)
+				}
+			}
+		}
+		if sent[dev] = keep; len(keep) == 0 {
+			delete(sent, dev)
 		}
 	}
-	l.sent[port] = keep
-	if len(keep)+n > budget {
+	if len(recent)+n > budget {
+		slices.SortFunc(recent, time.Time.Compare)
 		// The oldest frames that must expire before n more fit.
-		need := len(keep) + n - budget
-		retry := TxBudgetWindow - now.Sub(keep[need-1])
+		retry := TxBudgetWindow - now.Sub(recent[len(recent)+n-budget-1])
 		hint := ""
 		if budget < MaxTxBudgetFrames {
 			hint = fmt.Sprintf(" or raise max_frames_per_min (up to %d)", MaxTxBudgetFrames)
 		}
 		return status.Errorf(codes.ResourceExhausted,
-			"transmit rate limit: %d frames already sent on %s in the last %s (budget %d); retry in %s%s",
-			len(keep), port, TxBudgetWindow, budget, retry.Round(time.Second), hint)
+			"transmit rate limit: %d frames already sent by %s in the last %s (budget %d); retry in %s%s",
+			len(recent), device, TxBudgetWindow, budget, retry.Round(time.Second), hint)
 	}
-	for range n {
-		l.sent[port] = append(l.sent[port], now)
+	sent[device] = append(sent[device], txBurst{Start: now, N: n, Interval: interval})
+	b, err := json.Marshal(sent)
+	if err == nil {
+		err = os.WriteFile(path+".new", b, 0o600)
+	}
+	if err == nil {
+		err = os.Rename(path+".new", path)
+	}
+	if err != nil {
+		return refuse(err)
 	}
 	return nil
 }
@@ -87,7 +154,7 @@ func (l *txLimiter) reserve(port string, n, budget int, now time.Time) error {
 type txArgs struct {
 	req     protocol.TxRequest
 	channel int // 0 = use the active capture's channel
-	budget  int // frames per TxBudgetWindow on the port
+	budget  int // frames per TxBudgetWindow of the device
 	power   *int
 	note    string
 }
@@ -230,6 +297,9 @@ type txAudit struct {
 	Error      string              `json:"error,omitempty"`
 }
 
+// txLimit keeps its record next to the audit log.
+func (p *Plugin) txLimit() txLimiter { return txLimiter{dir: filepath.Dir(p.auditPath())} }
+
 func (p *Plugin) auditPath() string {
 	if p.auditDir != "" {
 		return filepath.Join(p.auditDir, "audit.jsonl")
@@ -295,7 +365,7 @@ func (p *Plugin) transmit(ctx context.Context, deviceID string, args map[string]
 	} else if t.channel == 0 {
 		return nil, status.Error(codes.InvalidArgument, "channel is required when no capture is running on the device")
 	}
-	if err := p.txl.reserve(port, t.req.Repeat, t.budget, time.Now()); err != nil {
+	if err := p.txLimit().reserve(deviceID, t.req.Repeat, t.budget, time.Duration(t.req.IntervalMs)*time.Millisecond, time.Now()); err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC()

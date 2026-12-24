@@ -19,7 +19,8 @@ import (
 //
 // Needs a real serial port. Environment:
 //
-//	HWLAB_UART_PORT      device id (e.g. ttyACM0); default: the first port found.
+//	HWLAB_UART_PORT      device id (e.g. ttyACM0); required, since the test
+//	                     writes to the port.
 //	HWLAB_UART_BAUD      baud rate, default 115200.
 //	HWLAB_UART_LOOPBACK=1  the port's TX is wired to its RX (jumper, or an
 //	                     echoing device); enables the receive test.
@@ -32,13 +33,16 @@ func hwPort(t *testing.T) (*Plugin, string) {
 		t.Fatal(err)
 	}
 	want := os.Getenv("HWLAB_UART_PORT")
+	if want == "" {
+		t.Skip("set HWLAB_UART_PORT to the port that may be written to")
+	}
 	for _, d := range devs {
-		if want == "" || d.Id == want {
+		if d.Id == want {
 			t.Logf("port: %s (%s)", d.Id, d.Name)
 			return p, d.Id
 		}
 	}
-	t.Skip("no serial port found")
+	t.Fatalf("no port %s", want)
 	return nil, ""
 }
 

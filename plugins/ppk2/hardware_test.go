@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 	"github.com/faronov/hwlab/pkg/pluginsdk"
 )
 
@@ -15,6 +16,23 @@ import (
 // Needs a PPK2 (1915:c00a). Only ampere mode is exercised unless
 // HWLAB_TEST_PPK2_SOURCE=1, which drives 3.3 V on VOUT: make sure nothing
 // that cannot take 3.3 V is attached.
+
+// hardwarePPK2 picks the PPK2: HWLAB_PPK2_SERIAL, or the only one. The tests
+// can supply a board, so they do not choose between several.
+func hardwarePPK2(t *testing.T, devs []*pluginv1.Device) string {
+	t.Helper()
+	want := os.Getenv("HWLAB_PPK2_SERIAL")
+	for _, d := range devs {
+		if d.GetId() == want || want == "" && len(devs) == 1 {
+			return d.GetId()
+		}
+	}
+	if len(devs) == 0 {
+		t.Skip("no PPK2 connected")
+	}
+	t.Fatalf("%d PPK2 connected, HWLAB_PPK2_SERIAL=%q selects none of them", len(devs), want)
+	return ""
+}
 
 func hardwareCapture(t *testing.T, cfg map[string]any, d time.Duration) (samples int, drops uint64) {
 	t.Helper()
@@ -24,10 +42,7 @@ func hardwareCapture(t *testing.T, cfg map[string]any, d time.Duration) (samples
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(devs) == 0 {
-		t.Skip("no PPK2 connected")
-	}
-	id := devs[0].GetId()
+	id := hardwarePPK2(t, devs)
 	if err := p.OpenDevice(ctx, id, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -74,10 +89,10 @@ func TestHardwarePPK2Replug(t *testing.T) {
 	p := New()
 	ctx := context.Background()
 	devs, err := p.ListDevices(ctx)
-	if err != nil || len(devs) == 0 {
-		t.Skip("no PPK2 connected")
+	if err != nil {
+		t.Fatal(err)
 	}
-	id := devs[0].GetId()
+	id := hardwarePPK2(t, devs)
 	if err := p.OpenDevice(ctx, id, map[string]any{"mode": "ampere"}); err != nil {
 		t.Fatal(err)
 	}

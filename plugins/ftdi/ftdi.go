@@ -301,6 +301,34 @@ func parseOptions(base options, cfg map[string]any) (options, error) {
 	return o, nil
 }
 
+// takesUART: the options select the interface that the profile gives to the
+// UART, which has an MPSSE engine too on some chips.
+func takesUART(e Entry, o options) bool {
+	prof, _, err := resolveProfile(e, o)
+	return err == nil && o.iface >= 0 && o.iface == prof.UARTInterface && o.iface != prof.JTAGInterface
+}
+
+// PrepareConfig implements pluginsdk.ConfigPreparer.
+func (p *Plugin) PrepareConfig(_ context.Context, id string, cfg map[string]any, _ pluginv1.ConfigUse) (*pluginsdk.PreparedConfig, error) {
+	out := &pluginsdk.PreparedConfig{Config: cfg}
+	if _, ok := cfg["interface"]; !ok {
+		return out, nil
+	}
+	e, err := p.find(id)
+	if err != nil {
+		return nil, err
+	}
+	o, err := parseOptions(defaultOptions(), cfg)
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	if takesUART(e, o) {
+		out.Dangers = append(out.Dangers, &pluginv1.ConfigDanger{Key: "interface",
+			Description: fmt.Sprintf("takes interface %d, the UART of this adapter, away from its serial driver and drives its pins: a console or a target on it is interrupted", o.iface)})
+	}
+	return out, nil
+}
+
 // OpenDevice implements pluginsdk.Plugin: it claims the JTAG interface and
 // brings the adapter into MPSSE mode.
 func (p *Plugin) OpenDevice(ctx context.Context, id string, cfg map[string]any) error {
@@ -378,6 +406,9 @@ func (p *Plugin) lease(ctx context.Context, id string, args map[string]any) (*se
 	e, err := p.find(id)
 	if err != nil {
 		return nil, nil, err
+	}
+	if takesUART(e, o) {
+		return nil, nil, status.Errorf(codes.InvalidArgument, "interface %d is the UART of this adapter: using it for JTAG ends every console on it. Give it as device configuration, which asks for confirmation", o.iface)
 	}
 	s, err = openSession(ctx, e, o, p.open)
 	if err != nil {

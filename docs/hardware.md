@@ -91,7 +91,7 @@ appear in the pcapng as outbound packets and in the timeline with
 `direction=tx`. Every request is logged in
 `$HWLAB_HOME/artifacts/nrf802154-tx/audit.jsonl`. Limits: PSDU ≤ 125 bytes
 (the radio adds the FCS), repeat ≤ 100, interval ≥ 10 ms, burst ≤ 30 s,
-300 frames per minute per port by default; `max_frames_per_min` (1..3000)
+300 frames per minute per dongle by default, over all hwlab processes (`artifacts/nrf802154-tx/budget.json`); `max_frames_per_min` (1..3000)
 sets a call's own budget. The budget is hwlab's policy (the radio lab firmware
 has no rate cap) and every frame sent on the port counts against the next
 call's budget, whatever budget earlier calls had. The Nordic firmware is detected as
@@ -449,7 +449,11 @@ never open ports themselves.
   `stop_bits` 1/1.5/2, `flow_control` none/rtscts/xonxoff (Linux/macOS),
   `lines: true` for one log event per text line, `idle_gap_ms`,
   `max_chunk_bytes`, `max_chunk_ms`. `dtr`/`rts` initial levels are dangerous
-  config keys (they reset many boards).
+  config keys (they reset many boards). **Opening a port can reset a board by
+  itself, also for `read`:** Linux and macOS raise DTR and RTS while they open
+  it, before hwlab can set them, and boards that wire these lines to reset or
+  boot pins react to that. Software cannot prevent it. Keep the port open over
+  several calls (a capture, an experiment), or use a board without these lines.
 - Methods: `read`, `status`, `configure`, `flush` are safe; `write` and
   `set_lines` need `--yes`. `read` returns `text` (quoted) for the first
   `text_max` bytes (default 65536, at most 1 MiB; `text_truncated: true` and a
@@ -509,7 +513,9 @@ last 20% of the record. Rigol and Siglent remain unvalidated end to end.
   `generic`; default detected from `*IDN?`), `channel_count`, `waveform_bits`
   (`8` or `16`; Tektronix only, default 8, other profiles reject it). Capture config: `channels`, `trigger` (`none` reads the
   instrument's current memory, `single` arms and waits), `trigger_timeout_s`,
-  `waveform`, `screenshot`. Tektronix screenshots use `HARDCopy STARt` and need
+  `waveform`, `screenshot`. `trigger: single` needs `--yes` on a real
+  instrument, like `Oscilloscope.acquire`; an acquisition that was cancelled or
+  saw no trigger is stopped, and one that was running before runs on. Tektronix screenshots use `HARDCopy STARt` and need
   no USB drive. USBTMC reads are capped at 4000 bytes with an exclusive
   `flock`; a 0.5 ms gap follows each full chunk read
   (`HWLAB_USBTMC_CHUNK_GAP_MS` in milliseconds overrides it; `0` disables),
@@ -1491,9 +1497,20 @@ devices.
 
 1. `hwlab devices` lists one `usbhub/<hub path>` device per hub uhubctl
    sees, with `power_switching` (`ppps` per port, `ganged`, `nops`) and a
-   summary of every port. Only `ppps` hubs are ever switched; many cheap hubs
-   declare `ppps` without cutting VBUS, which hwlab cannot tell (the rail is
-   not measured, results say `rail_state: unverified`).
+   summary of every port. Only `ppps` hubs are ever switched. Many cheap hubs
+   declare `ppps` without cutting VBUS, which hwlab cannot measure: the plan
+   (`power_cut`) and the result (`rail_state`) say `unverified`, or
+   `known_not_cut` for a hub in this table:
+
+   | Hub | Seen |
+   |---|---|
+   | `0bda:5411` (Realtek, USB 2 half) with `0bda:0411` (USB 3 half) | both halves off for 20 s and reported off; the RAM of the target survived |
+
+   On these a power cycle is refused, since the device would not be reset.
+   `--arg reenumerate_only=true` switches the port anyway, for a new USB
+   enumeration only. The id is that of the hub chip: another board with it may
+   cut the power. Please report such a measurement, and other hubs that keep
+   5 V on.
 2. Dry run for the device to recover (any plugin's id):
    `hwlab target usb-port power-cycle --device esprom/usj-<mac> --arg dry_run=true`.
    It shows the hub and port, the USB device on it, every registered device
@@ -1504,8 +1521,10 @@ devices.
    [--arg off_ms=3000] [--arg settle_ms=10000]`. The port is switched off,
    kept off for `off_ms`, switched on (3 attempts; a port left off is
    reported with the uhubctl command that turns it on) and the device is
-   awaited as a new enumeration. Every cycle is journaled in
-   `artifacts/usbhub/journal.jsonl`.
+   awaited as a new enumeration, with the same USB serial number when it has one
+   (`other_device` otherwise). Every cycle is journaled in
+   `artifacts/usbhub/journal.jsonl`. When hwlab was killed during a cycle, the
+   next plan of that port says so (`unfinished_cycle`).
 
 The plugin's own `PowerSwitch.status` and `plan` can be called directly
 (`hwlab invoke usbhub/<hub> PowerSwitch.…`); `power_cycle` cannot: it needs
