@@ -147,7 +147,8 @@ enters again by itself.
   0x1000), the partition-table sector, and **every partition that is not an
   application** (nvs, phy_init, otadata, coredump, nvs_keys, custom data such
   as `hubdata`) — stricter than espusbjtag, which leaves otadata unprotected.
-  Without a valid table at 0x8000 the whole flash is protected.
+  Flash outside every partition is protected too. Without a valid table at
+  0x8000 the whole flash is protected.
 * a verified backup of this chip is required (two identical full reads, the
   chip's whole-flash MD5 equal to the host MD5; manifest bound to chip, MAC,
   JEDEC id and size), and the bytes about to be replaced must still match it

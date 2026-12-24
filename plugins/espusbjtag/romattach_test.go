@@ -83,7 +83,7 @@ func TestDownloadModeFlashIsAttachedThroughROM(t *testing.T) {
 	img := appImageFor(esp.ChipIDESP32H2, 0x33)
 	f := &flashFix{opsRig: r, dir: t.TempDir(), backup: m["backup_path"].(string)}
 	p := f.image(t, "h2.bin", img)
-	m = f.must(t, "FlashProgramming", "program", map[string]any{"path": p, "address": float64(0x20000), "confirm": "program-flash", "backup": f.backup, "reset": "none"})
+	m = f.must(t, "FlashProgramming", "program", map[string]any{"path": p, "address": float64(0x20000), "confirm": "program-flash", "confirm_protected": tokProtected, "backup": f.backup, "reset": "none"})
 	if m["verified"] != true || string(r.fl.Mem[0x20000:0x20000+len(img)]) != string(img) {
 		t.Fatalf("%v", m)
 	}

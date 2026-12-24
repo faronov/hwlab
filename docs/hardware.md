@@ -814,8 +814,9 @@ interface 2. Only interface 2 is claimed and no kernel driver is detached, so
   info|read|backup|erase|program|verify|restore`. Large data goes to artifacts (`--path`), never inline. Always
   take `backup` first (two identical reads, SHA-256, manifest). Destructive calls need `--yes`, the plugin token
   (`program-flash`, `restore-flash`, `erase-flash-region`, `erase-app-partition`, `erase-entire-chip`), the device
-  options `allow_flash` / `allow_erase` (`allow_chip_erase` additionally for a whole-chip erase) and a verified
-  backup; the bootloader slot, partition table and data partitions need `confirm_protected=modify-protected-region`;
+  options `allow_flash` / `allow_erase` (`allow_chip_erase` additionally for a whole-chip erase, also when it is asked for as a region) and a verified
+  backup; the bootloader slot, partition table, data partitions (except otadata) and what no partition describes need
+  `confirm_protected=modify-protected-region`, and without a valid table at 0x8000 so does the whole flash;
   raw data (no 0xE9 image magic) needs `raw=true`. An image that declares an appended SHA-256 must carry it and match
   it. A flash above 16 MiB, or one whose size is not identified, is refused for backup and modification: the driver
   sends 24-bit addresses. eFuses are
@@ -1256,10 +1257,11 @@ Safety (same names as `espusbjtag`):
 * Protected ranges need `confirm_protected=modify-protected-region`: the
   bootloader slot 0x0–0x8000 (ESP32 bootloader at 0x1000), the partition-table
   sector and every partition that is not an application (nvs, phy_init,
-  otadata, coredump, nvs_keys, custom data such as `hubdata`); without a valid
-  table at 0x8000 the whole flash.
+  otadata, coredump, nvs_keys, custom data such as `hubdata`) and what no
+  partition describes; without a valid table at 0x8000 the whole flash. A
+  table with overlapping, empty or out-of-range partitions is not valid.
 * Permissions: program and restore need `allow_flash`; erase needs
-  `allow_flash` + `allow_erase` (+ `allow_chip_erase` for `mode=chip`);
+  `allow_flash` + `allow_erase` (+ `allow_chip_erase` for `mode=chip` or a region that is the whole flash);
   reset and `reset=run` need `allow_reset`.
 * program/erase need a verified backup of this chip whose bytes still match
   the region; ESP images (0xE9) are parsed, must carry the chip's image chip

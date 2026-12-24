@@ -27,7 +27,9 @@ var RealCaps = []byte{0x01, 0x0a, 0x01, 0x08, 0xc0, 0x12, 0x01, 0x00, 0xff, 0x00
 type Config struct {
 	// OnTransfer is called before each bulk transfer (cancellation tests).
 	OnTransfer func()
-	Target     rvsim.Config
+	// Fault, when it returns an error, makes that bulk transfer fail.
+	Fault  func() error
+	Target rvsim.Config
 	// Shared, when set, is the target behind the device instead of a fresh
 	// one, so state (a halted hart) survives reopening the port.
 	Shared *rvsim.Target
@@ -182,6 +184,11 @@ func (d *Device) BulkOut(ctx context.Context, ep uint8, data []byte, _ time.Dura
 	if d.cfg.OnTransfer != nil {
 		d.cfg.OnTransfer()
 	}
+	if d.cfg.Fault != nil {
+		if err := d.cfg.Fault(); err != nil {
+			return 0, err
+		}
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if err := d.check(ctx); err != nil {
@@ -229,6 +236,11 @@ func (d *Device) flush() {
 func (d *Device) BulkIn(ctx context.Context, ep uint8, length int, timeout time.Duration) ([]byte, error) {
 	if d.cfg.OnTransfer != nil {
 		d.cfg.OnTransfer()
+	}
+	if d.cfg.Fault != nil {
+		if err := d.cfg.Fault(); err != nil {
+			return nil, err
+		}
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()

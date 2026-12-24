@@ -722,3 +722,31 @@ func TestExpectedChipIsComparedLive(t *testing.T) {
 		t.Errorf("the other board was left in %q", last)
 	}
 }
+
+func TestARegionOverTheWholeFlashIsAChipErase(t *testing.T) {
+	e, s := simEntry("dut", rom.ESP32, rom.EntryClassic, KindUART)
+	for tok, perms := range map[string]map[string]any{
+		tokEraseChip: {"allow_flash": true, "allow_erase": true},
+		tokEraseReg:  {"allow_flash": true, "allow_erase": true, "allow_chip_erase": true},
+	} {
+		p := newPlugin(t, e)
+		open(t, p, "dut", perms)
+		bk := must(t, p, "dut", "FlashProgramming.backup", nil)["path"]
+		_, err := call(t, p, "dut", "FlashProgramming.erase", map[string]any{"mode": "region", "address": "0x0", "length": float64(len(s.Flash)), "confirm": tok, "backup": bk, "confirm_protected": tokProtected})
+		wantCode(t, err, codes.PermissionDenied, "")
+	}
+}
+
+// An image that runs out of its partition into undescribed flash used to touch
+// only one named region.
+func TestAnImageMustLieInsideItsPartition(t *testing.T) {
+	e, s := simEntry("dut", rom.ESP32, rom.EntryClassic, KindUART)
+	last := SimPartitions[len(SimPartitions)-1]
+	table := append(append([]esp.Partition{}, SimPartitions...), esp.Partition{Label: "last", Subtype: 0x12, Offset: last.Offset + last.Size, Size: 0x1000})
+	copy(s.Flash[esp.PartitionTableOffset:], esp.BuildPartitionTable(table))
+	p := newPlugin(t, e)
+	open(t, p, "dut", map[string]any{"allow_flash": true, "allow_erase": true})
+	bk := must(t, p, "dut", "FlashProgramming.backup", nil)["path"]
+	_, err := call(t, p, "dut", "FlashProgramming.program", map[string]any{"address": float64(last.Offset + last.Size), "path": appImage(t, rom.ESP32, "2.0.0"), "confirm": tokProgram, "backup": bk})
+	wantCode(t, err, codes.InvalidArgument, "outside every partition")
+}

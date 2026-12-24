@@ -70,12 +70,16 @@ func (s *session) xtFlashSession(ctx context.Context, x *xtTarget, args map[stri
 			continue
 		}
 		if err := x.examine(ctx, i); err != nil {
-			if errors.Is(err, xtensa.ErrNoDebugModule) || x.examined[i] == nil {
-				// Held in reset or powered down (core 1 in ROM download
-				// mode): it cannot fetch anything.
-				continue
+			if !errors.Is(err, xtensa.ErrNoDebugModule) {
+				return fmt.Errorf("core %d may run from the flash and could not be examined: %w", i, err)
 			}
-			return err
+			// Held in reset or powered down (core 1 in ROM download mode),
+			// it cannot fetch anything. A dead link reads the same, so the
+			// addressed core must still answer on it.
+			if _, lerr := c.Examine(ctx); lerr != nil {
+				return fmt.Errorf("core %d does not answer and neither does core %d any more: %w", i, h, lerr)
+			}
+			continue
 		}
 		on, err := xtAttach(ctx, oc)
 		if err != nil {

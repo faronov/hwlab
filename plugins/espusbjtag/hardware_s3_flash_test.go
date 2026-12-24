@@ -260,7 +260,7 @@ func TestHWS3PluginFlashSectorCycle(t *testing.T) {
 	}
 	sector := -1
 	for a := len(img) - esp.SectorSize; a >= 0x10000; a -= esp.SectorSize {
-		if len(esp.Overlap(parts, uint32(a), esp.SectorSize)) == 0 && len(esp.OverlapRanges(esp.ProtectedRanges(parts), uint32(a), esp.SectorSize)) == 0 &&
+		if l := esp.Overlap(esp.Regions(len(img), parts, nil), uint32(a), esp.SectorSize); len(l) == 1 && l[0].Name == "flash outside every partition" &&
 			bytes.Count(img[a:a+esp.SectorSize], []byte{0xFF}) == esp.SectorSize {
 			sector = a
 			break
@@ -272,7 +272,7 @@ func TestHWS3PluginFlashSectorCycle(t *testing.T) {
 	t.Logf("test sector 0x%06x (all 0xFF in the backup, outside every partition)", sector)
 	dir := t.TempDir()
 	a := float64(sector)
-	e := h.call(t, "FlashProgramming", "erase", map[string]any{"mode": "region", "address": a, "length": 4096.0, "confirm": "erase-flash-region", "backup": bk})
+	e := h.call(t, "FlashProgramming", "erase", map[string]any{"mode": "region", "address": a, "length": 4096.0, "confirm": "erase-flash-region", "confirm_protected": "modify-protected-region", "backup": bk})
 	t.Logf("erase: %v ms verified_erased %v", e["elapsed_ms"], e["verified_erased"])
 	pat := make([]byte, esp.SectorSize)
 	for i := range pat {

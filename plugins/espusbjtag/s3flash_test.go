@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -38,6 +39,7 @@ type s3FlashRig struct {
 	*flashFix
 	core0, core1 *xtsim.Target
 	iomux        *s3IOMux
+	fault        *func() error
 }
 
 // newS3Flash is newS3 plus the peripherals a flash call touches: SPI1 (the
@@ -79,12 +81,14 @@ func newS3Flash(t *testing.T, cfg map[string]any, core1Running bool) *s3FlashRig
 	c0, c1 := mk(0xCDCD, false), mk(0xABAB, !core1Running)
 	sc := SimConfig()
 	sc.Xtensa = &xtsim.Chain{TAPs: []*xtsim.Target{c0, c1}}
+	fault := func() error { return nil }
+	sc.Fault = func() error { return fault() }
 	r := newRigCfg(t, sc)
 	if err := r.OpenDevice(context.Background(), wantID, cfg); err != nil {
 		t.Fatal(err)
 	}
 	f := newFlashOn(t, &opsRig{rig: r, fl: fl}, esp.ChipIDESP32S3)
-	return &s3FlashRig{flashFix: f, core0: c0, core1: c1, iomux: io}
+	return &s3FlashRig{flashFix: f, core0: c0, core1: c1, iomux: io, fault: &fault}
 }
 
 // pinsRestored checks that the flash pins were switched to the SPI function
@@ -234,5 +238,40 @@ func TestS3FlashHaltsOtherCore(t *testing.T) {
 	r.must(t, "FlashProgramming", "erase", map[string]any{"mode": "region", "address": float64(0x3F000), "length": 4096.0, "confirm": "erase-flash-region", "backup": r.backup})
 	if !r.core0.Stopped() || !r.core1.Stopped() {
 		t.Fatalf("after an erase both cores must be halted: core0 %v core1 %v", r.core0.Stopped(), r.core1.Stopped())
+	}
+}
+
+// One lost USB transfer while the other core is examined is not proof that it
+// is in reset: the flash must not change under a running core.
+func TestS3NoFlashChangeWhileTheOtherCoreMayRun(t *testing.T) {
+	r := newS3Flash(t, allow, true)
+	for at, halted := 1, false; !halted; at++ { // every transfer until core 1 is halted is lost once
+		if err := r.OpenDevice(context.Background(), wantID, allow); err != nil {
+			t.Fatal(err)
+		}
+		for _, hart := range []float64{1, 0} {
+			r.must(t, "DebugProbe", "resume", map[string]any{"hart": hart})
+		}
+		// A new session has not examined core 1 yet.
+		if err := r.OpenDevice(context.Background(), wantID, allow); err != nil {
+			t.Fatal(err)
+		}
+		r.must(t, "DebugProbe", "resume", map[string]any{"hart": 0.0})
+		if r.core1.Stopped() {
+			t.Fatal("core 1 does not run")
+		}
+		n, before := 0, r.fl.Erases
+		*r.fault = func() error {
+			if n++; n == at {
+				halted = r.core1.Stopped()
+				return errors.New("transfer lost")
+			}
+			return nil
+		}
+		_, err := r.call("FlashProgramming", "erase", map[string]any{"mode": "region", "address": float64(0x3F000), "length": 4096.0, "confirm": "erase-flash-region", "backup": r.backup})
+		*r.fault = func() error { return nil }
+		if r.fl.Erases > before && !r.core1.Stopped() {
+			t.Fatalf("transfer %d lost: the flash was erased while core 1 runs (%v)", at, err)
+		}
 	}
 }

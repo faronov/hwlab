@@ -103,15 +103,6 @@ func (d *device) flashRange(addr uint32, n int) error {
 
 // ---- layout ----
 
-// region is a named flash range; protected ones need confirm_protected.
-type region struct {
-	Name      string `json:"name"`
-	Addr      uint32 `json:"address"`
-	Size      uint32 `json:"size"`
-	Protected bool   `json:"protected"`
-	App       bool   `json:"app,omitempty"`
-}
-
 // table reads and parses the partition table at 0x8000 once per session.
 func (d *device) table() ([]esp.Partition, error) {
 	if d.ptRead {
@@ -125,57 +116,19 @@ func (d *device) table() ([]esp.Partition, error) {
 	if err != nil {
 		return nil, err
 	}
-	d.parts, d.ptErr = esp.ParsePartitionTable(b)
+	d.parts, d.ptErr = esp.ReadLayout(b, d.size)
 	d.ptRead = true
 	return d.parts, d.ptErr
 }
 
-// regions maps the flash: the bootloader slot and the partition table
-// sector are protected, so is every partition that is not an application
-// (nvs, phy_init, otadata, coredump, nvs_keys, custom data). Without a valid
-// table the whole flash is one protected region.
-func regions(size int, parts []esp.Partition, ptErr error) []region {
-	if ptErr != nil || len(parts) == 0 {
-		return []region{{Name: "whole flash (no valid partition table at 0x8000: layout unknown)", Addr: 0, Size: uint32(size), Protected: true}}
-	}
-	rs := []region{
-		{Name: "bootloader slot", Addr: 0, Size: esp.PartitionTableOffset, Protected: true},
-		{Name: "partition table", Addr: esp.PartitionTableOffset, Size: sector, Protected: true},
-	}
-	for _, p := range parts {
-		app := p.Type == 0x00
-		rs = append(rs, region{Name: "partition " + p.Label + " (" + p.Kind() + ")", Addr: p.Offset, Size: p.Size, Protected: !app, App: app})
-	}
-	return rs
-}
-
-func overlapping(rs []region, addr uint32, n int) []region {
-	var out []region
-	end := uint64(addr) + uint64(n)
-	for _, r := range rs {
-		if uint64(r.Addr) < end && uint64(addr) < uint64(r.Addr)+uint64(r.Size) {
-			out = append(out, r)
-		}
-	}
-	return out
-}
-
-func regionNames(rs []region) string {
-	var l []string
-	for _, r := range rs {
-		l = append(l, fmt.Sprintf("%s [0x%X, +0x%X)", r.Name, r.Addr, r.Size))
-	}
-	return strings.Join(l, "; ")
-}
-
-func (d *device) layout() []region {
+func (d *device) layout() []esp.Region {
 	parts, err := d.table()
-	return regions(d.size, parts, err)
+	return esp.Regions(d.size, parts, err)
 }
 
 // protectedGate refuses touching protected ranges without confirm_protected.
-func protectedGate(a map[string]any, hit []region) error {
-	var prot []region
+func protectedGate(a map[string]any, hit []esp.Region) error {
+	var prot []esp.Region
 	for _, r := range hit {
 		if r.Protected {
 			prot = append(prot, r)
@@ -185,7 +138,7 @@ func protectedGate(a map[string]any, hit []region) error {
 		return nil
 	}
 	if s, _ := a["confirm_protected"].(string); s != tokProtected {
-		return denied("the change touches protected flash: %s. These hold the bootloader, the partition table or per-device data (keys, credentials, calibration, network state) that reflashing cannot regenerate; to modify them anyway pass confirm_protected=%q", regionNames(prot), tokProtected)
+		return denied("the change touches protected flash: %s. These hold the bootloader, the partition table or per-device data (keys, credentials, calibration, network state) that reflashing cannot regenerate; to modify them anyway pass confirm_protected=%q", esp.RegionNames(prot), tokProtected)
 	}
 	return nil
 }
@@ -298,7 +251,7 @@ func describeFlash(read func(addr uint32, n int) ([]byte, error), parts []esp.Pa
 	return res, nil
 }
 
-func partitionsAny(parts []esp.Partition, rs []region) []any {
+func partitionsAny(parts []esp.Partition, rs []esp.Region) []any {
 	out := []any{}
 	for _, p := range parts {
 		prot := true
@@ -313,7 +266,7 @@ func partitionsAny(parts []esp.Partition, rs []region) []any {
 	return out
 }
 
-func regionsAny(rs []region) []any {
+func regionsAny(rs []esp.Region) []any {
 	out := []any{}
 	for _, r := range rs {
 		if r.Protected {
@@ -333,7 +286,7 @@ func (d *device) flashInfo() (map[string]any, error) {
 	if ptErr != nil && !errors.Is(ptErr, esp.ErrPartitionTable) {
 		return nil, ptErr
 	}
-	rs := regions(d.size, parts, ptErr)
+	rs := esp.Regions(d.size, parts, ptErr)
 	res["partitions"], res["protected_ranges"] = partitionsAny(parts, rs), regionsAny(rs)
 	if ptErr != nil {
 		res["partition_table_note"] = ptErr.Error()
@@ -577,9 +530,9 @@ func describeBackup(b []byte, bootOff uint32) ([]any, string, map[string]any) {
 	if len(b) < esp.PartitionTableOffset+0xC00 {
 		return nil, "flash smaller than the partition table offset", nil
 	}
-	parts, err := esp.ParsePartitionTable(b[esp.PartitionTableOffset : esp.PartitionTableOffset+0xC00])
+	parts, err := esp.ReadLayout(b[esp.PartitionTableOffset:esp.PartitionTableOffset+0xC00], len(b))
 	if err != nil {
-		return nil, err.Error(), nil
+		return partitionsAny(parts, nil), err.Error(), nil
 	}
 	read := func(addr uint32, n int) ([]byte, error) {
 		if int(addr)+n > len(b) {
@@ -589,9 +542,9 @@ func describeBackup(b []byte, bootOff uint32) ([]any, string, map[string]any) {
 	}
 	lay, err := describeFlash(read, parts, bootOff)
 	if err != nil {
-		return partitionsAny(parts, regions(len(b), parts, nil)), err.Error(), nil
+		return partitionsAny(parts, esp.Regions(len(b), parts, nil)), err.Error(), nil
 	}
-	return partitionsAny(parts, regions(len(b), parts, nil)), "", lay
+	return partitionsAny(parts, esp.Regions(len(b), parts, nil)), "", lay
 }
 
 func loadBackup(path string) ([]byte, *backupManifest, error) {
@@ -744,11 +697,11 @@ func (d *device) plan(addr uint32, img []byte) (*writePlan, error) {
 	return p, nil
 }
 
-func (p *writePlan) sectorsTouched(rs []region) []region {
-	var hit []region
+func (p *writePlan) sectorsTouched(rs []esp.Region) []esp.Region {
+	var hit []esp.Region
 	seen := map[string]bool{}
 	for _, r := range p.runs {
-		for _, x := range overlapping(rs, r.addr, len(r.data)) {
+		for _, x := range esp.Overlap(rs, r.addr, len(r.data)) {
 			if !seen[x.Name] {
 				seen[x.Name] = true
 				hit = append(hit, x)
@@ -942,11 +895,11 @@ func (d *device) flashProgram(ctx context.Context, a map[string]any) (map[string
 			return nil, status.Errorf(codes.FailedPrecondition, "the image is for chip id 0x%04X but the connected chip is the %s (0x%04X)", im.ChipID, d.det.Chip.Name, d.det.Chip.ImageChipID)
 		}
 		rs := d.layout()
-		hit := overlapping(rs, addr, len(img))
+		hit := esp.Overlap(rs, addr, len(img))
 		if im != nil && len(hit) > 1 {
-			return nil, argErr(fmt.Errorf("an ESP image must lie inside one region; this one spans %s (raw=true writes a merged image unchecked)", regionNames(hit)))
+			return nil, argErr(fmt.Errorf("an ESP image must lie inside one region; this one spans %s (raw=true writes a merged image unchecked)", esp.RegionNames(hit)))
 		}
-		res := map[string]any{"address": hex32(addr), "bytes": float64(len(img)), "image_sha256": shaHex(img), "regions": regionNames(hit),
+		res := map[string]any{"address": hex32(addr), "bytes": float64(len(img)), "image_sha256": shaHex(img), "regions": esp.RegionNames(hit),
 			"image_validated": im != nil}
 		if path != "" {
 			res["path"] = path
@@ -1038,8 +991,10 @@ func (d *device) flashErase(ctx context.Context, a map[string]any) (map[string]a
 	if mode == "chip" && !d.o.perm.chipErase {
 		return nil, denied("erasing the whole chip needs allow_chip_erase=true in the device configuration")
 	}
-	if err := tokenIs(a, "confirm", tok, "erase mode "+mode); err != nil {
-		return nil, err
+	if mode != "region" || a["confirm"] != tokEraseChip { // a region may turn out to be the whole flash
+		if err := tokenIs(a, "confirm", tok, "erase mode "+mode); err != nil {
+			return nil, err
+		}
 	}
 	var addr uint32
 	var n int
@@ -1088,11 +1043,21 @@ func (d *device) flashErase(ctx context.Context, a map[string]any) (map[string]a
 			}
 		case "chip":
 			addr, n = 0, d.size
+		case "region":
+			if n == d.size && !d.o.perm.chipErase {
+				return nil, denied("this region is the whole flash: erasing it needs allow_chip_erase=true in the device configuration")
+			}
+			if n == d.size {
+				tok = tokEraseChip
+			}
+			if err := tokenIs(a, "confirm", tok, fmt.Sprintf("erasing 0x%X+%d of %d bytes", addr, n, d.size)); err != nil {
+				return nil, err
+			}
 		}
 		if err := d.flashRange(addr, n); err != nil {
 			return nil, err
 		}
-		hit := overlapping(d.layout(), addr, n)
+		hit := esp.Overlap(d.layout(), addr, n)
 		if err := protectedGate(a, hit); err != nil {
 			return nil, err
 		}
@@ -1124,7 +1089,7 @@ func (d *device) flashErase(ctx context.Context, a map[string]any) (map[string]a
 			return nil, err
 		}
 		res := map[string]any{"mode": mode, "address": hex32(addr), "bytes": float64(n), "blank_verified": true, "backup": bk,
-			"regions": regionNames(hit), "seconds": time.Since(t0).Seconds(),
+			"regions": esp.RegionNames(hit), "seconds": time.Since(t0).Seconds(),
 			"note": "the chip stays in the loader; program an image or restore the backup before resetting"}
 		if label != "" {
 			res["partition"] = label
@@ -1231,7 +1196,7 @@ func (d *device) flashRestore(ctx context.Context, a map[string]any) (map[string
 		bk := map[string]any{"path": path, "sha256": m.SHA256, "mac": m.MAC}
 		// The layout that matters is the one being restored, and the one
 		// on the chip now: a sector protected in either needs the token.
-		parts, ptErr := esp.ParsePartitionTable(b[esp.PartitionTableOffset : esp.PartitionTableOffset+0xC00])
+		parts, ptErr := esp.ReadLayout(b[esp.PartitionTableOffset:esp.PartitionTableOffset+0xC00], len(b))
 		addr, n, what, err := restoreRange(a, b, parts, ptErr)
 		if err != nil {
 			return nil, err
@@ -1243,8 +1208,8 @@ func (d *device) flashRestore(ctx context.Context, a map[string]any) (map[string
 		}
 		res := map[string]any{"backup": bk, "restores": what, "address": hex32(addr), "bytes": float64(n), "warning": nvsWarn}
 		p.report(res)
-		hit := p.sectorsTouched(append(regions(len(b), parts, ptErr), d.layout()...))
-		res["regions_changed"] = regionNames(hit)
+		hit := p.sectorsTouched(append(esp.Regions(len(b), parts, ptErr), d.layout()...))
+		res["regions_changed"] = esp.RegionNames(hit)
 		if dry {
 			res["dry_run"], res["note"] = true, dryNote
 			need := "allow_flash, confirm=" + tokRestore

@@ -492,8 +492,30 @@ func TestChipEraseNeedsStrongerPermission(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.fail(t, codes.PermissionDenied, "allow_chip_erase", "FlashProgramming", "erase", map[string]any{"mode": "chip", "confirm": "erase-entire-chip", "backup": f.backup, "confirm_protected": "modify-protected-region"})
+	whole := map[string]any{"mode": "region", "address": 0.0, "length": float64(len(f.fl.Mem)), "confirm": "erase-entire-chip", "backup": f.backup, "confirm_protected": "modify-protected-region"}
+	f.fail(t, codes.PermissionDenied, "allow_chip_erase", "FlashProgramming", "erase", whole)
+	if err := f.OpenDevice(context.Background(), wantID, map[string]any{"allow_flash": true, "allow_erase": true, "allow_chip_erase": true}); err != nil {
+		t.Fatal(err)
+	}
+	whole["confirm"] = "erase-flash-region"
+	f.fail(t, codes.PermissionDenied, "erase-entire-chip", "FlashProgramming", "erase", whole)
 	if f.fl.Erases != 0 {
 		t.Fatal("chip erase ran")
+	}
+}
+
+func TestUnknownLayoutIsProtected(t *testing.T) {
+	f := newFlash(t)
+	img := f.image(t, "a.bin", appImageFor(esp.ChipIDESP32C6, 0x33))
+	prog := func(addr float64) map[string]any {
+		return map[string]any{"path": img, "address": addr, "confirm": "program-flash", "backup": f.backup, "reset": "none"}
+	}
+	f.fail(t, codes.PermissionDenied, "outside every partition", "FlashProgramming", "program", prog(0x12000))
+	f.fail(t, codes.InvalidArgument, "flash regions", "FlashProgramming", "program", prog(0x1FFF0))
+	f.fl.Mem[0x8000+2] ^= 0xFF // the table's MD5 does not match any more
+	f.fail(t, codes.PermissionDenied, "layout unknown", "FlashProgramming", "program", prog(0x20000))
+	if f.fl.Erases+f.fl.Programs != 0 {
+		t.Fatal("flash changed")
 	}
 }
 

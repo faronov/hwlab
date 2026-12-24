@@ -135,6 +135,12 @@ func (x *xtTarget) idcode(s *session) uint32 {
 	return 0
 }
 
+// silent keeps an error for errors.Is without repeating its text.
+type silent struct{ err error }
+
+func (silent) Error() string   { return "" }
+func (s silent) Unwrap() error { return s.err }
+
 // examine powers up the debug domain of core i once per session.
 func (x *xtTarget) examine(ctx context.Context, i int) error {
 	if x.examined[i] != nil {
@@ -143,9 +149,9 @@ func (x *xtTarget) examine(ctx context.Context, i int) error {
 	in, err := x.cores[i].Examine(ctx)
 	if err != nil {
 		if errors.Is(err, xtensa.ErrNoDebugModule) {
-			return status.Errorf(codes.FailedPrecondition,
+			return fmt.Errorf("%w%w", status.Errorf(codes.FailedPrecondition,
 				"core %d has no active debug module (OCDID 0x%08x, PWRSTAT 0x%02x): it is held in reset or powered down (an ESP32-S3 in ROM download mode keeps core 1, the APP_CPU, in reset)",
-				i, in.OCDID, in.PwrStat)
+				i, in.OCDID, in.PwrStat), silent{err})
 		}
 		return err
 	}

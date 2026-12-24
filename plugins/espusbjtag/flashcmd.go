@@ -14,6 +14,7 @@ import (
 	"github.com/faronov/hwlab/internal/progarg"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -152,7 +153,9 @@ func (s *session) flashPrepare(ctx context.Context, fc *flashCtx, modify bool, f
 		if tb, err = fc.f.Read(ctx, esp.PartitionTableOffset, 0xC00); err != nil {
 			return err
 		}
-		fc.parts, fc.tabErr = esp.ParsePartitionTable(tb)
+		fc.parts, fc.tabErr = esp.ReadLayout(tb, fc.info.SizeBytes)
+	} else {
+		fc.tabErr = errors.New("flash smaller than the partition table offset")
 	}
 	return fn(fc)
 }
@@ -214,31 +217,22 @@ func (fc *flashCtx) partitionByLabel(label string) (esp.Partition, bool) {
 	return esp.Partition{}, false
 }
 
-func (fc *flashCtx) touched(addr uint32, n int) []esp.Partition {
-	return esp.Overlap(fc.parts, addr, n)
-}
-
-// regionsTouched names every distinct flash region the range overlaps: the
-// bootloader slot, the partition table and each partition.
-func (fc *flashCtx) regionsTouched(addr uint32, n int) []string {
-	var l []string
-	for _, r := range esp.OverlapRanges(esp.ProtectedRanges(fc.parts), addr, n) {
-		l = append(l, r.Name)
-	}
-	for _, p := range fc.touched(addr, n) {
-		if !p.Protected() {
-			l = append(l, "partition "+p.Label+" ("+p.Kind()+")")
+// layout maps the flash. The OTA selection data is not per-device data: over
+// USB-JTAG it needs no extra confirmation.
+func (fc *flashCtx) layout() []esp.Region {
+	rs := esp.Regions(fc.info.SizeBytes, fc.parts, fc.tabErr)
+	for _, p := range fc.parts {
+		for i := range rs {
+			if p.Type == 0x01 && p.Subtype == 0x00 && rs[i].Addr == p.Offset && len(rs) > 1 {
+				rs[i].Protected = false
+			}
 		}
 	}
-	return l
+	return rs
 }
 
-func rangeNames(rs []esp.Range) string {
-	var n []string
-	for _, r := range rs {
-		n = append(n, fmt.Sprintf("%s [0x%x, +0x%x)", r.Name, r.Addr, r.Size))
-	}
-	return strings.Join(n, "; ")
+func protected(rs []esp.Region) []esp.Region {
+	return slices.DeleteFunc(slices.Clone(rs), func(r esp.Region) bool { return !r.Protected })
 }
 
 // ---- permission and confirmation gates ----
@@ -266,13 +260,13 @@ func tokenIs(args map[string]any, key, want, why string) error {
 
 // protectedGate refuses a modification that overlaps protected ranges unless
 // confirm_protected carries the token.
-func (fc *flashCtx) protectedGate(args map[string]any, addr uint32, n int) ([]esp.Range, error) {
-	hit := esp.OverlapRanges(esp.ProtectedRanges(fc.parts), addr, n)
+func (fc *flashCtx) protectedGate(args map[string]any, addr uint32, n int) ([]esp.Region, error) {
+	hit := protected(esp.Overlap(fc.layout(), addr, n))
 	if len(hit) == 0 {
 		return nil, nil
 	}
 	if got, _ := strArg(args, "confirm_protected"); got != tokProtected {
-		return hit, denied("the range overlaps protected flash: %s. These hold the bootloader, the partition table or per-device data that cannot be regenerated; to modify them anyway pass confirm_protected=%q", rangeNames(hit), tokProtected)
+		return hit, denied("the range overlaps protected flash: %s. These hold the bootloader, the partition table or per-device data that cannot be regenerated; to modify them anyway pass confirm_protected=%q", esp.RegionNames(hit), tokProtected)
 	}
 	return hit, nil
 }
@@ -425,7 +419,7 @@ func (s *session) flashInfo(ctx context.Context, args map[string]any) (map[strin
 			if err != nil {
 				return err
 			}
-			m["kind"], m["protected"] = p.Kind(), p.Protected()
+			m["kind"], m["protected"] = p.Kind(), len(protected(esp.Overlap(fc.layout(), p.Offset, 1))) > 0
 			ps = append(ps, m)
 		}
 		if ps == nil {
@@ -436,7 +430,7 @@ func (s *session) flashInfo(ctx context.Context, args map[string]any) (map[strin
 			res["partition_table_note"] = fc.tabErr.Error()
 		}
 		var pr []any
-		for _, r := range esp.ProtectedRanges(fc.parts) {
+		for _, r := range protected(fc.layout()) {
 			pr = append(pr, map[string]any{"name": r.Name, "address": fmt.Sprintf("0x%x", r.Addr), "size": float64(r.Size)})
 		}
 		res["protected_ranges"] = pr
@@ -655,8 +649,10 @@ func (s *session) flashErase(ctx context.Context, args map[string]any) (map[stri
 	if mode == "chip" && !s.o.perm.chipErase {
 		return nil, denied("erasing the entire chip needs allow_chip_erase=true in the device configuration (a stronger permission than allow_erase)")
 	}
-	if err := tokenIs(args, "confirm", tok, "this erase mode needs its confirmation token"); err != nil {
-		return nil, err
+	if mode != "region" || args["confirm"] != tokEraseChip { // a region may turn out to be the whole flash
+		if err := tokenIs(args, "confirm", tok, "this erase mode needs its confirmation token"); err != nil {
+			return nil, err
+		}
 	}
 	var addr uint32
 	var n int
@@ -700,6 +696,16 @@ func (s *session) flashErase(ctx context.Context, args map[string]any) (map[stri
 			addr, n = p.Offset, int(p.Size)
 		case "chip":
 			addr, n = 0, fc.info.SizeBytes
+		case "region":
+			if n == fc.info.SizeBytes && !s.o.perm.chipErase {
+				return denied("this region is the whole flash: erasing it needs allow_chip_erase=true in the device configuration")
+			}
+			if n == fc.info.SizeBytes {
+				tok = tokEraseChip
+			}
+			if err := tokenIs(args, "confirm", tok, fmt.Sprintf("erasing 0x%x+%d of %d bytes", addr, n, fc.info.SizeBytes)); err != nil {
+				return err
+			}
 		}
 		if err := fc.f.CheckRange(addr, n); err != nil {
 			return err
@@ -820,8 +826,8 @@ func (s *session) flashProgram(ctx context.Context, args map[string]any) (map[st
 		if err := fc.f.CheckRange(addr, len(data)); err != nil {
 			return err
 		}
-		if l := fc.regionsTouched(addr, len(data)); len(l) > 1 {
-			return status.Errorf(codes.InvalidArgument, "the data spans %d flash regions (%s): program one region at a time", len(l), strings.Join(l, ", "))
+		if l := esp.Overlap(fc.layout(), addr, len(data)); len(l) > 1 {
+			return status.Errorf(codes.InvalidArgument, "the data spans %d flash regions (%s): program one region at a time", len(l), esp.RegionNames(l))
 		}
 		hit, err := fc.protectedGate(args, addr, len(data))
 		if err != nil {

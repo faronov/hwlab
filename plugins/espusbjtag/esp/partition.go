@@ -2,10 +2,12 @@ package esp
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/md5" //nolint:gosec // the partition table format defines an MD5 checksum entry
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -48,13 +50,6 @@ func (p Partition) Kind() string {
 		return "bootloader-or-pt"
 	}
 	return fmt.Sprintf("0x%02x/0x%02x", p.Type, p.Subtype)
-}
-
-// Protected reports a partition that can hold per-device data (settings, keys,
-// RF calibration, network state, user files) which reflashing cannot
-// regenerate. Every data partition except OTA selection data is protected.
-func (p Partition) Protected() bool {
-	return p.Type == 0x01 && p.Subtype != 0x00
 }
 
 var ErrPartitionTable = errors.New("partition table")
@@ -123,48 +118,91 @@ func BuildPartitionTable(ps []Partition) []byte {
 	return b
 }
 
-// Overlap returns the partitions intersecting [addr, addr+n).
-func Overlap(ps []Partition, addr uint32, n int) []Partition {
-	var out []Partition
-	end := uint64(addr) + uint64(n)
-	for _, p := range ps {
-		if uint64(p.Offset) < end && uint64(addr) < uint64(p.Offset)+uint64(p.Size) {
-			out = append(out, p)
+// ReadLayout parses the partition table and checks it against the flash: like
+// ESP-IDF's own tool it refuses partitions that overlap, are empty, reach
+// into the bootloader slot or the table, or end behind the flash. The
+// partitions are returned with such an error too, to be shown.
+func ReadLayout(table []byte, size int) ([]Partition, error) {
+	ps, err := ParsePartitionTable(table)
+	if err != nil {
+		return ps, err
+	}
+	sorted := slices.Clone(ps)
+	slices.SortStableFunc(sorted, func(a, b Partition) int { return cmp.Compare(a.Offset, b.Offset) })
+	end, before := uint64(PartitionTableOffset+SectorSize), "the partition table"
+	for _, p := range sorted {
+		if p.fixed() {
+			continue
+		}
+		switch pe := uint64(p.Offset) + uint64(p.Size); {
+		case p.Size == 0:
+			return ps, fmt.Errorf("%w: partition %q is empty", ErrPartitionTable, p.Label)
+		case uint64(p.Offset) < end:
+			return ps, fmt.Errorf("%w: partition %q at 0x%X overlaps %s", ErrPartitionTable, p.Label, p.Offset, before)
+		case pe > uint64(size):
+			return ps, fmt.Errorf("%w: partition %q ends at 0x%X, behind the %d-byte flash", ErrPartitionTable, p.Label, pe, size)
+		default:
+			end, before = pe, fmt.Sprintf("partition %q", p.Label)
 		}
 	}
-	return out
+	return ps, nil
 }
 
-// Range is a named flash byte range.
-type Range struct {
-	Name string `json:"name"`
-	Addr uint32 `json:"address"`
-	Size uint32 `json:"size"`
+// fixed reports an entry that only names the bootloader slot or the table
+// itself (type 0x02 of ESP-IDF 5.4 and later).
+func (p Partition) fixed() bool {
+	return p.Type == 0x02 && uint64(p.Offset)+uint64(p.Size) <= PartitionTableOffset+SectorSize
 }
 
-// BootloaderEnd is the end of the second-stage bootloader slot of the
-// ESP-IDF layout (the partition table follows at PartitionTableOffset).
-const BootloaderEnd = PartitionTableOffset
+// Region is a named flash range. A protected one is only changed with an
+// explicit confirmation.
+type Region struct {
+	Name      string `json:"name"`
+	Addr      uint32 `json:"address"`
+	Size      uint32 `json:"size"`
+	Protected bool   `json:"protected"`
+	App       bool   `json:"app,omitempty"`
+}
 
-// ProtectedRanges lists the flash ranges that a routine write must never
-// touch silently: the bootloader slot, the partition table sector and every
-// protected partition. Changing them needs an extra explicit confirmation.
-func ProtectedRanges(ps []Partition) []Range {
-	rs := []Range{
-		{"bootloader slot", 0, BootloaderEnd},
-		{"partition table", PartitionTableOffset, SectorSize},
+// Regions maps the whole flash, without gaps. The bootloader slot, the
+// partition table and every partition that is not an application are
+// protected (settings, keys, RF calibration, network state, custom data), and
+// so is what no partition describes. Without a valid table all of the flash
+// is one protected region.
+func Regions(size int, ps []Partition, err error) []Region {
+	if err != nil || len(ps) == 0 {
+		return []Region{{Name: "whole flash (no valid partition table at 0x8000: layout unknown)", Size: uint32(size), Protected: true}}
+	}
+	rs := []Region{
+		{Name: "bootloader slot", Size: BootloaderEnd, Protected: true},
+		{Name: "partition table", Addr: PartitionTableOffset, Size: SectorSize, Protected: true},
 	}
 	for _, p := range ps {
-		if p.Protected() {
-			rs = append(rs, Range{"partition " + p.Label + " (" + p.Kind() + ")", p.Offset, p.Size})
+		if app := p.Type == 0x00; !p.fixed() {
+			rs = append(rs, Region{Name: "partition " + p.Label + " (" + p.Kind() + ")", Addr: p.Offset, Size: p.Size, Protected: !app, App: app})
 		}
+	}
+	slices.SortStableFunc(rs, func(a, b Region) int { return cmp.Compare(a.Addr, b.Addr) })
+	at := uint32(0)
+	for _, r := range slices.Clone(rs) {
+		if r.Addr > at {
+			rs = append(rs, gap(at, r.Addr))
+		}
+		at = r.Addr + r.Size
+	}
+	if uint32(size) > at {
+		rs = append(rs, gap(at, uint32(size)))
 	}
 	return rs
 }
 
-// OverlapRanges returns the ranges intersecting [addr, addr+n).
-func OverlapRanges(rs []Range, addr uint32, n int) []Range {
-	var out []Range
+func gap(from, to uint32) Region {
+	return Region{Name: "flash outside every partition", Addr: from, Size: to - from, Protected: true}
+}
+
+// Overlap returns the regions intersecting [addr, addr+n).
+func Overlap(rs []Region, addr uint32, n int) []Region {
+	var out []Region
 	end := uint64(addr) + uint64(n)
 	for _, r := range rs {
 		if uint64(r.Addr) < end && uint64(addr) < uint64(r.Addr)+uint64(r.Size) {
@@ -173,3 +211,16 @@ func OverlapRanges(rs []Range, addr uint32, n int) []Range {
 	}
 	return out
 }
+
+// RegionNames lists regions for a message.
+func RegionNames(rs []Region) string {
+	var l []string
+	for _, r := range rs {
+		l = append(l, fmt.Sprintf("%s [0x%X, +0x%X)", r.Name, r.Addr, r.Size))
+	}
+	return strings.Join(l, "; ")
+}
+
+// BootloaderEnd is the end of the second-stage bootloader slot of the
+// ESP-IDF layout (the partition table follows at PartitionTableOffset).
+const BootloaderEnd = PartitionTableOffset

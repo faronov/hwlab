@@ -62,7 +62,8 @@ a cross-check.
   A sector whose content is identical is skipped.
 * Bootloader slot, partition table and data partitions are protected and need
   `confirm_protected=modify-protected-region`. A program may touch exactly one
-  region. Data that is not an ESP image (no 0xE9 magic) needs `raw=true`.
+  region. So is flash outside every partition, and all of it without a valid
+  table. Data that is not an ESP image (no 0xE9 magic) needs `raw=true`.
 * eFuses are only read (security flags); no eFuse write exists in the code.
 * The generic `target erase` does not erase this device: only the ESP-specific
   methods with the above gates can.

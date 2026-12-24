@@ -469,14 +469,8 @@ func TestPartitionTable(t *testing.T) {
 	b := esp.BuildPartitionTable(ps)
 	b = append(b, bytes.Repeat([]byte{0xFF}, 0xC00-len(b))...)
 	got, err := esp.ParsePartitionTable(b)
-	if err != nil || len(got) != 4 || got[2].Kind() != "app/factory" || !got[0].Protected() || !got[1].Protected() || got[2].Protected() || got[3].Protected() {
+	if err != nil || len(got) != 4 || got[2].Kind() != "app/factory" {
 		t.Fatalf("%+v %v", got, err)
-	}
-	if o := esp.Overlap(got, 0x9FFF, 2); len(o) != 1 || o[0].Label != "nvs" {
-		t.Fatalf("%+v", o)
-	}
-	if o := esp.Overlap(got, 0x8000, 0x1000); len(o) != 0 {
-		t.Fatalf("%+v", o)
 	}
 	b[40] ^= 1 // inside the second entry: the MD5 entry must catch it
 	if _, err := esp.ParsePartitionTable(b); err == nil {
@@ -557,4 +551,53 @@ func FuzzParseImage(f *testing.F) {
 			t.Fatalf("%+v for %d bytes", im, len(b))
 		}
 	})
+}
+
+// What the table does not describe is protected, and a table that cannot be
+// right describes nothing.
+func TestRegionsCoverTheWholeFlash(t *testing.T) {
+	const size = 1 << 20
+	table := func(ps ...esp.Partition) []byte {
+		b := esp.BuildPartitionTable(ps)
+		return append(b, bytes.Repeat([]byte{0xFF}, 0xC00-len(b))...)
+	}
+	nvs := esp.Partition{Label: "nvs", Type: 1, Subtype: 2, Offset: 0x9000, Size: 0x6000}
+	app := esp.Partition{Label: "app", Offset: 0x10000, Size: 0x80000}
+	slot := esp.Partition{Label: "boot", Type: 2, Offset: 0, Size: 0x8000}
+	ps, err := esp.ReadLayout(table(app, slot, nvs), size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs := esp.Regions(size, ps, err)
+	var open uint32
+	for a := uint32(0); a < size; a += 0x1000 {
+		hit := esp.Overlap(rs, a, 0x1000)
+		if len(hit) != 1 {
+			t.Fatalf("0x%X is in %d regions: %s", a, len(hit), esp.RegionNames(hit))
+		}
+		if !hit[0].Protected {
+			open += 0x1000
+		}
+	}
+	if open != app.Size {
+		t.Fatalf("0x%X bytes are not protected, want the 0x%X of the application", open, app.Size)
+	}
+	if hit := esp.Overlap(rs, 0x8F000, 0x2000); len(hit) != 2 || !hit[1].Protected {
+		t.Fatalf("an image running out of its partition: %s", esp.RegionNames(hit))
+	}
+	for name, p := range map[string]esp.Partition{
+		"overlaps":           {Label: "x", Type: 1, Offset: 0xE000, Size: 0x2000},
+		"behind the flash":   {Label: "x", Offset: 0x90000, Size: size},
+		"wraps":              {Label: "x", Offset: 0xFFFFF000, Size: 0x2000},
+		"empty":              {Label: "x", Offset: 0x90000},
+		"in the bootloader":  {Label: "x", Offset: 0x1000, Size: 0x1000},
+		"over the table":     {Label: "x", Type: 2, Offset: 0x7000, Size: 0x3000},
+		"the same twice":     nvs,
+		"around another one": {Label: "x", Offset: 0x9000, Size: 0x90000},
+	} {
+		ps, err := esp.ReadLayout(table(nvs, app, p), size)
+		if rs := esp.Regions(size, ps, err); err == nil || len(ps) != 3 || len(rs) != 1 || !rs[0].Protected || rs[0].Size != size {
+			t.Errorf("%s: %v, %s", name, err, esp.RegionNames(rs))
+		}
+	}
 }
