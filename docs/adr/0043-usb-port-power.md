@@ -78,7 +78,12 @@ power-cycle`). `device` names any registered device. The core:
 
 **Rail state.** A hub reports the state of its port switch, not VBUS. Every
 result says `rail_state: unverified` (ADR 0033): a hub that declares
-per-port switching but does not cut VBUS looks the same.
+per-port switching but does not cut VBUS looks the same. Hubs that were seen to
+do that are in a table by vid:pid (`plugins/usbhub/known.go`,
+[hardware](../hardware.md#usb-hub-port-power-usbhub)): their `power_cut` and
+`rail_state` are `known_not_cut`, and a cycle is refused unless
+`reenumerate_only=true` says that a new enumeration is all that is wanted. A
+silent "power cycle" that leaves the target running is worse than a refusal.
 
 **Licensing.** uhubctl (GPL-2.0) is run as a separate program; no code is
 copied or linked. Its documented status output is parsed.

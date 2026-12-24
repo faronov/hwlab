@@ -11,6 +11,7 @@
 package usbhubplugin
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -133,7 +134,8 @@ func spec(d pluginv1.Danger, name, desc, schema string) *pluginv1.MethodSpec {
 const portProps = `"port":{"type":"number","description":"hub port number (1..ports)"},` +
 	`"expect_usb":{"type":"string","description":"vid:pid the device on the port must have"},` +
 	`"expect_serial":{"type":"string","description":"USB serial the device on the port must have"},` +
-	`"allow_disconnected":{"type":"boolean","description":"permit a port with no enumerated device (its identity cannot be checked)"}`
+	`"allow_disconnected":{"type":"boolean","description":"permit a port with no enumerated device (its identity cannot be checked)"},` +
+	`"` + argReenumerateOnly + `":{"type":"boolean","description":"accept a hub that is known to keep 5 V on: the device only enumerates again, it is not power-cycled"}`
 
 // Info implements pluginsdk.Plugin.
 func (p *Plugin) Info() *pluginv1.PluginInfo {
@@ -147,7 +149,7 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 				`{"type":"object","properties":{"port":{"type":"number"}}}`),
 			spec(safe, "plan", "what power_cycle of port would do and whether it would be refused: hub switching mode, USB 3 companion hub, the device(s) on the port and the expected identity. Switches nothing",
 				`{"type":"object","required":["port"],"properties":{`+portProps+`}}`),
-			spec(confirm, "power_cycle", "switch one hub port off for off_ms (default 3000, 500..30000) and on again (uhubctl -a off/on; the same port of the hub's USB 3 companion follows), then wait up to settle_ms (default 10000) for the device to enumerate again. Refused unless the hub declares per-port power switching (ppps), exactly one USB device is on the port (no hub below it) and it matches expect_usb/expect_serial. Needs config "+keyAllow+"=true and confirm=\""+tokCycle+"\", and runs only through the core operation usb-power-cycle (target_op), which checks every registered device on the port first: a direct call is refused. The rail is not measured: the result says rail_state=unverified. Journaled to $HWLAB_HOME/artifacts/usbhub/journal.jsonl before and after",
+			spec(confirm, "power_cycle", "switch one hub port off for off_ms (default 3000, 500..30000) and on again (uhubctl -a off/on; the same port of the hub's USB 3 companion follows), then wait up to settle_ms (default 10000) for the device to enumerate again. Refused unless the hub declares per-port power switching (ppps), exactly one USB device is on the port (no hub below it) and it matches expect_usb/expect_serial. Needs config "+keyAllow+"=true and confirm=\""+tokCycle+"\", and runs only through the core operation usb-power-cycle (target_op), which checks every registered device on the port first: a direct call is refused. The rail is not measured: rail_state is unverified, or known_not_cut for a hub that is known to keep 5 V on, which is refused unless reenumerate_only=true. Journaled to $HWLAB_HOME/artifacts/usbhub/journal.jsonl before and after",
 				`{"type":"object","required":["port","confirm"],"properties":{`+portProps+`,"off_ms":{"type":"number"},"settle_ms":{"type":"number"},"confirm":{"type":"string","enum":["`+tokCycle+`"]}}}`),
 		},
 	}
@@ -460,6 +462,8 @@ type plan struct {
 	serial   string
 	refusals []string
 	result   map[string]any
+	rail     string // rail_state and rail_note of a cycle
+	railNote string
 }
 
 func (p *Plugin) plan(ctx context.Context, loc string, args map[string]any) (*plan, error) {
@@ -482,6 +486,10 @@ func (p *Plugin) plan(ctx context.Context, loc string, args map[string]any) (*pl
 	if err != nil {
 		return nil, err
 	}
+	reenum, err := boolArg(args, argReenumerateOnly)
+	if err != nil {
+		return nil, err
+	}
 	hubs, err := p.hubs(ctx, loc)
 	if err != nil {
 		return nil, err
@@ -500,6 +508,10 @@ func (p *Plugin) plan(ctx context.Context, loc string, args map[string]any) (*pl
 	var refuse []string
 	if !h.PerPort() {
 		refuse = append(refuse, fmt.Sprintf("hub %s declares %q power switching, not per-port (ppps): switching port %d would switch the other ports with it, or nothing", loc, h.Switching, port))
+	}
+	pl.rail, pl.railNote = powerCut(hubs)
+	if pl.rail == railKept && !reenum {
+		refuse = append(refuse, pl.railNote+fmt.Sprintf(" (%s=true switches the port anyway, for a new USB enumeration only)", argReenumerateOnly))
 	}
 	if pt.DeviceIsHub() || len(on) > 1 {
 		refuse = append(refuse, fmt.Sprintf("port %d carries %d USB devices (a hub below it): power-cycling it would cut all of them", port, max(len(on), 2)))
@@ -541,7 +553,10 @@ func (p *Plugin) plan(ctx context.Context, loc string, args map[string]any) (*pl
 		r[i] = s
 	}
 	pl.result = map[string]any{"hub": hubView(h, comp), "port": portView(h, pt, phys), "refusals": r, "switchable": len(refuse) == 0,
-		"rail_readback": "none (" + railNote + ")"}
+		"rail_readback": "none (" + railNote + ")", "power_cut": pl.rail, "power_cut_note": pl.railNote}
+	if since := unfinishedCycle(pl.portLoc); since != "" && !pt.Powered() {
+		pl.result["unfinished_cycle"] = fmt.Sprintf("the port is off since a power cycle of %s that did not end (crash or kill); a new power cycle or `uhubctl -l %s -p %d -a on` switches it on", since, loc, port)
+	}
 	return pl, nil
 }
 
@@ -630,6 +645,10 @@ func (p *Plugin) powerCycle(ctx context.Context, loc string, allow bool, args ma
 			if pl.vidpid != "" && !strings.EqualFold(fmt.Sprintf("%04x:%04x", d.VID, d.PID), pl.vidpid) {
 				continue
 			}
+			if pl.serial != "" && d.Serial != "" && NormalizeSerial(d.Serial) != NormalizeSerial(pl.serial) {
+				res["other_device"] = fmt.Sprintf("USB serial %q enumerated on the port, not %q", d.Serial, pl.serial)
+				continue
+			}
 			// The same entry (bus address, IORegistry id) is the old
 			// enumeration still listed, not the device coming back.
 			if b := pl.before; b == nil || d.Address != b.Address || d.RegistryID != b.RegistryID {
@@ -645,7 +664,7 @@ func (p *Plugin) powerCycle(ctx context.Context, loc string, allow bool, args ma
 	if back {
 		res["reenumerated_after_ms"] = float64(time.Since(tOn) / time.Millisecond)
 	}
-	res["rail_state"], res["rail_note"] = "unverified", railNote
+	res["rail_state"], res["rail_note"] = pl.rail, pl.railNote
 	extra := map[string]any{"device_left_bus": left >= 0, "reenumerated": back}
 	for k, v := range extra {
 		rec[k] = v
@@ -690,6 +709,31 @@ func reportedPower(out, loc string, port int) (powered, known bool) {
 		}
 	}
 	return powered, known
+}
+
+// unfinishedCycle returns the time of the last power cycle of the port when the
+// journal has its start but not its end.
+func unfinishedCycle(portLoc string) string {
+	b, err := os.ReadFile(journalPath())
+	if err != nil {
+		return ""
+	}
+	since := ""
+	for _, line := range bytes.Split(b, []byte("\n")) {
+		var r struct {
+			Port  string `json:"port_location"`
+			Phase string `json:"phase"`
+			UTC   string `json:"utc"`
+		}
+		if json.Unmarshal(line, &r) != nil || r.Port != portLoc {
+			continue
+		}
+		since = ""
+		if r.Phase == "start" {
+			since = r.UTC
+		}
+	}
+	return since
 }
 
 func (p *Plugin) journal(rec map[string]any, phase string, opErr error) error {

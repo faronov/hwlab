@@ -473,7 +473,7 @@ func (a *App) usbPowerCycle(ctx context.Context, req TargetRequest) (*TargetResu
 			return res, apperr.Newf(apperr.Unsupported, "plugin %q does not support %s.power_cycle", pp.hub.PluginID, pluginv1.CapPowerSwitch)
 		}
 		planArgs := map[string]any{"port": args["port"]}
-		for _, k := range []string{"expect_usb", "expect_serial", "allow_disconnected"} {
+		for _, k := range []string{"expect_usb", "expect_serial", "allow_disconnected", "reenumerate_only"} {
 			if v, ok := args[k]; ok {
 				planArgs[k] = v
 			}

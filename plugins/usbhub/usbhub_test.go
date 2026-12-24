@@ -34,6 +34,8 @@ type simHub struct {
 	usb3    bool // a device sits on the USB 3 side of port 2
 	unseen  bool // the USB scan does not list the device on port 2
 	mute    bool // "on" succeeds without a status
+	other   bool // another device is on the port after the cycle
+	hubID   string
 }
 
 func (s *simHub) listing(loc string) string {
@@ -46,10 +48,15 @@ func (s *simHub) listing(loc string) string {
 		ss = "  Port 2: 0203 power 5gbps U0 enable connect [174c:55aa]\n"
 	}
 	blocks := map[string]string{
-		"0-2.4":   "Current status for hub 0-2.4 [0bda:0411, USB 3.20, 4 ports, ppps]\n" + ss,
-		"3-1.4":   "Current status for hub 3-1.4 [0bda:5411, USB 2.10, 4 ports, ppps]\n  Port 1: 0103 power enable connect [10c4:ea60]\n" + p2 + "  Port 3: 0100 power\n  Port 4: 0503 power highspeed enable connect [0bda:5411, USB 2.10, 4 ports, ppps]\n",
-		"3-1.4.4": "Current status for hub 3-1.4.4 [0bda:5411, USB 2.10, 4 ports, ppps]\n  Port 1: 0103 power enable connect [1a86:7523]\n",
+		"0-2.4":   "Current status for hub 0-2.4 [05e3:0626, USB 3.20, 4 ports, ppps]\n" + ss,
+		"3-1.4":   "Current status for hub 3-1.4 [05e3:0610, USB 2.10, 4 ports, ppps]\n  Port 1: 0103 power enable connect [10c4:ea60]\n" + p2 + "  Port 3: 0100 power\n  Port 4: 0503 power highspeed enable connect [05e3:0610, USB 2.10, 4 ports, ppps]\n",
+		"3-1.4.4": "Current status for hub 3-1.4.4 [05e3:0610, USB 2.10, 4 ports, ppps]\n  Port 1: 0103 power enable connect [1a86:7523]\n",
 		"3-2":     "Current status for hub 3-2 [05e3:0608, USB 2.00, 4 ports, ganged]\n  Port 1: 0103 power enable connect [1915:154b]\n",
+	}
+	if s.hubID != "" {
+		for k, v := range blocks {
+			blocks[k] = strings.Replace(v, "[05e3:0610", "["+s.hubID, 1)
+		}
 	}
 	switch loc {
 	case "":
@@ -102,9 +109,9 @@ func (s *simHub) scan() []usb.Device {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ds := []usb.Device{
-		{SysName: "3-1.4", VID: 0x0bda, PID: 0x5411, Product: "USB2.1 Hub"},
+		{SysName: "3-1.4", VID: 0x05e3, PID: 0x0610, Product: "USB2.1 Hub"},
 		{SysName: "3-1.4.1", VID: 0x10c4, PID: 0xea60, Serial: "0001"},
-		{SysName: "3-1.4.4", VID: 0x0bda, PID: 0x5411},
+		{SysName: "3-1.4.4", VID: 0x05e3, PID: 0x0610},
 		{SysName: "3-1.4.4.1", VID: 0x1a86, PID: 0x7523},
 		{SysName: "3-2", VID: 0x05e3, PID: 0x0608},
 		{SysName: "3-2.1", VID: 0x1915, PID: 0x154b},
@@ -117,7 +124,11 @@ func (s *simHub) scan() []usb.Device {
 		if s.stale {
 			addr = 10
 		}
-		ds = append(ds, usb.Device{SysName: "3-1.4.2", VID: 0x303a, PID: 0x1001, Serial: "AA:BB:CC:00:11:22", Address: addr})
+		serial := "AA:BB:CC:00:11:22"
+		if s.other && s.ons > 0 {
+			serial = "AA:BB:CC:00:11:33"
+		}
+		ds = append(ds, usb.Device{SysName: "3-1.4.2", VID: 0x303a, PID: 0x1001, Serial: serial, Address: addr})
 	}
 	return ds
 }
@@ -155,7 +166,7 @@ func TestListDevices(t *testing.T) {
 		}
 	}
 	pr := hub.GetProperties()
-	if hub == nil || pr["usb_hub_location"] != "3-1.4" || pr["per_port_power"] != "true" || pr["port2"] != "device 303a:1001" || pr["port4"] != "hub 0bda:5411" || pr["product"] != "USB2.1 Hub" ||
+	if hub == nil || pr["usb_hub_location"] != "3-1.4" || pr["per_port_power"] != "true" || pr["port2"] != "device 303a:1001" || pr["port4"] != "hub 05e3:0610" || pr["product"] != "USB2.1 Hub" ||
 		!pluginv1.HasCapability(hub.GetCapabilities(), pluginv1.CapPowerSwitch) {
 		t.Fatalf("%v", hub)
 	}
@@ -359,5 +370,61 @@ func TestCancelledCycleSwitchesOnBeforeTheRelease(t *testing.T) {
 	cancel()
 	if err := p.CloseDevice(context.Background(), "3-1.4"); err != nil || isOff() || time.Since(t0) > 10*time.Second {
 		t.Errorf("released after %s with the port off=%v: %v", time.Since(t0), isOff(), err)
+	}
+}
+
+// This hub says that the port is off and keeps 5 V on it. The cycle would be
+// taken for a cold start that never happened.
+func TestHubThatKeepsThePowerOn(t *testing.T) {
+	p, s := newSim(t)
+	s.hubID = "0bda:5411"
+	_ = p.OpenDevice(context.Background(), "3-1.4", map[string]any{keyAllow: true})
+	args := map[string]any{pluginv1.ArgCoreChecked: "usb-power-cycle", "port": 2.0, "off_ms": 500.0, "confirm": tokCycle}
+	_, err := call(p, "3-1.4", "power_cycle", args)
+	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "known to keep 5 V on") || s.ons != 0 {
+		t.Fatalf("%v", err)
+	}
+	pl, err := call(p, "3-1.4", "plan", map[string]any{"port": 2.0})
+	if err != nil || pl["power_cut"] != railKept || pl["switchable"] != false {
+		t.Errorf("plan: %v %v", pl, err)
+	}
+	args[argReenumerateOnly] = true
+	r, err := call(p, "3-1.4", "power_cycle", args)
+	if err != nil || r["rail_state"] != railKept || r["reenumerated"] != true || !strings.Contains(r["rail_note"].(string), "not its power") {
+		t.Errorf("%v %v", r, err)
+	}
+	// Nothing is known about any other hub, and that is what the result says.
+	p, _ = newSim(t)
+	if pl, err = call(p, "3-1.4", "plan", map[string]any{"port": 2.0}); err != nil || pl["power_cut"] != railUnverified || !strings.Contains(pl["power_cut_note"].(string), "not verified") {
+		t.Errorf("other hub: %v %v", pl, err)
+	}
+}
+
+func TestAnotherDeviceIsNotTheOneComingBack(t *testing.T) {
+	p, s := newSim(t)
+	s.other = true
+	_ = p.OpenDevice(context.Background(), "3-1.4", map[string]any{keyAllow: true})
+	r, err := call(p, "3-1.4", "power_cycle", map[string]any{pluginv1.ArgCoreChecked: "usb-power-cycle", "port": 2.0, "off_ms": 500.0, "settle_ms": 300.0, "confirm": tokCycle})
+	if err != nil || r["reenumerated"] != false || r["other_device"] == nil {
+		t.Errorf("%v %v", r, err)
+	}
+}
+
+// The plugin died while the port was off: the journal knows.
+func TestUnfinishedCycleIsReported(t *testing.T) {
+	p, s := newSim(t)
+	if err := p.journal(map[string]any{"port_location": "3-1.4.2"}, "start", nil); err != nil {
+		t.Fatal(err)
+	}
+	s.off[2] = true
+	pl, err := call(p, "3-1.4", "plan", map[string]any{"port": 2.0, "allow_disconnected": true})
+	if err != nil || pl["unfinished_cycle"] == nil {
+		t.Errorf("%v %v", pl, err)
+	}
+	if err := p.journal(map[string]any{"port_location": "3-1.4.2"}, "done", nil); err != nil {
+		t.Fatal(err)
+	}
+	if pl, err = call(p, "3-1.4", "plan", map[string]any{"port": 2.0, "allow_disconnected": true}); err != nil || pl["unfinished_cycle"] != nil {
+		t.Errorf("after its end: %v %v", pl, err)
 	}
 }

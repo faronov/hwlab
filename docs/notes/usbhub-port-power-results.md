@@ -45,5 +45,11 @@ The chip did not recover: no console output after the cycle, no SYNC to the
 USB-Serial/JTAG download sequence sent about 0.4 s after re-enumeration, and
 the USB JTAG chain read stuck-low (no TAP). Either the firmware disables the
 USB-Serial/JTAG functions immediately after boot, or the hub does not cut
-VBUS on this port. The rail was not measured; `rail_state` stays
-`unverified`.
+VBUS on this port. The rail was not measured.
+
+## Later: this hub does not cut VBUS
+
+With both halves of the hub off for 20 s (both reported off), the RAM of a target
+on the port kept its content. So the port lost its data lines and not its 5 V,
+and the cycles above were no cold start. hwlab has this hub in its table now and
+refuses a power cycle on it (`rail_state: known_not_cut`).
