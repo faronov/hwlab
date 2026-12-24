@@ -945,25 +945,20 @@ func TestInvokeDuringTriggerWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Let the capture reach the trigger wait.
-	time.Sleep(100 * time.Millisecond)
-	start := time.Now()
-	ictx, icancel := context.WithTimeout(context.Background(), time.Second)
+	// The capture waits for the trigger once it polls after arming.
+	armed := ":SINGle\n:TRIGger:STATus?"
+	if log := waitLog(t, f, armed); !strings.Contains(log, armed) {
+		t.Fatalf("the capture did not get to the trigger wait:\n%s", log)
+	}
+	// Far less than the trigger wait of 30 s, with room for a loaded host.
+	ictx, icancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer icancel()
 	if _, err := invokeCtx(t, ictx, p, id, pluginv1.CapSCPI, "command", map[string]any{"command": ":RUN"}); err != nil {
 		t.Fatalf("invoke during trigger wait: %v", err)
 	}
-	if d := time.Since(start); d > 500*time.Millisecond {
-		t.Fatalf("invoke took %v during trigger wait", d)
-	}
-	ran := false
-	for _, ln := range f.Log() {
-		if ln == ":RUN" {
-			ran = true
-		}
-	}
-	if !ran {
-		t.Fatal("invoke did not reach the instrument during the trigger wait")
+	// A command has no reply: it is sent before the fake has handled it.
+	if log := waitLog(t, f, "\n:RUN"); !strings.Contains(log, "\n:RUN") {
+		t.Fatalf("invoke did not reach the instrument during the trigger wait:\n%s", log)
 	}
 	cancel()
 	_ = c.Wait()
@@ -1129,6 +1124,7 @@ func TestCaptureCancelDuringTriggerWait(t *testing.T) {
 		t.Errorf("%d events after cancel", n)
 	}
 	// The scope must not go on waiting for a trigger nobody asks for any more.
+	waitLog(t, f, ":STOP")
 	if log := f.Log(); !strings.EqualFold(log[len(log)-1], ":STOP") {
 		t.Errorf("last command %q, want :STOP", log[len(log)-1])
 	}
