@@ -54,6 +54,8 @@ func targetCmd(g *globals) *cobra.Command {
 (DebugProbe, MemoryAccess, FlashProgramming): the same service the MCP tool
 target_op uses. Each command opens the device with --config, runs --pre calls,
 the operation, then --post calls (also after a failure), and closes the device.
+--pre and --post prepare and restore the target; they cannot erase or write
+flash: that is an operation of its own.
 
 A native CC-Debugger session needs, for example:
   --config access=reset-debug-session --config allow_target_reset=true \

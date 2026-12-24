@@ -158,7 +158,9 @@ capture is the exception, see
 breakpoints/watchpoints installed by a session are removed when it closes.
 For flows that need them armed, use `pre`/`post` (for example
 `pre=[set_watchpoint, resume]`, `op=wait-halt`, `post=[clear_watchpoint]`) or
-`breakpoint-set` with `run_wait_ms`. A second concurrent open of the same
+`breakpoint-set` with `run_wait_ms`. `pre` and `post` cannot erase or write
+flash: the plugin checks the image, backup and token of the operation only when
+it runs, which would be after the erase. A second concurrent open of the same
 probe returns `BUSY`; a vanished client releases the probe.
 
 `target_op` with `op=usb-power-cycle` is the exception that spans two

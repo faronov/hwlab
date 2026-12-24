@@ -123,3 +123,35 @@ func TestExampleStepArguments(t *testing.T) {
 		t.Errorf("only %d steps checked", checked)
 	}
 }
+
+// The plugin checks the image and the backup of the main operation when that
+// runs: a pre call must not have erased the chip by then, and a post call runs
+// also when the backup before it failed.
+func TestPreAndPostCallsCannotChangeFlash(t *testing.T) {
+	l := newLab(t)
+	token := `{"type":"object","properties":{"confirm":{"type":"string"}}}`
+	spec := func(c, m, schema string) *pluginv1.MethodSpec {
+		return &pluginv1.MethodSpec{Capability: c, Name: m, Danger: pluginv1.Danger_DANGER_CONFIRM, ArgsSchemaJson: schema}
+	}
+	const flash, debug = pluginv1.CapFlashProgramming, pluginv1.CapDebugProbe
+	l.s.info.Methods = append(l.s.info.Methods, spec(flash, "program", token), spec(flash, "backup", "{}"), spec(debug, "chip_erase", token), spec(debug, "enter_boot", token))
+	l.s.devs[1] = stubDevice("probe", debug, flash)
+	run := func(pre, post []TargetCall) error {
+		_, err := l.Target(context.Background(), TargetRequest{Plugin: "stub", Device: "probe", Op: "flash-program", Pre: pre, Post: post, Confirm: true})
+		return err
+	}
+	for _, c := range []TargetCall{{Capability: flash, Method: "program"}, {Capability: debug, Method: "chip_erase"}} {
+		for where, err := range map[string]error{"pre": run([]TargetCall{c}, nil), "post": run(nil, []TargetCall{c})} {
+			if code(err) != apperr.InvalidArgument {
+				t.Errorf("%s %s: %v", where, c.Method, err)
+			}
+		}
+	}
+	if len(l.s.opened) != 0 {
+		t.Fatal("a refused operation opened the device")
+	}
+	ok := []TargetCall{{Capability: debug, Method: "enter_boot"}, {Capability: flash, Method: "backup"}}
+	if err := run(ok, ok); err != nil {
+		t.Fatal(err)
+	}
+}

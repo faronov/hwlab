@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -93,7 +94,7 @@ type TargetCall struct {
 // TargetRequest runs one generic target operation inside an ephemeral device
 // session: the device is opened with Config, Pre calls run first, then the
 // operation, then Post calls (also after a failure, to restore the target),
-// and the device is closed again.
+// and the device is closed again. Pre and Post calls cannot change flash.
 type TargetRequest struct {
 	Plugin  string         `json:"plugin,omitempty"`
 	Device  string         `json:"device,omitempty"`
@@ -169,6 +170,17 @@ func (a *App) pickTarget(ctx context.Context, plug, dev, capName string) (device
 	return device.Device{}, apperr.Newf(apperr.Ambiguous, "%d devices have %s (%s): name one with --plugin/--device", len(cands), capName, strings.Join(ids, ", "))
 }
 
+// changesFlash reports a method that erases or writes flash: one of
+// FlashProgramming with a confirmation token of its own, or an erase.
+func changesFlash(m *pluginv1.MethodSpec) bool {
+	var schema struct {
+		Properties map[string]any `json:"properties"`
+	}
+	_ = json.Unmarshal([]byte(m.GetArgsSchemaJson()), &schema)
+	_, token := schema.Properties["confirm"]
+	return m.GetCapability() == pluginv1.CapFlashProgramming && token || strings.Contains(m.GetName(), "erase")
+}
+
 // Target runs a generic target operation. Declared methods only; dangerous
 // calls and dangerous session configuration need Confirm.
 func (a *App) Target(ctx context.Context, req TargetRequest) (*TargetResult, error) {
@@ -218,14 +230,15 @@ func (a *App) Target(ctx context.Context, req TargetRequest) (*TargetResult, err
 	if err := prepare(&main); err != nil {
 		return nil, err
 	}
-	for i := range pre {
-		if err := prepare(&pre[i]); err != nil {
-			return nil, err
-		}
-	}
-	for i := range post {
-		if err := prepare(&post[i]); err != nil {
-			return nil, err
+	for _, calls := range [][]TargetCall{pre, post} {
+		for i := range calls {
+			if err := prepare(&calls[i]); err != nil {
+				return nil, err
+			}
+			if spec, _ := declared(calls[i]); changesFlash(spec) {
+				return nil, apperr.Newf(apperr.InvalidArgument, "%s.%s changes the flash and cannot run before or after another operation: only the plugin checks the image, the backup and the token of %q, and it does so after a pre call has already erased the chip. Run it as an operation of its own",
+					calls[i].Capability, calls[i].Method, req.Op)
+			}
 		}
 	}
 	cfg, _, err := a.prepareConfig(ctx, b, d, req.Config, pluginv1.ConfigUse_CONFIG_USE_CONTROL, req.Confirm)
