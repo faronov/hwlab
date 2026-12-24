@@ -57,7 +57,7 @@ func (r *Run) ingest(t *runTarget, b *pluginv1.EventBatch) error {
 			if ch == 0 {
 				ch = 1
 			}
-			chunk := session.AnalogChunk{StartNs: ts, PeriodNs: ab.GetSamplePeriodNs(), Channels: ch, Samples: ab.GetSamples()}
+			chunk := session.AnalogChunk{StartNs: ts, PeriodNs: ab.GetSamplePeriodNs(), ExactNs: ab.GetSamplePeriodExactNs(), Channels: ch, Samples: ab.GetSamples()}
 			ss, err := r.stream(t, e.GetStreamId(), session.KindAnalog, func(m *session.StreamMeta) {
 				m.Channels, m.Unit = ab.GetChannels(), ab.GetUnit()
 			})

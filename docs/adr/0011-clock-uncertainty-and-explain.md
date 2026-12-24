@@ -22,7 +22,9 @@ unbounded side holds only an observed floor, never a claim.
   `a_j`, so `t0 ≥ a_j − j·T`; the minimum over the first 2 s is used. Late
   side: `t0` cannot precede the host time of the `AVERAGE_START` write.
   Assumes no device-clock drift over that 2 s window. First real measurement
-  (no DUT): `[-4.16 ms, +0.03 ms]`.
+  (no DUT): `[-4.16 ms, +0.03 ms]`. Both hold at the start of the capture and
+  widen by an assumed drift of 200 ppm from there
+  ([ADR 0052](0052-what-limits-a-measurement.md)).
 - **nRF802154 sniffer** — `[0, +∞)`. Timestamps come from the device timer and
   are mapped to host time by a minimum-offset estimator; they are never early
   but late by an unknown USB transit. Observed transit is reported in the note

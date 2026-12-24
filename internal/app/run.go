@@ -373,6 +373,9 @@ func (r *Run) finalize(ctx context.Context) (*RunResult, error) {
 		if c.Dropped > 0 {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("%s dropped %d batches (buffer overrun)", c.Alias, c.Dropped))
 		}
+		for _, w := range c.Warnings {
+			res.Warnings = append(res.Warnings, c.Alias+": "+w)
+		}
 	}
 	for _, art := range sess.Artifacts.List() {
 		res.Artifacts = append(res.Artifacts, art.Path)

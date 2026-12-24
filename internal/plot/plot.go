@@ -420,7 +420,7 @@ func drawAnalog(ctx context.Context, cv canvas, sess *session.Session, lt layout
 	lo, hi := math.Inf(1), math.Inf(-1)
 	err = rd.ReadAnalog(ctx, start, end, func(c *session.AnalogChunk) error {
 		for i := 0; i < c.N(); i++ {
-			t := c.StartNs + int64(i)*c.PeriodNs
+			t := c.At(i)
 			if t < start || t >= end {
 				continue
 			}

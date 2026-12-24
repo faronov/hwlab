@@ -50,7 +50,7 @@ JSON output carries a min/max envelope of at most --points buckets per segment.`
 			for _, s := range rep.Streams {
 				out.printf(g.out, "source %s channel %s (%s), %d segment(s)\n", s.Source, s.Channel, s.Unit, len(s.Segments))
 				for _, sg := range s.Segments {
-					out.printf(g.out, "  %s .. %s  %d samples, %d ns/sample\n", timeline.FormatNs(sg.StartNs), timeline.FormatNs(sg.EndNs), sg.Samples, sg.PeriodNs)
+					out.printf(g.out, "  %s .. %s  %d samples, %.6g ns/sample\n", timeline.FormatNs(sg.StartNs), timeline.FormatNs(sg.EndNs), sg.Samples, sg.Period())
 					if sg.Error != "" {
 						out.printf(g.out, "    %s\n", sg.Error)
 						continue

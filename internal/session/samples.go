@@ -30,6 +30,10 @@ const (
 
 	maxChunkBytes = 256 << 20
 
+	// analogHeader is the size of an analog chunk before its samples. A
+	// fractional period follows the samples (8 bytes, float64).
+	analogHeader = 8 + 8 + 4 + 2
+
 	// Power chunk flags. Digital words are stored in the narrowest of three
 	// encodings: one word for a constant block, one byte per sample when all
 	// words fit in 8 bits (the PPK2 has 8 inputs), else 4 bytes per sample.
@@ -81,8 +85,27 @@ func (c *PowerChunk) EndNs() int64 { return c.StartNs + int64(len(c.CurrentNA))*
 type AnalogChunk struct {
 	StartNs  int64
 	PeriodNs int64
+	// ExactNs is the period when it is not a whole number of nanoseconds
+	// (PeriodNs is then rounded); 0 otherwise.
+	ExactNs  float64
 	Channels int
 	Samples  []float32 // interleaved, len = n*Channels
+}
+
+// Period returns the sample period in nanoseconds.
+func (c *AnalogChunk) Period() float64 {
+	if c.ExactNs > 0 {
+		return c.ExactNs
+	}
+	return float64(c.PeriodNs)
+}
+
+// At returns the time of sample i.
+func (c *AnalogChunk) At(i int) int64 {
+	if c.ExactNs > 0 {
+		return c.StartNs + int64(math.Round(float64(i)*c.ExactNs))
+	}
+	return c.StartNs + int64(i)*c.PeriodNs
 }
 
 func (c *AnalogChunk) N() int {
@@ -91,7 +114,7 @@ func (c *AnalogChunk) N() int {
 	}
 	return len(c.Samples) / c.Channels
 }
-func (c *AnalogChunk) EndNs() int64 { return c.StartNs + int64(c.N())*c.PeriodNs }
+func (c *AnalogChunk) EndNs() int64 { return c.At(c.N()) }
 
 // DigitalChunk is a block of sampled logic words.
 type DigitalChunk struct {
@@ -232,7 +255,11 @@ func (w *fileWriter) WritePower(c *PowerChunk) error {
 }
 
 func (w *fileWriter) WriteAnalog(c *AnalogChunk) error {
-	b := w.buf(8 + 8 + 4 + 2 + len(c.Samples)*4)
+	size := analogHeader + len(c.Samples)*4
+	if c.ExactNs > 0 {
+		size += 8 // at the end, where older readers do not look
+	}
+	b := w.buf(size)
 	le := binary.LittleEndian
 	le.PutUint64(b[0:], uint64(c.StartNs))
 	le.PutUint64(b[8:], uint64(c.PeriodNs))
@@ -242,6 +269,9 @@ func (w *fileWriter) WriteAnalog(c *AnalogChunk) error {
 	for _, v := range c.Samples {
 		le.PutUint32(b[o:], math.Float32bits(v))
 		o += 4
+	}
+	if c.ExactNs > 0 {
+		le.PutUint64(b[o:], math.Float64bits(c.ExactNs))
 	}
 	return w.writeChunk(chunkAnalog, b)
 }
@@ -341,6 +371,14 @@ func (r *fileReader) index() error {
 			k = KindPower
 		case chunkAnalog:
 			k = KindAnalog
+			if samples := int64(ref.n) * int64(le.Uint16(head[20:])); int64(size) == analogHeader+4*samples+8 {
+				var tail [8]byte
+				if _, err := r.f.ReadAt(tail[:], ref.off+int64(size)-8); err != nil {
+					return nil
+				}
+				c := AnalogChunk{StartNs: ref.startNs, ExactNs: math.Float64frombits(le.Uint64(tail[:]))}
+				ref.endNs = c.At(int(ref.n))
+			}
 		case chunkDigital:
 			k = KindDigital
 		default:
@@ -475,6 +513,10 @@ func (r *fileReader) ReadAnalog(ctx context.Context, from, to int64, fn func(*An
 		for i := range ac.Samples {
 			ac.Samples[i] = math.Float32frombits(le.Uint32(b[o:]))
 			o += 4
+		}
+		ac.ExactNs = 0
+		if len(b) == o+8 {
+			ac.ExactNs = math.Float64frombits(le.Uint64(b[o:]))
 		}
 		return fn(&ac)
 	})

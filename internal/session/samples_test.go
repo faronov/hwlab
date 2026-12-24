@@ -3,6 +3,8 @@ package session
 import (
 	"context"
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -226,5 +228,54 @@ func TestPowerDigitalEncodings(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A fractional period sits behind the samples, so a stream with whole periods
+// is written as before and one written before reads the same.
+func TestAnalogFractionalPeriod(t *testing.T) {
+	store := DirSampleStore{Root: t.TempDir()}
+	size := map[string]int64{}
+	for name, exact := range map[string]float64{"whole": 0, "exact": 1.6} {
+		w, err := store.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.WriteAnalog(&AnalogChunk{StartNs: -5, PeriodNs: 2, ExactNs: exact, Channels: 1, Samples: make([]float32, 1000)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		st, err := os.Stat(filepath.Join(store.Root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		size[name] = st.Size()
+		r, err := store.Open(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := int64(1995)
+		if exact > 0 {
+			want = 1595
+		}
+		if _, end := r.Bounds(); end != want {
+			t.Errorf("%s ends at %d, want %d", name, end, want)
+		}
+		if err := r.ReadAnalog(context.Background(), math.MinInt64, math.MaxInt64, func(c *AnalogChunk) error {
+			if c.ExactNs != exact || c.EndNs() != want || c.N() != 1000 {
+				t.Errorf("%s: exact %g, end %d", name, c.ExactNs, c.EndNs())
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Close(); err != nil {
+			t.Error(err)
+		}
+	}
+	if size["exact"] != size["whole"]+8 || size["whole"] != int64(len(hwcapMagic))+5+analogHeader+4000+4 {
+		t.Errorf("sizes %v", size)
 	}
 }

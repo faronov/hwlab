@@ -1405,7 +1405,10 @@ type StopCaptureResponse struct {
 	// Why the capture failed to start, ended early or left the device in an
 	// unwanted state (e.g. a supply that could not be switched off). The core
 	// marks the run failed and keeps the data.
-	Error         string `protobuf:"bytes,4,opt,name=error,proto3" json:"error,omitempty"`
+	Error string `protobuf:"bytes,4,opt,name=error,proto3" json:"error,omitempty"`
+	// What limits the meaning of the data without making the capture fail: lost
+	// samples, clipped values, a missing calibration.
+	Warnings      []string `protobuf:"bytes,5,rep,name=warnings,proto3" json:"warnings,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1468,6 +1471,13 @@ func (x *StopCaptureResponse) GetError() string {
 	return ""
 }
 
+func (x *StopCaptureResponse) GetWarnings() []string {
+	if x != nil {
+		return x.Warnings
+	}
+	return nil
+}
+
 // ClockInfo describes the timing quality of one capture's timestamps. It is
 // reported by the plugin at the end of a capture and stored with the session;
 // consumers must treat it as the uncertainty of every timestamp from that source.
@@ -1486,6 +1496,10 @@ type ClockInfo struct {
 	JitterNs        int64                  `protobuf:"varint,7,opt,name=jitter_ns,json=jitterNs,proto3" json:"jitter_ns,omitempty"`  // observed spread of host delivery latency, 0 if not applicable
 	DriftPpm        float64                `protobuf:"fixed64,8,opt,name=drift_ppm,json=driftPpm,proto3" json:"drift_ppm,omitempty"` // device clock vs host clock, 0 if not measured
 	Note            string                 `protobuf:"bytes,9,opt,name=note,proto3" json:"note,omitempty"`
+	// Both bounds hold at the start of the capture and widen by this much from
+	// there on, because the drift of the device clock was not measured. 0: they
+	// hold for the whole capture.
+	AssumedDriftPpm float64 `protobuf:"fixed64,10,opt,name=assumed_drift_ppm,json=assumedDriftPpm,proto3" json:"assumed_drift_ppm,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -1581,6 +1595,13 @@ func (x *ClockInfo) GetNote() string {
 		return x.Note
 	}
 	return ""
+}
+
+func (x *ClockInfo) GetAssumedDriftPpm() float64 {
+	if x != nil {
+		return x.AssumedDriftPpm
+	}
+	return 0
 }
 
 type ArtifactRef struct {
@@ -2188,9 +2209,12 @@ type AnalogBatch struct {
 	Channels       []string               `protobuf:"bytes,2,rep,name=channels,proto3" json:"channels,omitempty"`
 	Unit           string                 `protobuf:"bytes,3,opt,name=unit,proto3" json:"unit,omitempty"`
 	// Interleaved: sample0.ch0, sample0.ch1, sample1.ch0, ...
-	Samples       []float32 `protobuf:"fixed32,4,rep,packed,name=samples,proto3" json:"samples,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Samples []float32 `protobuf:"fixed32,4,rep,packed,name=samples,proto3" json:"samples,omitempty"`
+	// Set when the period is not a whole number of nanoseconds; sample_period_ns
+	// is then the rounded value, at least 1.
+	SamplePeriodExactNs float64 `protobuf:"fixed64,5,opt,name=sample_period_exact_ns,json=samplePeriodExactNs,proto3" json:"sample_period_exact_ns,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *AnalogBatch) Reset() {
@@ -2249,6 +2273,13 @@ func (x *AnalogBatch) GetSamples() []float32 {
 		return x.Samples
 	}
 	return nil
+}
+
+func (x *AnalogBatch) GetSamplePeriodExactNs() float64 {
+	if x != nil {
+		return x.SamplePeriodExactNs
+	}
+	return 0
 }
 
 type DigitalBatch struct {
@@ -3189,12 +3220,13 @@ const file_hwlab_plugin_v1_plugin_proto_rawDesc = "" +
 	"\x12StopCaptureRequest\x12\x1d\n" +
 	"\n" +
 	"capture_id\x18\x01 \x01(\tR\tcaptureId\x12\x18\n" +
-	"\aabandon\x18\x02 \x01(\bR\aabandon\"\xce\x01\n" +
+	"\aabandon\x18\x02 \x01(\bR\aabandon\"\xea\x01\n" +
 	"\x13StopCaptureResponse\x12:\n" +
 	"\tartifacts\x18\x01 \x03(\v2\x1c.hwlab.plugin.v1.ArtifactRefR\tartifacts\x123\n" +
 	"\x05stats\x18\x02 \x01(\v2\x1d.hwlab.plugin.v1.CaptureStatsR\x05stats\x120\n" +
 	"\x05clock\x18\x03 \x01(\v2\x1a.hwlab.plugin.v1.ClockInfoR\x05clock\x12\x14\n" +
-	"\x05error\x18\x04 \x01(\tR\x05error\"\xb2\x02\n" +
+	"\x05error\x18\x04 \x01(\tR\x05error\x12\x1a\n" +
+	"\bwarnings\x18\x05 \x03(\tR\bwarnings\"\xde\x02\n" +
 	"\tClockInfo\x12\x16\n" +
 	"\x06source\x18\x01 \x01(\tR\x06source\x12#\n" +
 	"\rresolution_ns\x18\x02 \x01(\x03R\fresolutionNs\x12 \n" +
@@ -3206,7 +3238,9 @@ const file_hwlab_plugin_v1_plugin_proto_rawDesc = "" +
 	"\x11error_max_bounded\x18\x06 \x01(\bR\x0ferrorMaxBounded\x12\x1b\n" +
 	"\tjitter_ns\x18\a \x01(\x03R\bjitterNs\x12\x1b\n" +
 	"\tdrift_ppm\x18\b \x01(\x01R\bdriftPpm\x12\x12\n" +
-	"\x04note\x18\t \x01(\tR\x04note\"\xeb\x01\n" +
+	"\x04note\x18\t \x01(\tR\x04note\x12*\n" +
+	"\x11assumed_drift_ppm\x18\n" +
+	" \x01(\x01R\x0fassumedDriftPpm\"\xeb\x01\n" +
 	"\vArtifactRef\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x1b\n" +
@@ -3254,12 +3288,13 @@ const file_hwlab_plugin_v1_plugin_proto_rawDesc = "" +
 	"\n" +
 	"voltage_uv\x18\x03 \x03(\rR\tvoltageUv\x12\x18\n" +
 	"\adigital\x18\x04 \x03(\rR\adigital\x12#\n" +
-	"\rdigital_names\x18\x05 \x03(\tR\fdigitalNames\"\x85\x01\n" +
+	"\rdigital_names\x18\x05 \x03(\tR\fdigitalNames\"\xba\x01\n" +
 	"\vAnalogBatch\x12(\n" +
 	"\x10sample_period_ns\x18\x01 \x01(\x03R\x0esamplePeriodNs\x12\x1a\n" +
 	"\bchannels\x18\x02 \x03(\tR\bchannels\x12\x12\n" +
 	"\x04unit\x18\x03 \x01(\tR\x04unit\x12\x1c\n" +
-	"\asamples\x18\x04 \x03(\x02B\x02\x10\x01R\asamples\"\xaa\x01\n" +
+	"\asamples\x18\x04 \x03(\x02B\x02\x10\x01R\asamples\x123\n" +
+	"\x16sample_period_exact_ns\x18\x05 \x01(\x01R\x13samplePeriodExactNs\"\xaa\x01\n" +
 	"\fDigitalBatch\x12\x1a\n" +
 	"\bchannels\x18\x01 \x03(\tR\bchannels\x12;\n" +
 	"\asampled\x18\x02 \x01(\v2\x1f.hwlab.plugin.v1.DigitalSampledH\x00R\asampled\x125\n" +

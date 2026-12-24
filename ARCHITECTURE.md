@@ -41,7 +41,7 @@ on `pkg/*` (plus the shared `usbserial` helper).
 
 ## 3. Plugin contract
 
-Defined in `proto/hwlab/plugin/v1/plugin.proto` (`ProtocolVersion` = 2; a core and a plugin
+Defined in `proto/hwlab/plugin/v1/plugin.proto` (`ProtocolVersion` = 3; a core and a plugin
 with different versions refuse to work together, build them from one tree):
 
 | RPC | Purpose |
@@ -50,7 +50,7 @@ with different versions refuse to work together, build them from one tree):
 | `ListDevices` | discovery; devices carry capabilities, properties and, as history, the chip last seen behind them ([ADR 0049](docs/adr/0049-device-identity.md)) |
 | `PrepareConfig` | what a device configuration really does, without touching the device: the effective values and every dangerous effect; the core authorises these and opens the device with the returned configuration ([ADR 0048](docs/adr/0048-effective-configuration.md)) |
 | `OpenDevice` / `CloseDevice` | acquire/release hardware with configuration (`google.protobuf.Struct`); the SDK closes a device whose open succeeded after the call was cancelled |
-| `StartCapture` / `StopCapture` | begin a capture (its id is unique per run and device, the alias is only for display) with `session_time_ns`, optional `duration_ns`, `artifact_dir`; stop returns `StopCaptureResponse` with stats, artifacts and the error that ended the capture early or left the device in an unwanted state |
+| `StartCapture` / `StopCapture` | begin a capture (its id is unique per run and device, the alias is only for display) with `session_time_ns`, optional `duration_ns`, `artifact_dir`; stop returns `StopCaptureResponse` with stats, artifacts the error that ended the capture early or left the device in an unwanted state, and warnings that limit the meaning of the data ([ADR 0052](docs/adr/0052-what-limits-a-measurement.md)) |
 | `StreamEvents` | server stream of `EventBatch` for one capture; gRPC flow control provides backpressure |
 | `Invoke` | declared capability methods (`PowerSource.set_voltage`, …) |
 | `Shutdown` | graceful exit |

@@ -210,6 +210,9 @@ message StopCaptureResponse {
   // unwanted state (e.g. a supply that could not be switched off). The core
   // marks the run failed and keeps the data.
   string error = 4;
+  // What limits the meaning of the data without making the capture fail: lost
+  // samples, clipped values, a missing calibration.
+  repeated string warnings = 5;
 }
 
 // ClockInfo describes the timing quality of one capture's timestamps. It is
@@ -229,6 +232,10 @@ message ClockInfo {
   int64 jitter_ns = 7;        // observed spread of host delivery latency, 0 if not applicable
   double drift_ppm = 8;       // device clock vs host clock, 0 if not measured
   string note = 9;
+  // Both bounds hold at the start of the capture and widen by this much from
+  // there on, because the drift of the device clock was not measured. 0: they
+  // hold for the whole capture.
+  double assumed_drift_ppm = 10;
 }
 
 message ArtifactRef {
@@ -298,6 +305,9 @@ message AnalogBatch {
   string unit = 3;
   // Interleaved: sample0.ch0, sample0.ch1, sample1.ch0, ...
   repeated float samples = 4 [packed = true];
+  // Set when the period is not a whole number of nanoseconds; sample_period_ns
+  // is then the rounded value, at least 1.
+  double sample_period_exact_ns = 5;
 }
 
 message DigitalBatch {

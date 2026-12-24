@@ -372,12 +372,17 @@ func captureClock(meta session.Meta, alias string) *session.ClockMeta {
 	return nil
 }
 
-func boundOf(c *session.ClockMeta) correlation.Bound {
-	if c == nil {
-		return correlation.Bound{}
+// boundAt is the clock error of a capture for something stamped at t: an
+// assumed drift widens it with the time since the capture started.
+func boundAt(meta session.Meta, alias string, t int64) correlation.Bound {
+	for _, m := range meta.Captures {
+		if c := m.Clock; m.Alias == alias && c != nil {
+			drift := int64(math.Ceil(float64(max(0, t-m.StartedNs)) * c.AssumedDriftPPM * 1e-6))
+			return correlation.Bound{Known: true, MinNs: c.ErrorMinNs - drift, MinKnown: c.ErrorMinBounded,
+				MaxNs: c.ErrorMaxNs + drift, MaxKnown: c.ErrorMaxBounded, Source: c.Source}
+		}
 	}
-	return correlation.Bound{Known: true, MinNs: c.ErrorMinNs, MinKnown: c.ErrorMinBounded,
-		MaxNs: c.ErrorMaxNs, MaxKnown: c.ErrorMaxBounded, Source: c.Source}
+	return correlation.Bound{}
 }
 
 // timingFor bounds the real delta of the headline packet: the first DATA frame
@@ -391,7 +396,7 @@ func timingFor(meta session.Meta, powerAlias string, ex *Explanation) *Timing {
 		return nil
 	}
 	pc, rc := captureClock(meta, powerAlias), captureClock(meta, head.Source)
-	r := correlation.TrueDelta(head.DeltaNs, boundOf(pc), boundOf(rc))
+	r := correlation.TrueDelta(head.DeltaNs, boundAt(meta, powerAlias, ex.AnchorNs), boundAt(meta, head.Source, head.TimeNs))
 	t := &Timing{Reference: what, DeltaNs: head.DeltaNs, TrueLowNs: r.LowNs, TrueHighNs: r.HighNs,
 		LowBounded: r.LowKnown, HighBounded: r.HighKnown, Order: r.Order()}
 	if pc != nil {
@@ -409,6 +414,12 @@ func timingFor(meta session.Meta, powerAlias string, ex *Explanation) *Timing {
 	default:
 		t.Statement = fmt.Sprintf("true delta lies within %s: one clock has no known bound (the sniffer stamps late by an unknown USB latency), "+
 			"so the packet may really have happened earlier than shown; order is %s", r, t.Order)
+	}
+	for _, c := range []*session.ClockMeta{pc, rc} {
+		if c != nil && c.AssumedDriftPPM > 0 {
+			t.Statement += fmt.Sprintf(" (assuming that the clock drifts by at most %g ppm; not measured)", c.AssumedDriftPPM)
+			break
+		}
 	}
 	return t
 }

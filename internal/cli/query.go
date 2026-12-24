@@ -10,6 +10,7 @@ import (
 	"github.com/faronov/hwlab/internal/analysis"
 	"github.com/faronov/hwlab/internal/app"
 	"github.com/faronov/hwlab/internal/plot"
+	"github.com/faronov/hwlab/internal/session"
 	"github.com/faronov/hwlab/internal/timeline"
 )
 
@@ -48,12 +49,16 @@ func printInfo(g *globals, info *app.SessionInfo) (retErr error) {
 	sort.Strings(evs)
 	out.printf(g.out, "timeline:  %s\n", orDash(strings.Join(evs, " ")))
 	for _, c := range m.Captures {
+		for _, w := range c.Warnings {
+			out.printf(g.out, "warning:   %s: %s\n", c.Alias, w)
+		}
 		if c.Clock == nil {
 			continue
 		}
 		k := c.Clock
 		out.printf(g.out, "clock:     %-10s stamped-true in [%s, %s], resolution %s", c.Alias,
 			bound(k.ErrorMinNs, k.ErrorMinBounded, "-inf"), bound(k.ErrorMaxNs, k.ErrorMaxBounded, "+inf"), fmtDur(k.ResolutionNs))
+		out.printf(g.out, "%s", assumedDrift(k))
 		if k.OffsetAppliedNs != 0 {
 			out.printf(g.out, ", offset %s applied", fmtDur(k.OffsetAppliedNs))
 		}
@@ -70,6 +75,14 @@ func printInfo(g *globals, info *app.SessionInfo) (retErr error) {
 		out.printf(g.out, "plot:      %s\n", p)
 	}
 	return nil
+}
+
+// assumedDrift says how the clock bounds of a capture grow.
+func assumedDrift(k *session.ClockMeta) string {
+	if k.AssumedDriftPPM == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" at the start, growing by an assumed %g ppm", k.AssumedDriftPPM)
 }
 
 func sessionCmd(g *globals) *cobra.Command {

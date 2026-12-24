@@ -154,8 +154,8 @@ func printExplanation(w io.Writer, x *app.Explanation) (retErr error) {
 			out.printf(w, "clock %s: not reported\n", c.Capture)
 			continue
 		}
-		out.printf(w, "clock %s: error in [%s, %s] (%s)\n", c.Capture,
-			bound(c.Clock.ErrorMinNs, c.Clock.ErrorMinBounded, "-inf"), bound(c.Clock.ErrorMaxNs, c.Clock.ErrorMaxBounded, "+inf"), c.Clock.Source)
+		out.printf(w, "clock %s: error in [%s, %s]%s (%s)\n", c.Capture,
+			bound(c.Clock.ErrorMinNs, c.Clock.ErrorMinBounded, "-inf"), bound(c.Clock.ErrorMaxNs, c.Clock.ErrorMaxBounded, "+inf"), assumedDrift(c.Clock), c.Clock.Source)
 	}
 	if t := x.Timing; t != nil {
 		out.printf(w, "timing of the %s: stamped %+.3f ms; %s\n", t.Reference, float64(t.DeltaNs)/1e6, t.Statement)

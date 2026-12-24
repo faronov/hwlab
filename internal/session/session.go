@@ -145,12 +145,16 @@ type CaptureMeta struct {
 	Events    uint64       `json:"events"`
 	Samples   uint64       `json:"samples"`
 	Dropped   uint64       `json:"dropped_batches"`
+	// Warnings limit the meaning of the data: lost samples, clipped values, a
+	// missing calibration.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // ClockMeta is the timing quality of one capture's timestamps, as reported by
 // its plugin. stamped_time - true_time lies in [ErrorMinNs, ErrorMaxNs]; a side
 // that is not *Bounded has no known limit (the value is only a floor). The
-// bounds are effective: they already include OffsetAppliedNs.
+// bounds are effective: they already include OffsetAppliedNs. With
+// AssumedDriftPPM they hold at the start of the capture and widen from there.
 type ClockMeta struct {
 	Source          string  `json:"source"`
 	ResolutionNs    int64   `json:"resolution_ns"`
@@ -161,6 +165,9 @@ type ClockMeta struct {
 	JitterNs        int64   `json:"jitter_ns,omitempty"`
 	DriftPPM        float64 `json:"drift_ppm,omitempty"`
 	Note            string  `json:"note,omitempty"`
+	// AssumedDriftPPM is an assumption about the device clock, not a
+	// measurement (that is DriftPPM).
+	AssumedDriftPPM float64 `json:"assumed_drift_ppm,omitempty"`
 	// OffsetAppliedNs is the manual/calibrated offset added on ingest.
 	OffsetAppliedNs int64 `json:"offset_applied_ns,omitempty"`
 }

@@ -27,6 +27,9 @@ encoding per chunk (a PPK2 with idle inputs costs 4 B/sample instead of 8; with
 active inputs 5 B/sample). Files written before these flags (digital always
 4 bytes per sample, flag `2` only) read unchanged.
 
+An analog chunk whose sample period is not a whole number of nanoseconds has the
+exact period as a float64 behind its samples ([ADR 0052](0052-what-limits-a-measurement.md)).
+
 ## Consequences
 
 - Plain files: easy to inspect, copy, archive, replay.

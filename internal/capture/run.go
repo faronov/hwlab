@@ -772,13 +772,14 @@ func (r *Run) stop(ctx context.Context) error {
 			if res := results[i]; res != nil && res.GetStats() != nil {
 				cm.Events = res.GetStats().GetEvents()
 			}
+			cm.Warnings = results[i].GetWarnings()
 			if res := results[i]; res != nil && res.GetClock() != nil {
 				c := res.GetClock()
 				cm.Clock = &session.ClockMeta{
 					Source: c.GetSource(), ResolutionNs: c.GetResolutionNs(),
 					ErrorMinNs: c.GetErrorMinNs(), ErrorMinBounded: c.GetErrorMinBounded(),
 					ErrorMaxNs: c.GetErrorMaxNs(), ErrorMaxBounded: c.GetErrorMaxBounded(),
-					JitterNs: c.GetJitterNs(), DriftPPM: c.GetDriftPpm(), Note: c.GetNote(),
+					JitterNs: c.GetJitterNs(), DriftPPM: c.GetDriftPpm(), Note: c.GetNote(), AssumedDriftPPM: c.GetAssumedDriftPpm(),
 				}
 			}
 			if t.ClockOffsetNs != 0 {

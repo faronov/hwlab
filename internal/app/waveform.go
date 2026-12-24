@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/faronov/hwlab/internal/session"
@@ -32,13 +33,23 @@ type WaveformQuery struct {
 // WaveformSegment is one contiguous run of samples. A block-mode instrument
 // records one segment per acquisition; a gap in the timeline starts a new one.
 type WaveformSegment struct {
-	StartNs      int64                  `json:"start_ns"`
-	EndNs        int64                  `json:"end_ns"`
-	Samples      int                    `json:"samples"`
-	PeriodNs     int64                  `json:"sample_period_ns"`
-	Measurements *waveform.Measurements `json:"measurements,omitempty"`
-	Envelope     *waveform.Envelope     `json:"envelope,omitempty"`
-	Error        string                 `json:"error,omitempty"`
+	StartNs  int64 `json:"start_ns"`
+	EndNs    int64 `json:"end_ns"`
+	Samples  int   `json:"samples"`
+	PeriodNs int64 `json:"sample_period_ns"`
+	// PeriodExactNs is set when the period is not a whole number of ns.
+	PeriodExactNs float64                `json:"sample_period_exact_ns,omitempty"`
+	Measurements  *waveform.Measurements `json:"measurements,omitempty"`
+	Envelope      *waveform.Envelope     `json:"envelope,omitempty"`
+	Error         string                 `json:"error,omitempty"`
+}
+
+// Period returns the sample period in nanoseconds.
+func (s *WaveformSegment) Period() float64 {
+	if s.PeriodExactNs > 0 {
+		return s.PeriodExactNs
+	}
+	return float64(s.PeriodNs)
 }
 
 // WaveformStream is the analysis of one channel of one stream.
@@ -118,7 +129,8 @@ func (a *App) measureStream(ctx context.Context, s *session.Session, sm session.
 	start, end := rd.Bounds()
 	if to <= from {
 		to = end + 1
-		if from < start {
+		// A trace may begin before the session (samples before the trigger).
+		if from < start || q.FromNs == 0 {
 			from = start
 		}
 	}
@@ -129,8 +141,9 @@ func (a *App) measureStream(ctx context.Context, s *session.Session, sm session.
 	out := &WaveformStream{Stream: sm.ID, Source: sm.Alias, Channel: name, Channels: sm.Channels, Unit: sm.Unit}
 
 	type seg struct {
-		start, period int64
-		v             []float32
+		start  int64
+		period float64
+		v      []float32
 	}
 	var segs []seg
 	total := 0
@@ -140,7 +153,7 @@ func (a *App) measureStream(ctx context.Context, s *session.Session, sm session.
 		}
 		n := c.N()
 		for i := 0; i < n; i++ {
-			t := c.StartNs + int64(i)*c.PeriodNs
+			t := c.At(i)
 			if t < from || t >= to {
 				continue
 			}
@@ -148,16 +161,12 @@ func (a *App) measureStream(ctx context.Context, s *session.Session, sm session.
 			if len(segs) > 0 {
 				cur = &segs[len(segs)-1]
 			}
-			next := int64(-1)
-			if cur != nil {
-				next = cur.start + int64(len(cur.v))*cur.period
-			}
-			if cur == nil || cur.period != c.PeriodNs || t-next > cur.period/2+1 || next-t > cur.period/2+1 {
+			if cur == nil || cur.period != c.Period() || math.Abs(float64(t-cur.start)-float64(len(cur.v))*cur.period) > cur.period/2+1 {
 				if len(segs) >= maxWaveformSegments {
 					out.Truncated = true
 					return errStopWaveform
 				}
-				segs = append(segs, seg{start: t, period: c.PeriodNs})
+				segs = append(segs, seg{start: t, period: c.Period()})
 				cur = &segs[len(segs)-1]
 			}
 			cur.v = append(cur.v, c.Samples[i*c.Channels+idx])
@@ -171,8 +180,11 @@ func (a *App) measureStream(ctx context.Context, s *session.Session, sm session.
 		return nil, err
 	}
 	for _, sg := range segs {
-		ws := WaveformSegment{StartNs: sg.start, EndNs: sg.start + int64(len(sg.v))*sg.period, Samples: len(sg.v), PeriodNs: sg.period}
-		tr := waveform.Trace{DT: float64(sg.period) / 1e9, V: sg.v}
+		ws := WaveformSegment{StartNs: sg.start, EndNs: sg.start + int64(math.Round(float64(len(sg.v))*sg.period)), Samples: len(sg.v), PeriodNs: max(1, int64(math.Round(sg.period)))}
+		if float64(ws.PeriodNs) != sg.period {
+			ws.PeriodExactNs = sg.period
+		}
+		tr := waveform.Trace{DT: sg.period / 1e9, V: sg.v}
 		if ms, err := waveform.Measure(tr); err != nil {
 			ws.Error = err.Error()
 		} else {

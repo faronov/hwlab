@@ -122,6 +122,9 @@ func (b *Backend) StopCapture(_ context.Context, id string, _ bool) (*pluginv1.S
 	}
 	c.cancel()
 	for _, cm := range b.sess.Meta().Captures {
+		if cm.Alias == c.source {
+			res.Warnings = cm.Warnings
+		}
 		if cm.Alias == c.source && cm.Clock != nil {
 			k := cm.Clock
 			note := k.Note
@@ -130,7 +133,7 @@ func (b *Backend) StopCapture(_ context.Context, id string, _ bool) (*pluginv1.S
 			}
 			res.Clock = &pluginv1.ClockInfo{Source: k.Source, ResolutionNs: k.ResolutionNs,
 				ErrorMinNs: k.ErrorMinNs, ErrorMinBounded: k.ErrorMinBounded, ErrorMaxNs: k.ErrorMaxNs, ErrorMaxBounded: k.ErrorMaxBounded,
-				JitterNs: k.JitterNs, DriftPpm: k.DriftPPM, Note: note}
+				JitterNs: k.JitterNs, DriftPpm: k.DriftPPM, Note: note, AssumedDriftPpm: k.AssumedDriftPPM}
 		}
 	}
 	for _, a := range b.sess.Artifacts.List() {
@@ -240,7 +243,7 @@ func replayStream(ctx context.Context, st session.StreamMeta, rd session.StreamR
 		})
 	case session.KindAnalog:
 		return rd.ReadAnalog(ctx, math.MinInt64, math.MaxInt64, func(c *session.AnalogChunk) error {
-			pb := &pluginv1.AnalogBatch{SamplePeriodNs: c.PeriodNs, Channels: st.Channels, Unit: st.Unit, Samples: c.Samples}
+			pb := &pluginv1.AnalogBatch{SamplePeriodNs: c.PeriodNs, SamplePeriodExactNs: c.ExactNs, Channels: st.Channels, Unit: st.Unit, Samples: c.Samples}
 			return emit(c.StartNs, &pluginv1.Event{Payload: &pluginv1.Event_Analog{Analog: pb}})
 		})
 	case session.KindDigital:
