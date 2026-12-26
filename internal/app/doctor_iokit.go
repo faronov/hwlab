@@ -162,7 +162,7 @@ var (
 				return iokitMatch{}, false
 			}
 			if d.PID == 0x0101 {
-				return iokitMatch{note: "runs its bootloader and answers no commands: unplug and replug it, or run JLinkExe (it reinstalls the probe firmware)", warn: true}, true
+				return iokitMatch{note: jlinkBootNote, warn: true}, true
 			}
 			n, ok := vendorBulkIface(d)
 			if !ok {

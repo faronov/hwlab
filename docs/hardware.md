@@ -215,9 +215,21 @@ hwlab drives SEGGER's own `JLinkExe`; it never bundles or reimplements it.
    `EFR32MG21AxxxF1024`), an ordering code where SEGGER writes `xxx`, or a unique
    prefix of at least 6 characters; an unknown or ambiguous name fails with
    `INVALID_ARGUMENT` and no session is started. Every script also begins with
-   `exec HideDeviceSelection = 1` and `exec SuppressInfoUpdateFW`; `SetBatchMode` is
-   not used (it answers dialogs with their default, which for an "unsecure?" prompt is
-   a mass erase), and firmware updates are never run.
+   `exec DisableAutoUpdateFW`, `exec SuppressInfoUpdateFW` and
+   `exec HideDeviceSelection = 1`; `SetBatchMode` is not used (it answers dialogs with
+   their default, which for an "unsecure?" prompt is a mass erase).
+4. hwlab does not want the firmware of a probe updated, but SEGGER's software may do
+   it when it opens the probe. A plain memory read once started such an update without
+   asking; the probe was in its boot loader. So:
+   * J-Link software older than V7.82c is refused: it cannot take a command like
+     `DisableAutoUpdateFW` before it opens the probe (release notes of V7.82c).
+     `HWLAB_JLINK_ALLOW_PROBE_FIRMWARE_UPDATE=1` in the environment of hwlab accepts it,
+     and with it that the firmware of the probe may be updated.
+   * A probe that may be in its boot loader (`1366:0101`, one vendor interface, no serial
+     port) is first asked for its firmware name over USB, because older J-Links use the
+     same id. If it is the boot loader or gives no answer, `JLinkExe` is not started, with
+     the variable set too. Unplug the probe, power it off, and plug it in again without
+     holding its IF BOOT/RESET button.
 
 ```yaml
 devices:

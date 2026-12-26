@@ -51,7 +51,7 @@ func TestIOKitChecks(t *testing.T) {
 	}
 
 	cs = iokitChecks("n", iokitJLink, []usb.Device{btl})
-	if c := find(cs, "J-Link: detected"); c.Level != CheckWarn || !strings.Contains(c.Detail, "replug") {
+	if c := find(cs, "J-Link: detected"); c.Level != CheckWarn || !strings.Contains(c.Detail, "may be in its boot loader") || !strings.Contains(c.Detail, "unplug it") || strings.Contains(c.Detail, "JLinkExe") {
 		t.Errorf("bootloader: %+v", c)
 	}
 	for _, c := range cs {

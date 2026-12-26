@@ -96,8 +96,15 @@ needs the same token, `allow_flash` and backup.
 Target names are resolved against SEGGER's device list (`ExpDevListXML`)
 before any session: `JLinkExe` opens a modal device picker for an unknown name
 even with `-NoGui 1`, which blocked a headless run. Scripts start with
-`exec HideDeviceSelection = 1`; `SetBatchMode` is avoided because it accepts
-dialog defaults (an unsecure prompt defaults to a mass erase). A per-call
+`exec DisableAutoUpdateFW`, `exec SuppressInfoUpdateFW` and
+`exec HideDeviceSelection = 1`, in this order: the third one opens the probe
+(seen in the log of V9.24a), and SEGGER's software may update its firmware then.
+J-Link software before V7.82c cannot take such a command earlier (its release
+notes) and is refused unless the user accepts an update. `SetBatchMode` is
+avoided because it accepts dialog defaults (an unsecure prompt defaults to a
+mass erase). A probe in its boot loader is refused before `JLinkExe` starts:
+such a probe was seen to get an update during a memory read, and it is not
+documented that `DisableAutoUpdateFW` prevents that. A per-call
 timeout kills only the spawned `JLinkExe`.
 
 Errors: a target that does not answer is `SWD_NO_ACK` with a VTref/wiring hint

@@ -36,6 +36,8 @@ import (
 	"github.com/faronov/hwlab/internal/usb"
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 	"github.com/faronov/hwlab/pkg/pluginsdk"
+	"github.com/faronov/hwlab/plugins/jlinknative/protocol"
+	jusb "github.com/faronov/hwlab/plugins/jlinknative/usb"
 )
 
 // maxMemBytes bounds one read.
@@ -65,6 +67,10 @@ type Plugin struct {
 	sysfs string
 	cmd   Commander
 
+	// firmware asks a probe that may be in its boot loader; nil = no check.
+	firmware func(context.Context, jusb.Info) (protocol.VersionInfo, error)
+	usbRoot  string
+
 	mu       sync.Mutex
 	cfg      map[string]map[string]any
 	locks    map[string]*sync.Mutex
@@ -76,7 +82,11 @@ type Plugin struct {
 }
 
 // New returns the plugin using the real J-Link Commander.
-func New() *Plugin { return NewWith(DefaultSysfs, &ExecCommander{}) }
+func New() *Plugin {
+	p := NewWith(DefaultSysfs, &ExecCommander{})
+	p.firmware, p.usbRoot = firmwareName, usb.DefaultRoot
+	return p
+}
 
 // NewWith injects the USB tree root and the commander (tests).
 func NewWith(sysfs string, c Commander) *Plugin {
@@ -315,7 +325,13 @@ func (p *Plugin) run(ctx context.Context, id string, t Target, script []string) 
 	l := p.lock(id)
 	l.Lock()
 	defer l.Unlock()
+	if err := p.checkBootloader(ctx, id); err != nil {
+		return "", err
+	}
 	out, err := p.cmd.Run(ctx, id, t, script)
+	if err := updateStarted(id, out); err != nil {
+		return out, err
+	}
 	if err != nil {
 		if errors.Is(err, ErrTimeout) {
 			return out, status.Errorf(codes.DeadlineExceeded, "J-Link: %v", err)
@@ -720,6 +736,11 @@ func (p *Plugin) StartCapture(ctx context.Context, req pluginsdk.CaptureRequest,
 		return &rttCapture{cfg: rc, serial: req.DeviceID, cmd: p.cmd, clock: req.Clock, sink: sink},
 			&pluginsdk.CaptureStart{Streams: []*pluginv1.StreamInfo{{StreamId: rttStream, Kind: "log",
 				Attributes: withReset(map[string]string{"source": LogSource, "channel": "0", "rtt": "disabled"})}}}, nil
+	}
+	if rc.launch {
+		if err := p.checkBootloader(ctx, req.DeviceID); err != nil {
+			return nil, nil, err
+		}
 	}
 	if _, explicit := cfg["rtt_port"]; !explicit && rc.launch {
 		// Each probe's commander serves RTT on its own telnet port; a fixed

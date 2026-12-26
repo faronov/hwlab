@@ -547,9 +547,12 @@ func cmsisdapChecks(installed bool) []DoctorCheck {
 	return checks
 }
 
+// jlinkBootNote is about USB id 1366:0101. The probe itself is not asked.
+const jlinkBootNote = "may be in its boot loader and then answers no commands (older J-Links have the same id): if it does not work, unplug it, power it off, and plug it in again without holding its IF BOOT/RESET button"
+
 // jlinkNativeChecks reports the native J-Link backend (jlink-native): SEGGER
-// probes on the bus, whether the device node opens, a probe stuck in its
-// bootloader (it needs a physical replug) and every capability graded
+// probes on the bus, whether the device node opens, a probe that may be
+// in its boot loader (it needs a physical replug) and every capability graded
 // separately. Nothing here talks to the probe.
 func jlinkNativeChecks(installed bool) []DoctorCheck {
 	const name = "J-Link: native backend (jlink-native)"
@@ -578,7 +581,7 @@ func jlinkNativeChecks(installed bool) []DoctorCheck {
 		serial := read(dir, "serial")
 		serial = strings.TrimLeft(serial, "0")
 		if pid == "0101" {
-			checks = append(checks, DoctorCheck{"J-Link: detected", CheckWarn, "1366:0101 runs its bootloader and answers no commands: unplug and replug it, or run JLinkExe (it reinstalls the probe firmware)"})
+			checks = append(checks, DoctorCheck{"J-Link: detected", CheckWarn, "1366:0101 " + jlinkBootNote})
 			continue
 		}
 		checks = append(checks, DoctorCheck{"J-Link: detected", CheckOK, fmt.Sprintf("1366:%s %s; the native id is jlink-native:%s (USB serial; bus/device numbers are never identity)", pid, read(dir, "product"), serial)})

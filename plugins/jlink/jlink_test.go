@@ -586,7 +586,7 @@ func TestExecCommanderArgsAndScript(t *testing.T) {
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "JLinkExe")
 	// A stand-in for JLinkExe: records its arguments and the command file.
-	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + dir + "/args\nwhile [ $# -gt 0 ]; do [ \"$1\" = -CommandFile ] && cp \"$2\" " + dir + "/cmds; shift; done\necho 'Cortex-M4 identified.'\n"
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + dir + "/args\nwhile [ $# -gt 0 ]; do [ \"$1\" = -CommandFile ] && cp \"$2\" " + dir + "/cmds; shift; done\necho 'SEGGER J-Link Commander V7.82c (Compiled Nov 16 2022)'\necho 'Cortex-M4 identified.'\n"
 	if err := os.WriteFile(exe, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -602,7 +602,8 @@ func TestExecCommanderArgsAndScript(t *testing.T) {
 		}
 	}
 	cmds, _ := os.ReadFile(dir + "/cmds")
-	if string(cmds) != "exec HideDeviceSelection = 1\nexec SuppressInfoUpdateFW\nh\nmem8 0x0 4\nexit\n" {
+	// HideDeviceSelection opens the probe, so it must not come first.
+	if string(cmds) != "exec DisableAutoUpdateFW\nexec SuppressInfoUpdateFW\nexec HideDeviceSelection = 1\nh\nmem8 0x0 4\nexit\n" {
 		t.Errorf("command file %q", cmds)
 	}
 	if _, err := (&ExecCommander{Exe: filepath.Join(dir, "missing")}).find(); err != nil {
@@ -610,6 +611,72 @@ func TestExecCommanderArgsAndScript(t *testing.T) {
 		if !strings.Contains(err.Error(), ExeEnv) {
 			t.Errorf("hint should mention %s: %v", ExeEnv, err)
 		}
+	}
+}
+
+// An RTT session opens the probe before it reads its input: the guard must be
+// in the command file, which must not end the session.
+func TestRTTSessionStartsWithTheGuard(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "JLinkExe")
+	script := "#!/bin/sh\necho 'SEGGER J-Link Commander V9.24a (Compiled Mar  5 2026)'\nusb=\nwhile [ $# -gt 0 ]; do [ \"$1\" = -USB ] && usb=1; [ \"$1\" = -CommandFile ] && file=$2; shift; done\n" +
+		"[ -n \"$usb\" ] || exit 0\ncp \"$file\" " + dir + "/cmds\necho \"$file\" > " + dir + "/name\ncat > " + dir + "/input\n"
+	if err := os.WriteFile(exe, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stop, err := (&ExecCommander{Exe: exe}).Start(context.Background(), "683123456", Target{Device: "NRF52840_XXAA"}, 19021, 0x20000000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	cmds, _ := os.ReadFile(dir + "/cmds")
+	if string(cmds) != "exec DisableAutoUpdateFW\nexec SuppressInfoUpdateFW\nexec HideDeviceSelection = 1\n" {
+		t.Errorf("command file %q", cmds)
+	}
+	if in, _ := os.ReadFile(dir + "/input"); string(in) != "exec SetRTTAddr 0x20000000\nexit\n" {
+		t.Errorf("input %q", in)
+	}
+	name, _ := os.ReadFile(dir + "/name")
+	if _, err := os.Stat(strings.TrimSpace(string(name))); len(name) == 0 || !os.IsNotExist(err) {
+		t.Errorf("command file %q left behind: %v", name, err)
+	}
+}
+
+// Before V7.82c the Commander may open the probe before it takes the command
+// not to update it; only the user can accept that.
+func TestOldCommanderNeverSeesAProbe(t *testing.T) {
+	for banner, ok := range map[string]bool{
+		"SEGGER J-Link Commander V7.58b (Compiled Nov 16 2021)": false,
+		"SEGGER J-Link Commander V7.82b (Compiled Nov  4 2022)": false,
+		"SEGGER J-Link Commander V7.82 (Compiled Oct 13 2022)":  false,
+		"SEGGER J-Link Commander V6.98e (Compiled Mar 29 2021)": false,
+		"something else": false,
+		"SEGGER J-Link Commander V7.84 (Compiled Dec 23 2022)": true,
+		"SEGGER J-Link Commander V8.10 (Compiled Sep 26 2024)": true,
+	} {
+		dir := t.TempDir()
+		exe := filepath.Join(dir, "JLinkExe")
+		if err := os.WriteFile(exe, []byte("#!/bin/sh\necho '"+banner+"'\nfor a; do [ \"$a\" = -USB ] && touch "+dir+"/probe; done\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_, err := (&ExecCommander{Exe: exe}).Run(context.Background(), "1", Target{}, []string{"hwinfo"})
+		_, statErr := os.Stat(dir + "/probe")
+		if (err == nil) != ok || (statErr == nil) != ok {
+			t.Errorf("%s: err %v, probe used %v", banner, err, statErr == nil)
+		}
+		if ok {
+			continue
+		}
+		if err != nil && (!strings.Contains(err.Error(), "V7.82c") || !strings.Contains(err.Error(), UpdateEnv+"=1")) {
+			t.Errorf("%s: %v", banner, err)
+		}
+		for v, accepted := range map[string]bool{"0": false, "1": true} {
+			t.Setenv(UpdateEnv, v)
+			if _, err := (&ExecCommander{Exe: exe}).Run(context.Background(), "1", Target{}, []string{"hwinfo"}); (err == nil) != accepted {
+				t.Errorf("%s with %s=%s: %v", banner, UpdateEnv, v, err)
+			}
+		}
+		t.Setenv(UpdateEnv, "")
 	}
 }
 

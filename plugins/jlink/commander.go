@@ -10,8 +10,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/faronov/hwlab/internal/ownedtemp"
@@ -19,6 +21,10 @@ import (
 
 // ExeEnv overrides the J-Link Commander executable.
 const ExeEnv = "HWLAB_JLINK_EXE"
+
+// UpdateEnv set to 1 accepts J-Link software older than minVersion, which may
+// update the firmware of the probe.
+const UpdateEnv = "HWLAB_JLINK_ALLOW_PROBE_FIRMWARE_UPDATE"
 
 // DefaultRTTPort is the RTT telnet port of the J-Link software.
 const DefaultRTTPort = 19021
@@ -49,14 +55,45 @@ type Commander interface {
 	DeviceDatabase(ctx context.Context) ([]byte, error)
 }
 
-// dialogGuard runs first in every script that talks to a probe: it asks the
-// J-Link DLL not to open the device selection dialog, which would block a
-// headless run until someone closes it (-NoGui alone does not prevent the
-// device picker; names are also resolved against SEGGER's list before any
-// launch). Firmware updates are only suppressed, never run. SetBatchMode is
-// deliberately not used: it answers dialogs with their default, and the
-// default of an "unsecure device?" prompt is a mass erase.
-var dialogGuard = []string{"exec HideDeviceSelection = 1", "exec SuppressInfoUpdateFW"}
+// dialogGuard runs first in every script that talks to a probe.
+//
+// The order matters. SEGGER's software may update the firmware of a probe
+// when it opens it; with -NoGui it was seen to do so without asking. The first
+// command that needs the probe opens it, and HideDeviceSelection is one (seen
+// in the log of V9.24a), so DisableAutoUpdateFW comes before it. For a probe in
+// its boot loader hwlab does not rely on this: see checkBootloader.
+//
+// HideDeviceSelection keeps the DLL from opening the device picker, which
+// would block a headless run (-NoGui alone does not; names are also resolved
+// against SEGGER's list before any launch). SetBatchMode is deliberately not
+// used: it answers dialogs with their default, and the default of an "unsecure
+// device?" prompt is a mass erase.
+var dialogGuard = []string{"exec DisableAutoUpdateFW", "exec SuppressInfoUpdateFW", "exec HideDeviceSelection = 1"}
+
+// minVersion is the first version that takes such a command in time. Its
+// release notes: "Some command strings [...] could not be set prior to opening
+// a connection to J-Link, although the command string required that. Fixed."
+const minVersion = "V7.82c"
+
+var reCommander = regexp.MustCompile(`SEGGER J-Link Commander V(\d+)\.(\d+)([a-z]?)`)
+
+// checkVersion refuses a Commander, by its start banner, that may open a probe
+// before it takes the guard.
+func checkVersion(exe, banner string) error {
+	m := reCommander.FindStringSubmatch(banner)
+	if m == nil {
+		return fmt.Errorf("%s did not report its version, and only J-Link software %s or newer can be told in time not to update the probe's firmware (%s=1 accepts that it may be updated); output: %v", exe, minVersion, UpdateEnv, tail(banner, 3))
+	}
+	major, err1 := strconv.Atoi(m[1])
+	minor, err2 := strconv.Atoi(m[2])
+	if err := errors.Join(err1, err2); err != nil {
+		return err
+	}
+	if major < 7 || major == 7 && (minor < 82 || minor == 82 && m[3] < "c") {
+		return fmt.Errorf("%s is J-Link software V%s.%s%s, which may update the probe's firmware when it connects and cannot be told in time not to: install %s or newer, point %s to one, or set %s=1 to accept that the firmware may be updated", exe, m[1], m[2], m[3], minVersion, ExeEnv, UpdateEnv)
+	}
+	return nil
+}
 
 type timeoutKey struct{}
 
@@ -70,6 +107,47 @@ func WithTimeout(ctx context.Context, d time.Duration) context.Context {
 type ExecCommander struct {
 	Exe     string        // overrides discovery
 	Timeout time.Duration // per Run; default 60 s
+
+	mu      sync.Mutex
+	checked string // executable that passed checkVersion
+}
+
+// ready runs the Commander once without a probe to see its version.
+func (c *ExecCommander) ready(ctx context.Context, exe string) error {
+	if ok, err := strconv.ParseBool(os.Getenv(UpdateEnv)); err == nil && ok {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.checked == exe {
+		return nil
+	}
+	dir, script, err := commandFile("exit")
+	if err != nil {
+		return err
+	}
+	out, err := c.exec(ctx, exe, []string{"-NoGui", "1", "-ExitOnError", "1", "-CommandFile", script})
+	if err := errors.Join(err, dir.Close()); err != nil {
+		return err
+	}
+	if err := checkVersion(exe, out); err != nil {
+		return err
+	}
+	c.checked = exe
+	return nil
+}
+
+// commandFile writes a Commander script into a directory of its own.
+func commandFile(lines ...string) (*ownedtemp.Dir, string, error) {
+	dir, err := ownedtemp.New("hwlab-jlink-")
+	if err != nil {
+		return nil, "", err
+	}
+	script := dir.File("commands.jlink")
+	if err := os.WriteFile(script, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		return nil, "", errors.Join(err, dir.Close())
+	}
+	return dir, script, nil
 }
 
 var windowsExe = `C:\Program Files\SEGGER\JLink\JLink.exe`
@@ -128,17 +206,11 @@ func (c *ExecCommander) Run(ctx context.Context, serial string, t Target, script
 	if err != nil {
 		return "", err
 	}
-	dir, err := ownedtemp.New("hwlab-jlink-")
-	if err != nil {
-		return "", err
-	}
-	defer func() { err = errors.Join(err, dir.Close()) }()
-	f, err := os.OpenFile(dir.File("commands.jlink"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return "", err
-	}
 	lines := []string{}
 	if serial != "" {
+		if err := c.ready(ctx, exe); err != nil {
+			return "", err
+		}
 		lines = append(lines, dialogGuard...)
 	}
 	if t.Interface == "cJTAG" && t.Device != "" {
@@ -146,15 +218,12 @@ func (c *ExecCommander) Run(ctx context.Context, serial string, t Target, script
 		// an explicit connect does (TI CC13xx/CC26xx ICEPick).
 		lines = append(lines, "connect")
 	}
-	lines = append(append(lines, script...), "exit")
-	if _, err := f.WriteString(strings.Join(lines, "\n") + "\n"); err != nil {
-		return "", errors.Join(err, f.Close())
+	dir, file, err := commandFile(append(append(lines, script...), "exit")...)
+	if err != nil {
+		return "", err
 	}
-	if err := f.Close(); err != nil {
-		return "", fmt.Errorf("close Commander script: %w", err)
-	}
-
-	return c.exec(ctx, exe, append(t.args(serial), "-CommandFile", f.Name()))
+	defer func() { err = errors.Join(err, dir.Close()) }()
+	return c.exec(ctx, exe, append(t.args(serial), "-CommandFile", file))
 }
 
 // exec runs the commander with a timeout. Only the child it started is
@@ -217,12 +286,27 @@ func (c *ExecCommander) DeviceDatabase(ctx context.Context) (data []byte, err er
 }
 
 // Start implements Commander.
-func (c *ExecCommander) Start(_ context.Context, serial string, t Target, rttPort int, rttAddr uint64) (func(), error) {
+func (c *ExecCommander) Start(ctx context.Context, serial string, t Target, rttPort int, rttAddr uint64) (_ func(), err error) {
 	exe, err := c.find()
 	if err != nil {
 		return nil, err
 	}
-	args := append(t.args(serial), "-RTTTelnetPort", strconv.Itoa(rttPort))
+	if err := c.ready(ctx, exe); err != nil {
+		return nil, err
+	}
+	// The guard comes in a file: without one the Commander opens the probe as
+	// soon as it starts (SEGGER's documentation of SuppressGUI), before it reads
+	// its input. An "exit" in the file would end the session.
+	dir, guard, err := commandFile(dialogGuard...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, dir.Close())
+		}
+	}()
+	args := append(t.args(serial), "-RTTTelnetPort", strconv.Itoa(rttPort), "-CommandFile", guard)
 	cmd := exec.Command(exe, args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -231,12 +315,6 @@ func (c *ExecCommander) Start(_ context.Context, serial string, t Target, rttPor
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start %s: %w", filepath.Base(exe), err)
-	}
-	for _, l := range dialogGuard {
-		if _, err := fmt.Fprintln(stdin, l); err != nil {
-			_ = cmd.Process.Kill()
-			return nil, fmt.Errorf("send %s: %w", l, err)
-		}
 	}
 	if rttAddr != 0 {
 		if _, err := fmt.Fprintf(stdin, "exec SetRTTAddr 0x%X\n", rttAddr); err != nil {
@@ -258,6 +336,9 @@ func (c *ExecCommander) Start(_ context.Context, serial string, t Target, rttPor
 		case <-time.After(3 * time.Second):
 			_ = cmd.Process.Kill()
 			<-done
+		}
+		if err := dir.Close(); err != nil {
+			slog.Warn("remove Commander script", "err", err)
 		}
 	}
 	return stop, nil
