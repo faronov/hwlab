@@ -52,6 +52,20 @@ func Outcome(ctx context.Context, dangerous bool, call string, err error) error 
 		Msg: fmt.Sprintf("%s has an unknown outcome, %s: %v. Do not repeat it: list the devices and read the state back first", call, why, err)}
 }
 
+// NotClosed reports a device that was not closed properly although it may be
+// what powers or holds the target. ctx is that of the close.
+func NotClosed(ctx context.Context, name string, err error) error {
+	msg := fmt.Sprintf("closing %s failed: %v", name, err)
+	const unknown = "whether it still powers or holds the target is unknown, check it by hand"
+	switch {
+	case errors.Is(err, ErrCrashed), errors.Is(err, ErrLost):
+		msg = fmt.Sprintf("%s was not closed, its plugin died: %v; %s", name, err, unknown)
+	case ctx.Err() != nil:
+		msg = fmt.Sprintf("closing %s got no answer in time: %v; %s", name, err, unknown)
+	}
+	return &apperr.Error{Code: apperr.UnknownOutcome, Err: err, Msg: msg}
+}
+
 // cutOff recognises a deadline that the plugin's side of the connection saw
 // first, a moment before ctx itself expires.
 func cutOff(ctx context.Context, err error) bool {

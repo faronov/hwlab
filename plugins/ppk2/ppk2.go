@@ -75,7 +75,7 @@ func (p *Plugin) Info() *pluginv1.PluginInfo {
 		Methods: []*pluginv1.MethodSpec{
 			{Capability: pluginv1.CapPowerMeasurement, Name: "get_metadata", Description: "read calibration metadata", Danger: pluginv1.Danger_DANGER_SAFE},
 			{Capability: pluginv1.CapPowerSource, Name: "set_voltage", Description: "set source-meter supply voltage (args: mv 800..5000)", Danger: pluginv1.Danger_DANGER_CONFIRM},
-			{Capability: pluginv1.CapPowerSource, Name: "set_dut_power", Description: "switch the DUT supply on/off (args: on)", Danger: pluginv1.Danger_DANGER_CONFIRM},
+			{Capability: pluginv1.CapPowerSource, Name: "set_dut_power", Description: "switch the DUT supply on/off (args: on); once on it stays on, also after the run and when hwlab ends or is killed, until it is switched off", Danger: pluginv1.Danger_DANGER_CONFIRM},
 		},
 		// Driving a supply voltage into a DUT can destroy it. PrepareConfig
 		// names what a configuration does whatever its spelling.

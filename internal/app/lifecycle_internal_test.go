@@ -151,19 +151,24 @@ func TestRunOwnsItsDevices(t *testing.T) {
 	}
 }
 
-// A USB power cycle takes the port from under every device on it.
-func TestPowerCycleOfADeviceInARunIsBusy(t *testing.T) {
-	l := newLab(t)
+// addHub puts "probe" on a port of a hub that can switch it.
+func (l *lab) addHub(t *testing.T) {
 	hub := stubDevice("hub", pluginv1.CapPowerSwitch)
 	hub.Properties = map[string]string{"usb_hub_location": "3-1"}
 	l.s.devs[1].Properties = map[string]string{"usb_location": "3-1.2", "usb": "303a:1001"}
 	l.s.devs = append(l.s.devs, hub)
 	l.s.info.Methods = append(l.s.info.Methods, &pluginv1.MethodSpec{Capability: pluginv1.CapPowerSwitch, Name: "power_cycle", Danger: pluginv1.Danger_DANGER_CONFIRM})
 	old := readUSBTopology
-	defer func() { readUSBTopology = old }()
+	t.Cleanup(func() { readUSBTopology = old })
 	readUSBTopology = func() usbTopology {
 		return usbTopology{devices: []usb.Device{{SysName: "3-1", VID: 1, PID: 1}, {SysName: "3-1.2", VID: 0x303a, PID: 0x1001}}, ttyLoc: map[string]string{}}
 	}
+}
+
+// A USB power cycle takes the port from under every device on it.
+func TestPowerCycleOfADeviceInARunIsBusy(t *testing.T) {
+	l := newLab(t)
+	l.addHub(t)
 	r := l.start(t, l.experiment(write(0)))
 	<-l.entered
 	_, err := l.Target(context.Background(), TargetRequest{Plugin: "stub", Device: "probe", Op: OpUSBPowerCycle, Confirm: true})
@@ -437,6 +442,56 @@ func TestControlDeviceThatWasNotClosedFailsTheRun(t *testing.T) {
 			}
 			got := Classify(err)
 			if got.Code != c.code || got.Retryable || !strings.HasPrefix(got.Message, c.first) || !strings.Contains(got.Message, c.contains) {
+				t.Errorf("%+v", got)
+			}
+		})
+	}
+}
+
+// The same for a single operation: what it did stays in the result, and one that
+// only read the device has nothing to undo.
+func TestTargetReportsAFailedClose(t *testing.T) {
+	const left = "the supply MAY STILL BE ON"
+	refused := func(context.Context, *pluginv1.InvokeRequest) error { return errors.New("refused") }
+	for name, c := range map[string]struct {
+		req     TargetRequest
+		invoke  func(context.Context, *pluginv1.InvokeRequest) error
+		err     error
+		warning string // instead of an error
+		first   string
+	}{
+		"read":              {req: TargetRequest{Op: "info"}, warning: "closing stub/probe failed: " + left},
+		"read, plugin died": {req: TargetRequest{Op: "info"}, err: plugin.ErrCrashed, warning: "is unknown"},
+		"change":            {req: TargetRequest{Op: "reset"}, first: "reset succeeded, but closing stub/probe failed"},
+		"failed change":     {req: TargetRequest{Op: "reset"}, invoke: refused, first: "refused"},
+		"change before a read": {req: TargetRequest{Op: "info", Pre: []TargetCall{{Capability: pluginv1.CapDebugProbe, Method: "write"}}},
+			first: "info succeeded, but"},
+		"dangerous configuration": {req: TargetRequest{Op: "info", Config: map[string]any{"supply_mv": 3300.0}}, first: "info succeeded, but"},
+		"usb power cycle":         {req: TargetRequest{Op: OpUSBPowerCycle}, first: "usb-power-cycle succeeded, but closing stub/hub failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newLab(t)
+			l.addHub(t)
+			l.s.info.DangerousConfigKeys = []string{"supply_mv"}
+			l.s.info.Methods = append(l.s.info.Methods, &pluginv1.MethodSpec{Capability: pluginv1.CapDebugProbe, Name: "reset", Danger: pluginv1.Danger_DANGER_CONFIRM})
+			l.s.invoke = c.invoke
+			if c.err == nil {
+				c.err = errors.New(left)
+			}
+			l.s.close = func(string) error { return c.err }
+			c.req.Plugin, c.req.Device, c.req.Confirm = "stub", "probe", true
+			res, err := l.Target(context.Background(), c.req)
+			if res == nil || (c.invoke == nil) != (res.Result != nil) {
+				t.Fatalf("the result is lost: %+v %v", res, err)
+			}
+			if c.warning != "" {
+				if err != nil || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], c.warning) {
+					t.Errorf("%v, warnings %q", err, res.Warnings)
+				}
+				return
+			}
+			got := Classify(err)
+			if got.Code != apperr.UnknownOutcome || got.Retryable || !strings.HasPrefix(got.Message, c.first) || !strings.Contains(got.Message, left) {
 				t.Errorf("%+v", got)
 			}
 		})

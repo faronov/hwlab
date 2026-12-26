@@ -162,6 +162,10 @@ For flows that need them armed, use `pre`/`post` (for example
 flash: the plugin checks the image, backup and token of the operation only when
 it runs, which would be after the erase. A second concurrent open of the same
 probe returns `BUSY`; a vanished client releases the probe.
+When the close fails, an operation that changed something (a call or a
+configuration that needs `confirm`) is an `UNKNOWN_OUTCOME` error with its result
+in `partial`: the device may still power or hold the target. An operation that
+only read keeps its result and gets an entry in `warnings`.
 
 `target_op` with `op=usb-power-cycle` is the exception that spans two
 devices: `device` is the registered device whose USB hub port is cycled and
