@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -126,6 +127,8 @@ type TargetResult struct {
 	Pre    []TargetStep   `json:"pre,omitempty"`
 	Result map[string]any `json:"result,omitempty"`
 	Post   []TargetStep   `json:"post,omitempty"`
+	// Warnings: the device was only read, but could not be closed properly.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // TargetOpNames lists the supported generic operations.
@@ -241,7 +244,8 @@ func (a *App) Target(ctx context.Context, req TargetRequest) (*TargetResult, err
 			}
 		}
 	}
-	cfg, _, err := a.prepareConfig(ctx, b, d, req.Config, pluginv1.ConfigUse_CONFIG_USE_CONTROL, req.Confirm)
+	// changed: something was done that may have to be undone at the close.
+	cfg, changed, err := a.prepareConfig(ctx, b, d, req.Config, pluginv1.ConfigUse_CONFIG_USE_CONTROL, req.Confirm)
 	if err != nil {
 		return nil, err
 	}
@@ -253,7 +257,6 @@ func (a *App) Target(ctx context.Context, req TargetRequest) (*TargetResult, err
 	if err := b.OpenDevice(ctx, d.LocalID, cfg); err != nil {
 		return nil, fmt.Errorf("open %s: %w", d.ID, err)
 	}
-	defer func() { _ = b.CloseDevice(context.WithoutCancel(ctx), d.LocalID) }()
 
 	run := func(c TargetCall) (map[string]any, error) {
 		pb := &pluginv1.InvokeRequest{DeviceId: d.LocalID, Capability: c.Capability, Method: c.Method, ExpectIdentity: d.Expect}
@@ -262,6 +265,7 @@ func (a *App) Target(ctx context.Context, req TargetRequest) (*TargetResult, err
 				return nil, err
 			}
 		}
+		changed = changed || c.dangerous
 		resp, err := plugin.Invoke(ctx, b, pb, c.dangerous)
 		if err != nil {
 			return nil, err
@@ -297,8 +301,23 @@ func (a *App) Target(ctx context.Context, req TargetRequest) (*TargetResult, err
 		}
 		res.Post = append(res.Post, st)
 	}
-	if mainErr != nil {
-		return res, mainErr
+	cctx := context.WithoutCancel(ctx)
+	if cerr := b.CloseDevice(cctx, d.LocalID); cerr != nil {
+		cerr = plugin.NotClosed(cctx, d.ID, cerr)
+		if !changed {
+			res.Warnings = append(res.Warnings, cerr.Error())
+			return res, mainErr
+		}
+		return res, withCloseError(req.Op, mainErr, cerr)
 	}
-	return res, nil
+	return res, mainErr
+}
+
+// withCloseError adds a failed close to the outcome of an operation, which must
+// not look as if it had failed itself.
+func withCloseError(op string, err, cerr error) error {
+	if err != nil {
+		return errors.Join(err, cerr)
+	}
+	return apperr.Newf(apperr.UnknownOutcome, "%s succeeded, but %w", op, cerr)
 }

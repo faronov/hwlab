@@ -423,25 +423,11 @@ func (r *Run) closeControls() error {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
 		if err := t.Backend.CloseDevice(ctx, t.DeviceID); err != nil {
-			errs = append(errs, notClosed(ctx, t.Alias, err))
+			errs = append(errs, plugin.NotClosed(ctx, t.Alias, err))
 		}
 		cancel()
 	}
 	return errors.Join(errs...)
-}
-
-// notClosed reports a control device that was not closed properly. It may be
-// what powers the target.
-func notClosed(ctx context.Context, alias string, err error) error {
-	msg := fmt.Sprintf("closing %s failed: %v", alias, err)
-	const unknown = "whether it still powers or holds the target is unknown, check it by hand"
-	switch {
-	case errors.Is(err, plugin.ErrCrashed), errors.Is(err, plugin.ErrLost):
-		msg = fmt.Sprintf("%s was not closed, its plugin died: %v; %s", alias, err, unknown)
-	case ctx.Err() != nil:
-		msg = fmt.Sprintf("closing %s got no answer within %s: %v; %s", alias, closeTimeout, err, unknown)
-	}
-	return &apperr.Error{Code: apperr.UnknownOutcome, Err: err, Msg: msg}
 }
 
 func (r *Run) findDevice(alias string) (Target, bool) {
