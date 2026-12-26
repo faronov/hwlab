@@ -8,7 +8,8 @@ const ProtocolVersion uint32 = 3
 const (
 	// EnvSocket is the unix socket path the plugin must listen on.
 	EnvSocket = "HWLAB_PLUGIN_SOCKET"
-	// EnvWatchStdin tells the plugin to exit when stdin is closed (core death).
+	// EnvWatchStdin tells the plugin to close its devices and exit when stdin
+	// is closed (core death).
 	EnvWatchStdin = "HWLAB_PLUGIN_WATCH_STDIN"
 	// HandshakePrefix starts the single stdout line a plugin prints once it is
 	// listening: HWLAB-PLUGIN|<protocol_version>|unix|<path>.

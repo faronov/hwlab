@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"os/signal"
@@ -35,9 +36,22 @@ func Main(p Plugin) {
 	}
 }
 
+// ShutdownTimeout bounds the end of a plugin: ending its captures and closing
+// every device that is still open.
+const ShutdownTimeout = 10 * time.Second
+
+// Within ShutdownTimeout, by device and at the same time for all of them:
+// variables for tests.
+var (
+	settleTimeout = 7 * time.Second // for its captures and calls to end
+	closeTimeout  = 6 * time.Second // for closing it
+)
+
 // Serve runs the plugin until the core disconnects, Shutdown is called, the
-// context ends or a termination signal arrives. Startup and socket cleanup
-// failures are returned without discarding the original serving error.
+// context ends or a termination signal arrives. Then it ends the captures and
+// closes the devices that are still open, so that a core that was killed leaves
+// nothing powered or held. Startup and socket cleanup failures are returned
+// without discarding the original serving error.
 func Serve(ctx context.Context, p Plugin, log *slog.Logger) (serveErr error) {
 	sockPath := os.Getenv(pluginv1.EnvSocket)
 	if sockPath == "" {
@@ -66,6 +80,10 @@ func Serve(ctx context.Context, p Plugin, log *slog.Logger) (serveErr error) {
 			serveErr = errors.Join(serveErr, fmt.Errorf("close plugin listener: %w", err))
 		}
 	}()
+
+	// When the core is killed nobody reads our stderr any more. Unless SIGPIPE is
+	// asked for, the next log line would then end the process on the spot.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -105,6 +123,7 @@ func Serve(ctx context.Context, p Plugin, log *slog.Logger) (serveErr error) {
 		return fmt.Errorf("write plugin handshake: %w", err)
 	}
 	if err := gs.Serve(lis); err != nil && ctx.Err() == nil {
+		srv.closeAll()
 		return err
 	}
 	return nil
@@ -113,6 +132,7 @@ func Serve(ctx context.Context, p Plugin, log *slog.Logger) (serveErr error) {
 var errAbandoned = errors.New("capture start abandoned")
 
 type captureState struct {
+	device    string
 	cancel    context.CancelCauseFunc
 	sink      *Sink
 	delivered bool // the core got the answer to the start; guarded by server.mu
@@ -131,23 +151,117 @@ type server struct {
 
 	mu       sync.Mutex
 	captures map[string]*captureState
+	devices  map[string]*deviceState
+	closing  bool // set once; no new open, capture or call after it
 }
+
+// deviceState is what the server knows about one device; guarded by server.mu.
+type deviceState struct {
+	open  bool
+	calls sync.WaitGroup // opens, closes and invokes in progress
+}
+
+var errClosing = status.Error(codes.Unavailable, "the plugin is shutting down")
 
 func newServer(ctx context.Context, p Plugin, log *slog.Logger) *server {
-	return &server{p: p, log: log, baseCtx: ctx, shutdown: make(chan struct{}), captures: map[string]*captureState{}}
+	return &server{p: p, log: log, baseCtx: ctx, shutdown: make(chan struct{}), captures: map[string]*captureState{}, devices: map[string]*deviceState{}}
 }
 
-func (s *server) closeAll() {
+// begin registers a call on a device, unless the plugin is shutting down.
+func (s *server) begin(id string) (end func(), err error) {
 	s.mu.Lock()
-	caps := make([]*captureState, 0, len(s.captures))
+	defer s.mu.Unlock()
+	if s.closing {
+		return nil, errClosing
+	}
+	d := s.devices[id]
+	if d == nil {
+		d = &deviceState{}
+		s.devices[id] = d
+	}
+	d.calls.Add(1)
+	return d.calls.Done, nil
+}
+
+func (s *server) setOpen(id string, open bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.devices[id].open = open
+}
+
+// closeAll ends every capture and closes every open device. It returns after
+// ShutdownTimeout at the latest, whatever the plugin does.
+func (s *server) closeAll() {
+	ctx, cancel := context.WithTimeout(context.Background(), ShutdownTimeout)
+	defer cancel()
+	s.mu.Lock()
+	s.closing = true
+	captures := map[string][]*captureState{}
 	for _, c := range s.captures {
-		caps = append(caps, c)
-	}
-	s.mu.Unlock()
-	for _, c := range caps {
 		c.cancel(errAbandoned)
-		<-c.done
+		captures[c.device] = append(captures[c.device], c)
+		if s.devices[c.device] == nil {
+			s.devices[c.device] = &deviceState{}
+		}
 	}
+	devices := maps.Clone(s.devices)
+	s.mu.Unlock()
+	var wg sync.WaitGroup
+	for id, d := range devices {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			within(ctx, settleTimeout, func(context.Context) {
+				d.calls.Wait()
+				for _, c := range captures[id] {
+					<-c.done
+				}
+			})
+			s.mu.Lock()
+			open := d.open
+			s.mu.Unlock()
+			if !open {
+				return
+			}
+			var err error
+			if !within(ctx, closeTimeout, func(ctx context.Context) { err = s.close(ctx, id) }) {
+				s.log.Error("closing a device at shutdown did not end in time", "device", id)
+			} else if err != nil {
+				s.log.Error("closing a device at shutdown failed", "device", id, "err", err)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// within waits for f, which may ignore its context, no longer than limit.
+func within(ctx context.Context, limit time.Duration, f func(context.Context)) bool {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	done := make(chan struct{})
+	go func() { defer close(done); f(ctx) }()
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// close closes a device of the plugin. One that failed to close still counts as
+// open: closing it is tried again at shutdown.
+func (s *server) close(ctx context.Context, id string) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.log.Error("panic while closing a device", "device", id, "panic", r, "stack", string(debug.Stack()))
+			err = status.Errorf(codes.Internal, "plugin panic: %v", r)
+		}
+	}()
+	if err := s.p.CloseDevice(ctx, id); err != nil {
+		return err
+	}
+	s.setOpen(id, false)
+	return nil
 }
 
 func (s *server) Handshake(_ context.Context, req *pluginv1.HandshakeRequest) (*pluginv1.HandshakeResponse, error) {
@@ -184,14 +298,20 @@ func (s *server) PrepareConfig(ctx context.Context, req *pluginv1.PrepareConfigR
 }
 
 func (s *server) OpenDevice(ctx context.Context, req *pluginv1.OpenDeviceRequest) (*pluginv1.OpenDeviceResponse, error) {
+	end, err := s.begin(req.GetDeviceId())
+	if err != nil {
+		return nil, err
+	}
+	defer end()
 	if err := s.p.OpenDevice(ctx, req.GetDeviceId(), structToMap(req.GetConfig())); err != nil {
 		return nil, toStatus(err)
 	}
+	s.setOpen(req.GetDeviceId(), true)
 	if ctx.Err() != nil {
 		// Nobody learns that the device is open, so nobody would close it.
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()
-		if err := s.p.CloseDevice(cctx, req.GetDeviceId()); err != nil {
+		if err := s.close(cctx, req.GetDeviceId()); err != nil {
 			s.log.Error("closing a device whose open was cancelled failed", "device", req.GetDeviceId(), "err", err)
 		}
 		return nil, status.FromContextError(ctx.Err()).Err()
@@ -200,7 +320,12 @@ func (s *server) OpenDevice(ctx context.Context, req *pluginv1.OpenDeviceRequest
 }
 
 func (s *server) CloseDevice(ctx context.Context, req *pluginv1.CloseDeviceRequest) (*pluginv1.CloseDeviceResponse, error) {
-	if err := s.p.CloseDevice(ctx, req.GetDeviceId()); err != nil {
+	end, err := s.begin(req.GetDeviceId())
+	if err != nil {
+		return nil, err
+	}
+	defer end()
+	if err := s.close(ctx, req.GetDeviceId()); err != nil {
 		return nil, toStatus(err)
 	}
 	return &pluginv1.CloseDeviceResponse{}, nil
@@ -216,8 +341,13 @@ func (s *server) StartCapture(ctx context.Context, req *pluginv1.StartCaptureReq
 	sink := newSink(DefaultSinkDepth)
 	// Registered before the hardware is touched, so that StopCapture and
 	// shutdown reach a capture that is still starting.
-	st := &captureState{cancel: cancel, sink: sink, done: make(chan struct{})}
+	st := &captureState{device: req.GetDeviceId(), cancel: cancel, sink: sink, done: make(chan struct{})}
 	s.mu.Lock()
+	if s.closing {
+		s.mu.Unlock()
+		cancel(nil)
+		return nil, errClosing
+	}
 	if _, ok := s.captures[id]; ok {
 		s.mu.Unlock()
 		cancel(nil)
@@ -346,6 +476,11 @@ func (s *server) StreamEvents(req *pluginv1.StreamEventsRequest, stream grpc.Ser
 }
 
 func (s *server) Invoke(ctx context.Context, req *pluginv1.InvokeRequest) (*pluginv1.InvokeResponse, error) {
+	end, err := s.begin(req.GetDeviceId())
+	if err != nil {
+		return nil, err
+	}
+	defer end()
 	resp, err := s.p.Invoke(ctx, req)
 	if err != nil {
 		return nil, toStatus(err)

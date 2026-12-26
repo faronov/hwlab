@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
 
 	"github.com/faronov/hwlab/internal/testutil"
+	"github.com/faronov/hwlab/plugins/fake"
 )
 
 func newManager(t *testing.T) *Manager {
@@ -172,6 +174,65 @@ func TestInterruptedDangerousCallHasAnUnknownOutcome(t *testing.T) {
 	} {
 		if !unknown(Outcome(context.Background(), true, "x", err)) {
 			t.Errorf("%s is not an unknown outcome", name)
+		}
+	}
+}
+
+const killedCoreEnv = "HWLAB_TEST_KILLED_CORE"
+
+// killedCore is the core of TestKilledCoreLeavesNoDeviceOpen: it opens a device,
+// starts a capture on another one and says so. It never closes them.
+func killedCore(t *testing.T, plugins string) {
+	ctx := context.Background()
+	m := NewManager(Options{Paths: []string{plugins}, CoreVersion: "test", Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	m.Discover()
+	b, err := m.Get(ctx, "fake")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{fake.DevControl, fake.DevPower} {
+		if err := b.OpenDevice(ctx, id, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := b.StartCapture(ctx, &pluginv1.StartCaptureRequest{DeviceId: fake.DevPower, CaptureId: "c"}); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("ready")
+	select {}
+}
+
+// Nobody closes the devices of a core that was killed, and nobody reads the
+// messages of its plugins any more. The plugin closes them itself and exits.
+func TestKilledCoreLeavesNoDeviceOpen(t *testing.T) {
+	if dir := os.Getenv(killedCoreEnv); dir != "" {
+		killedCore(t, dir)
+	}
+	state := t.TempDir()
+	core := exec.Command(os.Args[0], "-test.run=^TestKilledCoreLeavesNoDeviceOpen$")
+	core.Env = append(os.Environ(), killedCoreEnv+"="+testutil.BuildFakePlugin(t), fake.StateDirEnv+"="+state)
+	core.Stderr = os.Stderr
+	out, err := core.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := core.Start(); err != nil {
+		t.Fatal(err)
+	}
+	line := make([]byte, len("ready"))
+	_, rerr := io.ReadFull(out, line)
+	kerr := core.Process.Kill()
+	_ = core.Wait()
+	if rerr != nil || kerr != nil || string(line) != "ready" {
+		t.Fatalf("the core said %q: %v %v", line, rerr, kerr)
+	}
+	for _, id := range []string{fake.DevControl, fake.DevPower} {
+		var got []byte
+		for deadline := time.Now().Add(20 * time.Second); string(got) != "closed" && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			got, _ = os.ReadFile(filepath.Join(state, id))
+		}
+		if string(got) != "closed" {
+			t.Errorf("%s stayed %q after the core was killed", id, got)
 		}
 	}
 }

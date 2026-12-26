@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -184,5 +185,113 @@ func TestCancelledOpenIsClosedAgain(t *testing.T) {
 	}
 	if len(p.closed) != 1 || p.closed[0] != "d" {
 		t.Errorf("closed %v", p.closed)
+	}
+}
+
+// lab has devices whose names say how they behave; it records what happened.
+type lab struct {
+	Plugin
+	mu    sync.Mutex
+	log   []string
+	enter chan struct{} // an open of "opening" has begun
+	leave chan struct{} // and may go on
+}
+
+func (p *lab) note(s string) { p.mu.Lock(); p.log = append(p.log, s); p.mu.Unlock() }
+func (p *lab) history() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return " " + strings.Join(p.log, " ") + " "
+}
+
+func (p *lab) OpenDevice(_ context.Context, id string, _ map[string]any) error {
+	if id == "opening" {
+		close(p.enter)
+		<-p.leave
+	}
+	return nil
+}
+
+func (p *lab) CloseDevice(_ context.Context, id string) error {
+	p.note("close:" + id)
+	switch id {
+	case "stuck":
+		select {}
+	case "broken":
+		return errors.New("no answer")
+	case "panics":
+		panic("nil map")
+	}
+	return nil
+}
+
+func (p *lab) StartCapture(ctx context.Context, req CaptureRequest, _ *Sink) (Capture, *CaptureStart, error) {
+	return &labCapture{ctx: ctx, p: p, id: req.DeviceID}, nil, nil
+}
+
+type labCapture struct {
+	ctx context.Context
+	p   *lab
+	id  string
+}
+
+func (c *labCapture) Wait() error {
+	<-c.ctx.Done()
+	if c.id == "endless" {
+		select {}
+	}
+	time.Sleep(20 * time.Millisecond)
+	c.p.note("ended:" + c.id)
+	return nil
+}
+func (c *labCapture) Result() *pluginv1.StopCaptureResponse { return nil }
+
+// A core that is gone closes nothing any more, so the plugin does, whatever one
+// of its devices does meanwhile.
+func TestShutdownClosesEveryOpenDevice(t *testing.T) {
+	defer func(s, c time.Duration) { settleTimeout, closeTimeout = s, c }(settleTimeout, closeTimeout)
+	settleTimeout, closeTimeout = 300*time.Millisecond, 300*time.Millisecond
+	ctx := context.Background()
+	p := &lab{enter: make(chan struct{}), leave: make(chan struct{})}
+	s := newServer(ctx, p, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	open := func(id string) error {
+		_, err := s.OpenDevice(ctx, &pluginv1.OpenDeviceRequest{DeviceId: id})
+		return err
+	}
+	for _, id := range []string{"supply", "closed", "stuck", "broken", "panics", "streaming", "endless"} {
+		if err := open(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"streaming", "endless"} {
+		if _, err := s.StartCapture(ctx, &pluginv1.StartCaptureRequest{DeviceId: id, CaptureId: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.CloseDevice(ctx, &pluginv1.CloseDeviceRequest{DeviceId: "closed"}); err != nil {
+		t.Fatal(err)
+	}
+	late := make(chan error, 1)
+	go func() { late <- open("opening") }()
+	wait(t, p.enter, "the open did not begin")
+
+	done := make(chan struct{})
+	go func() { s.closeAll(); close(done) }()
+	time.AfterFunc(50*time.Millisecond, func() { close(p.leave) })
+	wait(t, done, "the shutdown hangs with one of the devices")
+	if err := <-late; err != nil {
+		t.Errorf("an open in progress: %v", err)
+	}
+	got := p.history()
+	for _, id := range []string{"supply", "closed", "stuck", "broken", "panics", "streaming", "endless", "opening"} {
+		if n := strings.Count(got, " close:"+id+" "); n != 1 {
+			t.Errorf("%s was closed %d times", id, n)
+		}
+	}
+	if strings.Index(got, "ended:streaming") > strings.Index(got, "close:streaming") {
+		t.Errorf("closed before its capture had ended:%s", got)
+	}
+	if err := open("supply"); status.Code(err) != codes.Unavailable {
+		t.Errorf("an open during the shutdown: %v", err)
 	}
 }

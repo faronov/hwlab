@@ -23,6 +23,7 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 
 	pluginv1 "github.com/faronov/hwlab/pkg/api/pluginv1"
+	"github.com/faronov/hwlab/pkg/pluginsdk"
 )
 
 // LaunchTimeoutEnv overrides how long a plugin may take to start and answer
@@ -40,6 +41,9 @@ func launchTimeout() time.Duration {
 const (
 	defaultLaunchTimeout = 15 * time.Second
 	shutdownTimeout      = 3 * time.Second
+	// exitTimeout is how long a plugin may take to exit once it was told to: it
+	// ends its captures and closes its devices first.
+	exitTimeout = pluginsdk.ShutdownTimeout + 5*time.Second
 	// crashGrace is how long an Unavailable answer waits for the process to
 	// be seen exiting before it is reported as the plugin's own error.
 	crashGrace = 250 * time.Millisecond
@@ -326,7 +330,7 @@ func (p *process) Close(ctx context.Context) error {
 	_ = p.stdin.Close()
 	select {
 	case <-p.done:
-	case <-time.After(shutdownTimeout):
+	case <-time.After(exitTimeout):
 		p.log.Warn("plugin did not exit, killing")
 		_ = p.cmd.Process.Kill()
 		<-p.done
