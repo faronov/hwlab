@@ -127,7 +127,7 @@ func TestSimBulkCoalescedAndFragmented(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := startSim(t, s, 11)
-	defer d.Close(context.Background())
+	defer func() { _ = d.Close(context.Background()) }()
 	b, err := s.BulkIn(context.Background(), 0x83, 4096, time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
@@ -153,7 +153,7 @@ func TestSimBulkCoalescedAndFragmented(t *testing.T) {
 		t.Fatal(err)
 	}
 	df := startSim(t, sf, 11)
-	defer df.Close(context.Background())
+	defer func() { _ = df.Close(context.Background()) }()
 	stream := drainSim(t, sf)
 	if !bytes.Equal(stream, append(append([]byte(nil), rec1...), rec2...)) {
 		t.Fatalf("fragmented stream = %x", stream)
@@ -221,7 +221,7 @@ func TestSimPerChannelQueuePreferredOverGeneral(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := startSim(t, s, 11)
-	defer d.Close(context.Background())
+	defer func() { _ = d.Close(context.Background()) }()
 	stream := drainSim(t, s)
 	recGeneral, _ := general.Record()
 	rec11, _ := ch11.Record()
@@ -252,7 +252,7 @@ func TestSimMalformedBadCRCUnknownRecords(t *testing.T) {
 	s.QueueRaw([]byte{0x7f, 2, 0, 0xaa, 0xbb})          // unknown type
 	s.QueueTick(0x04)
 	d := startSim(t, s, 15)
-	defer d.Close(context.Background())
+	defer func() { _ = d.Close(context.Background()) }()
 	stream := drainSim(t, s)
 	p := NewParser()
 	if err := p.Feed(stream, func(Record) {}); err != nil {
@@ -281,7 +281,7 @@ func TestSimRolloverStream(t *testing.T) {
 	}
 	s.QueueTick(0x04)
 	d := startSim(t, s, 15)
-	defer d.Close(context.Background())
+	defer func() { _ = d.Close(context.Background()) }()
 	stream := drainSim(t, s)
 	p := NewParser()
 	tm := NewTimer()
@@ -352,7 +352,7 @@ func TestSimTimeoutDisconnectClose(t *testing.T) {
 	if _, err := sc.ControlIn(ctx, RequestTypeVendorIn, RequestIdentity, 0, 0, 256); !errors.Is(err, usb.ErrClosed) {
 		t.Fatalf("after close ControlIn err = %v", err)
 	}
-	sc.Close()
+	_ = sc.Close()
 	if sc.CloseCount() != 1 {
 		t.Fatalf("second close changed count to %d", sc.CloseCount())
 	}

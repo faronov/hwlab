@@ -124,11 +124,9 @@ func TestParserFixtureWholeAndSplit(t *testing.T) {
 
 func TestParserCopiesFrameData(t *testing.T) {
 	f := loadFixture(t)
-	stream := decodeHex(t, f.StreamHex)
-	// Locate the first record's data and verify that mutating the input after
+	// Use the first record's data and verify that mutating the input after
 	// Feed does not change the emitted frame.
-	rec0 := decodeHex(t, f.Records[0].Hex)
-	stream = rec0
+	stream := decodeHex(t, f.Records[0].Hex)
 	p := NewParser()
 	var got [][]byte
 	if err := p.Feed(stream, func(r Record) {

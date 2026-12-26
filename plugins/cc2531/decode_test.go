@@ -21,15 +21,13 @@ import (
 
 func testTshark() *decode.Tshark {
 	return &decode.Tshark{Path: "/usr/bin/tshark", Run: func(context.Context, string, ...string) ([]byte, error) {
-		return []byte("1\t0.0\twpan:wpan-tap\tAck\n2\t0.1\twpan:wpan-tap:zbee_nwk\tData, Dst: 0x0000\n3\t0.2\twpan:wpan-tap:zbee_nwk:zbee_aps:data\tZCL: Report\n"), nil
+		return []byte("1\t0.0\twpan:wpan-tap\tAck\n2\t0.1\twpan:wpan-tap:zbee_nwk\tData, Dst: 0x0000\n3\t0.2\twpan:wpan-tap:zbee_nwk:zbee_aps:data\tZCL: Report\n4\t0.3\twpan-tap:lwm:data\tLwMesh ACK\n"), nil
 	}}
 }
 
 func TestTsharkStatusAndDecodePcap(t *testing.T) {
 	p := NewWith(func() []Entry { return []Entry{testEntry()} }, nil)
-	p.dec = &decode.Tshark{Path: "/usr/bin/tshark", Run: func(context.Context, string, ...string) ([]byte, error) {
-		return []byte("1\t0.0\twpan:wpan-tap\tAck\n2\t0.1\twpan:wpan-tap:zbee_nwk\tData, Dst: 0x0000\n3\t0.2\twpan:wpan-tap:zbee_nwk:zbee_aps:data\tZCL: Report\n4\t0.3\twpan-tap:lwm:data\tLwMesh ACK\n"), nil
-	}}
+	p.dec = testTshark()
 	resp, err := p.Invoke(context.Background(), &pluginv1.InvokeRequest{Capability: pluginv1.CapProtocolDecode, Method: "tshark_status"})
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +115,7 @@ func TestCaptureDecodesEventsWhenTsharkIsAvailable(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		ng, err := pcap.ReadNG(f)
 		if err != nil {
 			return nil, err
@@ -178,7 +176,7 @@ func TestCaptureDecodesEventsWhenTsharkIsAvailable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	ng, err := pcap.ReadNG(f)
 	if err != nil {
 		t.Fatal(err)

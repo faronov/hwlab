@@ -291,7 +291,7 @@ func TestCaptureProducesTimelineEventsAndPcapng(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	ng, err := pcap.ReadNG(f)
 	if err != nil {
 		t.Fatal(err)
@@ -419,7 +419,7 @@ func TestCaptureFullSinkStillWritesPcap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	ng, err := pcap.ReadNG(f)
 	if err != nil {
 		t.Fatal(err)
@@ -576,7 +576,7 @@ func TestCaptureKeepsRecordsBeforeParserLengthError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	ng, err := pcap.ReadNG(f)
 	if err != nil {
 		t.Fatal(err)
@@ -649,7 +649,7 @@ func TestCaptureCoalescedRecordsPreserveDeviceDeltas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	ng, err := pcap.ReadNG(f)
 	if err != nil {
 		t.Fatal(err)
