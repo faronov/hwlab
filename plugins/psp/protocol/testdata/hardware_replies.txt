@@ -1,0 +1,15 @@
+# Raw replies observed from a PSP-2010 (2026-12-25), payload without terminator.
+# No device identifiers or serial numbers are recorded.
+L_baseline	V05.00A0.000W000.0U05I0.10P001F000010
+L_output_on	V05.00A0.000W000.0U05I0.10P001F100010
+L_after_sum	V05.00A0.000W000.0U20I0.10P002F000010
+L_after_sim	V05.00A0.000W000.0U20I9.99P199F000010
+L_after_spm	V05.00A0.000W000.0U20I9.95P199F000010
+V	V05.00
+U	U05
+I	I0.10
+P	P1
+F	F000010
+B	B100
+D	D50
+Q	Q0000000
