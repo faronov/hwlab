@@ -378,3 +378,67 @@ func TestCaptureDurationWithoutOverrun(t *testing.T) {
 		t.Errorf("durations given to the plugin: %v", l.s.planned)
 	}
 }
+
+// A power supply that was not closed properly may still be on: such a run is
+// not complete. What went wrong before stays the first error.
+func TestControlDeviceThatWasNotClosedFailsTheRun(t *testing.T) {
+	const left = "the output MAY STILL BE ON"
+	crash := fmt.Errorf("stub close device: %w", plugin.ErrCrashed)
+	for name, c := range map[string]struct {
+		device          string
+		err             error
+		fail            string // what fails before
+		code            string
+		first, contains string
+	}{
+		"refused":             {device: "probe", err: errors.New(left), code: apperr.UnknownOutcome, first: "closing probe failed", contains: left},
+		"plugin died":         {device: "probe", err: crash, code: apperr.UnknownOutcome, first: "probe was not closed, its plugin died", contains: "is unknown"},
+		"after a failed step": {device: "probe", err: errors.New(left), fail: "step", code: apperr.StepFailed, first: `step "write"`, contains: left},
+		"after a failed start": {device: "probe", err: errors.New(left), fail: "start", code: apperr.UnknownOutcome,
+			first: "start capture power: no trigger", contains: left},
+		"after a failed open": {device: "probe", err: errors.New(left), fail: "open", code: apperr.UnknownOutcome, first: "open power: gone", contains: left},
+		// The stream and the stop of a capture report the crash themselves.
+		"capture, plugin died": {device: "power", err: crash},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newLab(t)
+			l.s.close = func(id string) error {
+				if id == c.device {
+					return c.err
+				}
+				return nil
+			}
+			l.s.invoke = nil
+			probeOpen := make(chan struct{})
+			switch c.fail {
+			case "step":
+				l.s.invoke = func(context.Context, *pluginv1.InvokeRequest) error { return errors.New("refused") }
+			case "start":
+				l.s.start = func(context.Context, *pluginv1.StartCaptureRequest) error { return errors.New("no trigger") }
+			case "open":
+				l.s.openDevice = func(id string) error {
+					if id == "probe" {
+						close(probeOpen)
+						return nil
+					}
+					<-probeOpen
+					return errors.New("gone")
+				}
+			}
+			spec := l.experiment(write(0))
+			spec.Duration = 10 * time.Millisecond
+			r, err := l.StartCapture(context.Background(), spec)
+			if err == nil {
+				var res *RunResult
+				res, err = r.Result()
+				if want := map[bool]string{true: "complete", false: "failed"}[c.code == ""]; res.Status != want || (res.Error != "") != (c.code != "") {
+					t.Errorf("status %q, error %q", res.Status, res.Error)
+				}
+			}
+			got := Classify(err)
+			if got.Code != c.code || got.Retryable || !strings.HasPrefix(got.Message, c.first) || !strings.Contains(got.Message, c.contains) {
+				t.Errorf("%+v", got)
+			}
+		})
+	}
+}

@@ -28,6 +28,18 @@ const (
 	DevControl = "ctl0"
 )
 
+// StateDirEnv names a directory where the plugin keeps a file per device that
+// says "open" or "closed", like an output that stays on when nobody closes it.
+const StateDirEnv = "HWLAB_FAKE_STATE_DIR"
+
+func setState(id, state string) error {
+	dir := os.Getenv(StateDirEnv)
+	if dir == "" {
+		return nil
+	}
+	return os.WriteFile(filepath.Join(dir, id), []byte(state), 0o600)
+}
+
 // Plugin implements pluginsdk.Plugin.
 type Plugin struct {
 	mu      sync.Mutex
@@ -95,15 +107,20 @@ func (p *Plugin) OpenDevice(_ context.Context, id string, cfg map[string]any) er
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.open[id] = cfg
-	return nil
+	return setState(id, "open")
 }
 
-// CloseDevice implements pluginsdk.Plugin.
+// CloseDevice implements pluginsdk.Plugin. The setting close_error makes it fail
+// with that text.
 func (p *Plugin) CloseDevice(_ context.Context, id string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	cfg := p.open[id]
 	delete(p.open, id)
-	return nil
+	if msg, _ := cfg["close_error"].(string); msg != "" {
+		return errors.New(msg)
+	}
+	return setState(id, "closed")
 }
 
 // Invoke implements pluginsdk.Plugin.

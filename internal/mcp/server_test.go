@@ -3,6 +3,7 @@ package mcp_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -566,6 +567,15 @@ func TestFailedExperimentIsAnErrorResult(t *testing.T) {
 	res, out = call(t, cs, "capture_stop", map[string]any{"session": out["session_id"]})
 	if !res.IsError || out["partial"] == nil {
 		t.Errorf("capture_stop of a failed run: isError=%v %v", res.IsError, out)
+	}
+
+	yaml = "name: left-on\nduration: 1s\ndevices:\n  ctl:\n    plugin: fake\n    device: ctl0\n    close_error: MAY STILL BE ON\n" +
+		"steps:\n  - {name: ok, at: 10ms, device: ctl, call: DebugProbe.echo}\n"
+	res, out = call(t, cs, "experiment_run", map[string]any{"yaml": yaml})
+	info, _ = out["error"].(map[string]any)
+	partial, _ = out["partial"].(map[string]any)
+	if !res.IsError || info["code"] != "UNKNOWN_OUTCOME" || info["retryable"] != false || !strings.Contains(fmt.Sprint(info["message"]), "MAY STILL BE ON") || partial["status"] != "failed" {
+		t.Errorf("a supply left on: isError=%v %v", res.IsError, out)
 	}
 }
 

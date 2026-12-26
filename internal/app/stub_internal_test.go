@@ -19,12 +19,15 @@ type stub struct {
 	devs    []*pluginv1.Device
 	prepare func(cfg map[string]any) (*pluginv1.PrepareConfigResponse, error)
 	open    func(ctx context.Context) error
-	start   func(ctx context.Context, req *pluginv1.StartCaptureRequest) error
-	stop    func(id string, abandon bool) (*pluginv1.StopCaptureResponse, error)
-	invoke  func(ctx context.Context, req *pluginv1.InvokeRequest) error
-	stream  func(ctx context.Context)       // nil: the stream ends at once
-	batches map[string]*pluginv1.EventBatch // by alias: what its stream sends
-	planned []int64                         // duration_ns of every start
+	// openDevice is like open, for tests that tell the devices apart.
+	openDevice func(id string) error
+	start      func(ctx context.Context, req *pluginv1.StartCaptureRequest) error
+	stop       func(id string, abandon bool) (*pluginv1.StopCaptureResponse, error)
+	invoke     func(ctx context.Context, req *pluginv1.InvokeRequest) error
+	close      func(id string) error
+	stream     func(ctx context.Context)       // nil: the stream ends at once
+	batches    map[string]*pluginv1.EventBatch // by alias: what its stream sends
+	planned    []int64                         // duration_ns of every start
 
 	mu      sync.Mutex
 	opened  []map[string]any
@@ -82,12 +85,15 @@ func (s *stub) history() string {
 	defer s.mu.Unlock()
 	return strings.Join(s.log, " ")
 }
-func (s *stub) OpenDevice(ctx context.Context, _ string, cfg map[string]any) error {
+func (s *stub) OpenDevice(ctx context.Context, id string, cfg map[string]any) error {
 	s.mu.Lock()
 	s.opened = append(s.opened, cfg)
 	s.mu.Unlock()
 	if s.open != nil {
 		return s.open(ctx)
+	}
+	if s.openDevice != nil {
+		return s.openDevice(id)
 	}
 	return nil
 }
@@ -96,6 +102,9 @@ func (s *stub) CloseDevice(_ context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closed = append(s.closed, id)
+	if s.close != nil {
+		return s.close(id)
+	}
 	return nil
 }
 func (s *stub) StartCapture(ctx context.Context, req *pluginv1.StartCaptureRequest) (*pluginv1.StartCaptureResponse, error) {

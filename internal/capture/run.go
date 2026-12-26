@@ -102,8 +102,10 @@ const (
 	// startTimeout bounds opening and starting all devices.
 	startTimeout = 5 * time.Minute
 	// stopTimeout bounds stopping captures (some export their data then) and
-	// closing devices.
+	// closing their devices.
 	stopTimeout = time.Minute
+	// closeTimeout bounds closing one control device.
+	closeTimeout = 15 * time.Second
 )
 
 // Run is a running multi-device capture bound to one session.
@@ -113,7 +115,7 @@ type Run struct {
 	epoch    time.Time
 	opts     Options
 	targets  []*runTarget
-	controls []Target
+	controls []*runControl
 
 	cancel      context.CancelFunc // ends the event streams, never a step
 	streamsDone chan struct{}
@@ -162,6 +164,11 @@ type runTarget struct {
 	declared  map[string]*pluginv1.StreamInfo
 }
 
+type runControl struct {
+	Target
+	opened bool
+}
+
 type streamState struct {
 	meta     session.StreamMeta
 	w        session.StreamWriter
@@ -192,7 +199,7 @@ func Start(startup, life context.Context, sess *session.Session, targets []Targe
 		streamsDone: make(chan struct{}), done: make(chan struct{}), stopped: make(chan struct{}), stepsDone: make(chan struct{}), skipSteps: make(chan struct{})}
 	for _, t := range targets {
 		if t.Control {
-			r.controls = append(r.controls, t)
+			r.controls = append(r.controls, &runControl{Target: t})
 			continue
 		}
 		r.targets = append(r.targets, &runTarget{id: rand.Text() + "/" + t.Alias, Target: t, writers: map[string]*streamState{}, edgeOnly: map[string]*streamState{}})
@@ -222,24 +229,17 @@ func Start(startup, life context.Context, sess *session.Session, targets []Targe
 			return nil
 		})
 	}
-	opened := make([]atomic.Bool, len(r.controls))
-	for i, t := range r.controls {
+	for _, t := range r.controls {
 		g.Go(func() error {
 			if err := t.Backend.OpenDevice(gctx, t.DeviceID, t.Config); err != nil {
 				return fmt.Errorf("open %s: %w", t.Alias, plugin.Outcome(gctx, t.Dangerous, "opening "+t.DeviceID, err))
 			}
-			opened[i].Store(true)
+			t.opened = true
 			return nil
 		})
 	}
 	if err := waitStart(sctx, g); err != nil {
-		err = errors.Join(err, r.abort(err))
-		for i, t := range r.controls {
-			if opened[i].Load() {
-				_ = t.Backend.CloseDevice(context.Background(), t.DeviceID)
-			}
-		}
-		return nil, err
+		return nil, errors.Join(err, r.abort(err), r.closeControls())
 	}
 
 	// 2. start captures as simultaneously as possible: all goroutines are
@@ -286,9 +286,7 @@ func Start(startup, life context.Context, sess *session.Session, targets []Targe
 	}
 	close(barrier)
 	if err := waitStart(sctx, g); err != nil {
-		err = errors.Join(err, r.abort(err))
-		r.closeControls(context.Background())
-		return nil, err
+		return nil, errors.Join(err, r.abort(err), r.closeControls())
 	}
 
 	sess.Update(func(m *session.Meta) {
@@ -415,18 +413,41 @@ func (r *Run) RunningStep() string {
 // bounded by Options.StepTimeout.
 func (r *Run) WaitSteps() { <-r.stepsDone }
 
-func (r *Run) closeControls(ctx context.Context) {
+// closeControls closes the control devices in the order of the experiment, each
+// with its own time limit, and says which of them may have been left active.
+func (r *Run) closeControls() error {
+	var errs []error
 	for _, t := range r.controls {
-		if err := t.Backend.CloseDevice(ctx, t.DeviceID); err != nil && !errors.Is(err, plugin.ErrCrashed) {
-			r.log.Warn("close control device", "alias", t.Alias, "err", err)
+		if !t.opened {
+			continue
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+		if err := t.Backend.CloseDevice(ctx, t.DeviceID); err != nil {
+			errs = append(errs, notClosed(ctx, t.Alias, err))
+		}
+		cancel()
 	}
+	return errors.Join(errs...)
+}
+
+// notClosed reports a control device that was not closed properly. It may be
+// what powers the target.
+func notClosed(ctx context.Context, alias string, err error) error {
+	msg := fmt.Sprintf("closing %s failed: %v", alias, err)
+	const unknown = "whether it still powers or holds the target is unknown, check it by hand"
+	switch {
+	case errors.Is(err, plugin.ErrCrashed), errors.Is(err, plugin.ErrLost):
+		msg = fmt.Sprintf("%s was not closed, its plugin died: %v; %s", alias, err, unknown)
+	case ctx.Err() != nil:
+		msg = fmt.Sprintf("closing %s got no answer within %s: %v; %s", alias, closeTimeout, err, unknown)
+	}
+	return &apperr.Error{Code: apperr.UnknownOutcome, Err: err, Msg: msg}
 }
 
 func (r *Run) findDevice(alias string) (Target, bool) {
 	for _, t := range r.controls {
 		if t.Alias == alias {
-			return t, true
+			return t.Target, true
 		}
 	}
 	for _, t := range r.targets {
@@ -742,7 +763,9 @@ func (r *Run) stop(ctx context.Context) error {
 	if err := r.Session.Flush(); err != nil {
 		addErr(err)
 	}
-	r.closeControls(ctx)
+	if err := r.closeControls(); err != nil {
+		addErr(err)
+	}
 
 	// Streams are only registered in the metadata below, so compute the end
 	// from the writers directly.

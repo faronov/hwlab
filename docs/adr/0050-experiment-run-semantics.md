@@ -63,8 +63,16 @@ jobs. The CLI cleans up after a failed command as well.
 connection, device gone, cut off) is `UNKNOWN_OUTCOME`: not retryable, with the
 advice to read the state back. It never satisfies `expect_failure`.
 
+**Closing.** A control device (a power supply, a probe) that could not be closed, gave
+no answer within 15 s, or whose plugin died while it was open fails the run as
+`UNKNOWN_OUTCOME`, with the plugin's own text: it may still power or hold the
+target. After an earlier failure this is added to the first error, also when the
+start is undone. Each control device has its own time limit.
+
 ## Consequences
 
+- A run that was `complete` with a warning in the log about closing a control device
+  is now `failed`.
 - Experiments that relied on going on after an error need `continue_on_error` or
   `expect_failure`. The examples were checked against recorded runs.
 - A stop can take as long as the longest step.
