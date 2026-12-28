@@ -38,13 +38,23 @@ func TicksToNs(ticks uint64) int64 {
 // capture). A 32-bit timestamp that jumps from near the top of the range to
 // near zero before the type-1 marker arrives also extends the timer, without
 // double-counting the later marker.
+//
+// The order can also be the other way round. A frame's timestamp marks the
+// start of the frame, but the record arrives after its end (about 2.8 ms for
+// a 105-byte frame in the reference capture), so a frame that started just
+// before a wrap can arrive after the 0x00 marker. Extend therefore places
+// each timestamp in the timer period (previous, current or next) that puts
+// it nearest the latest known point of the timer: the last frame or the last
+// marker, whichever is later. A late frame then lands before the wrap without
+// changing the wrap count.
 type Timer struct {
 	wraps        uint64
 	seenData     bool
-	last         uint64 // last extended tick value
+	last         uint64 // latest extended frame timestamp
 	seenTick     bool
 	lastTick     uint8
-	inferredWrap bool // the current wrap was already extended from data
+	tickAt       uint64 // extended timer value implied by the last marker
+	inferredWrap bool   // the current wrap was already extended from data
 }
 
 // NewTimer returns a timer at wrap count zero.
@@ -63,20 +73,44 @@ func (t *Timer) ObserveTick(msb uint8) {
 	t.inferredWrap = false
 	t.lastTick = msb
 	t.seenTick = true
+	t.tickAt = t.wraps<<32 | uint64(msb)<<24
 }
 
 // Extend converts a type-0 raw 32-bit timestamp into extended ticks since the
-// timer started. Results are non-decreasing when records arrive in order.
+// timer started. Results are non-decreasing when frames arrive in order, also
+// when a marker overtakes a frame that started before it.
 func (t *Timer) Extend(raw uint32) uint64 {
-	ext := (t.wraps << 32) | uint64(raw)
-	if t.seenData && ext < t.last && t.last-ext > uint64(1)<<31 {
-		t.wraps++
-		t.inferredWrap = true
-		ext += TickWrapTicks
+	ref, haveRef := t.last, t.seenData
+	if t.seenTick && (!haveRef || t.tickAt > ref) {
+		ref, haveRef = t.tickAt, true
 	}
-	t.last = ext
+	ext := t.wraps<<32 | uint64(raw)
+	if haveRef {
+		best, bestDist := ext, absDiff(ext, ref)
+		if t.wraps > 0 {
+			if prev := ext - TickWrapTicks; absDiff(prev, ref) < bestDist {
+				best, bestDist = prev, absDiff(prev, ref)
+			}
+		}
+		if next := ext + TickWrapTicks; absDiff(next, ref) < bestDist {
+			best = next
+			t.wraps++
+			t.inferredWrap = true
+		}
+		ext = best
+	}
+	if !t.seenData || ext > t.last {
+		t.last = ext
+	}
 	t.seenData = true
 	return ext
+}
+
+func absDiff(a, b uint64) uint64 {
+	if a > b {
+		return a - b
+	}
+	return b - a
 }
 
 // Wraps returns how many 32-bit timer wraps have been reconstructed.

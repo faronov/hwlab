@@ -518,6 +518,57 @@ func TestCaptureDiscardsLeftoverFromEarlierReceive(t *testing.T) {
 	}
 }
 
+func TestCaptureLateFrameAfterWrapMarker(t *testing.T) {
+	// The 0x00 marker overtakes a frame that started just before the wrap.
+	// The late frame keeps its place before the wrap, the next frame is not
+	// pushed into a second wrap, and session time stays in order.
+	s := protocol.NewSim()
+	s.ReadyPolls = 0
+	frame := func(ticks uint32) protocol.SimFrame {
+		return protocol.SimFrame{TimestampTicks: ticks, Data: []byte{0x02, 0x00, 0x01}, CRCOK: true}
+	}
+	s.QueueTick(0xfc)
+	if err := s.QueueFrame(frame(0xfffff000)); err != nil {
+		t.Fatal(err)
+	}
+	s.QueueTick(0x00)
+	for _, ticks := range []uint32{0xffffff00, 0x00001000} {
+		if err := s.QueueFrame(frame(ticks)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := simPlugin(s)
+	sink := pluginsdk.NewTestSink(64)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c, _, err := p.StartCapture(ctx, captureReq(t.TempDir(), map[string]any{"channel": 15.0, "decode": false}), sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(80 * time.Millisecond)
+	cancel()
+	if err := c.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	var tss []int64
+	for _, e := range sink.Drain() {
+		if pk := e.GetPacket(); pk != nil {
+			got = append(got, pk.GetAttributes()["dev_ts_extended"])
+			tss = append(tss, e.GetTimestampNs())
+		}
+	}
+	want := []string{fmt.Sprint(uint64(0xfffff000)), fmt.Sprint(uint64(0xffffff00)), fmt.Sprint(uint64(1)<<32 + 0x1000)}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("dev_ts_extended = %v, want %v", got, want)
+	}
+	for i := 1; i < len(tss); i++ {
+		if tss[i] < tss[i-1] {
+			t.Fatalf("session timestamps not in order: %v", tss)
+		}
+	}
+}
+
 func TestCaptureNoFramesCancelledCleanly(t *testing.T) {
 	s := protocol.NewSim()
 	s.ReadyPolls = 0

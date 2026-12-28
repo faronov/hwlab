@@ -115,6 +115,48 @@ func TestTimerTickFirstNoDoubleCount(t *testing.T) {
 	}
 }
 
+func TestTimerLateFrameAfterWrapMarker(t *testing.T) {
+	// A frame is stamped at its start but arrives after its end, so the 0x00
+	// marker can overtake a frame that started just before the wrap. The late
+	// frame belongs to the previous period and must not count the wrap again.
+	tm := NewTimer()
+	tm.ObserveTick(0xfc)
+	if got := tm.Extend(0xfffff000); got != 0xfffff000 {
+		t.Fatalf("before = %#x", got)
+	}
+	tm.ObserveTick(0x00)
+	if got := tm.Extend(0xffffff00); got != 0xffffff00 {
+		t.Errorf("late frame = %#x, want %#x (before the wrap, not 134 s ahead)", got, uint64(0xffffff00))
+	}
+	if got := tm.Extend(0x00001000); got != TickWrapTicks+0x1000 {
+		t.Errorf("after = %#x, want %#x", got, TickWrapTicks+0x1000)
+	}
+	if tm.Wraps() != 1 {
+		t.Errorf("wraps = %d, want 1", tm.Wraps())
+	}
+	tm.ObserveTick(0x04)
+	if got := tm.Extend(0x04100000); got != TickWrapTicks+0x04100000 || tm.Wraps() != 1 {
+		t.Errorf("next period frame = %#x wraps = %d", got, tm.Wraps())
+	}
+}
+
+func TestTimerLateFrameIsFirstFrame(t *testing.T) {
+	// The same order with no frame before the marker: only the markers say
+	// where the timer is.
+	tm := NewTimer()
+	tm.ObserveTick(0xfc)
+	tm.ObserveTick(0x00)
+	if got := tm.Extend(0xffffff00); got != 0xffffff00 {
+		t.Errorf("late first frame = %#x, want %#x", got, uint64(0xffffff00))
+	}
+	if got := tm.Extend(0x00001000); got != TickWrapTicks+0x1000 {
+		t.Errorf("after = %#x, want %#x", got, TickWrapTicks+0x1000)
+	}
+	if tm.Wraps() != 1 {
+		t.Errorf("wraps = %d, want 1", tm.Wraps())
+	}
+}
+
 func TestTimerReset(t *testing.T) {
 	timer := NewTimer()
 	timer.ObserveTick(0xfc)

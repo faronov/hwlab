@@ -110,3 +110,22 @@ The first attempt failed with `permission denied`: the udev rule was installed
 as `99-cc2531-sniffer.rules`, after systemd's `73-seat-late.rules` applies
 `uaccess`, so the device was tagged but had no ACL for the user. Renumbering
 it to `70-` granted access; `docs/hardware.md` now says so.
+
+## Timer wrap with late frames (2026-12-28)
+
+After the 64-bit timer reconstruction began placing each timestamp in the
+period nearest the latest known timer point (so a frame overtaken by the `0x00`
+marker stays before the wrap; see ADR 0054), a live
+`hwlab sniffer capture --plugin cc2531 --channel 11 --duration 150s
+--no-decode` (session `2026-12-28T154121Z-sniffer-capture`) completed in
+150.1 s with 1655 packets, 9 with bad CRC. One wrap occurred between packets
+1444 and 1445: raw `4283417184 -> 3468268`, extended
+`4283417184 -> 4298435564`. Extended timestamps were non-decreasing and equal
+to the raw value plus whole periods (periods 0 and 1 only, so the wrap was
+counted once); session timestamps were non-decreasing. First-to-last span was
+149.861 s on the device timer and 149.854 s on the session clock; drift
+-43.5 ppm, jitter 3.9 ms. No frame fell within 10 ms of the wrap, so the
+marker-overtakes-frame order was not exercised live; it is covered by
+simulator and timer tests only. The first frame's raw timestamp was 18157
+ticks (about 0.6 ms), consistent with the device timer starting from zero
+when the capture starts.

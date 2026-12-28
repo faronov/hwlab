@@ -106,7 +106,17 @@ stream and tolerate splits/coalescing.
 - The device timestamp is a 32-bit counter in `1/32 µs` ticks (31.25 ns
   resolution). The 32-bit value wraps every `134.217728 s`; the type-1 tick
   record with value 0 identifies the rollover and extends it to a 64-bit
-  device timer. The implementation maps it with the same windowed
+  device timer. Markers and frames can arrive in either order around a
+  wrap: a frame that wrapped before its marker arrives extends the timer
+  itself (the marker is then not counted again), and because a timestamp
+  marks the start of the frame while the record arrives after its end
+  (about 2.8 ms for a 105-byte frame in the reference capture), a frame that
+  started just before the wrap can arrive after the `0x00` marker. Each
+  timestamp is therefore placed in the timer period (previous, current or
+  next) that puts it nearest the latest known point of the timer, the last
+  frame or the last marker, so a late frame stays before the wrap and the
+  wrap is counted once. The marker-overtakes-frame order has not been seen
+  on the dongle; it follows from the timing and is covered by tests. The implementation maps it with the same windowed
   minimum-offset clock model as `nrf802154` (`clockmap.MapNs`), with the
   unknown USB transit latency reported as a timing limit.
 
