@@ -22,7 +22,7 @@ Honest summary; a plugin is only called validated if it ran on real hardware.
 - ✅ `fake` plugin and the end-to-end integration test (power + packets → timeline → correlation → plot → replay)
 - 🟡 `ppk2` — validated on a real PPK2 (ampere/source, 10 min stress, reconnect); calibration against a known load and digital inputs with real signals still open
 - ✅ `nrf802154` — channel scan, pcapng (802.15.4 TAP) capture with clock metadata, tshark decode; validated on an nRF52840 DK ([ADR 0010](docs/adr/0010-nrf802154-sniffer.md))
-- ✅ `cc2531` — channel scan, pcapng (802.15.4 TAP) capture with clock metadata, tshark decode; validated on a TI CC2531 dongle with TI Packet Sniffer firmware ([ADR 0053](docs/adr/0053-cc2531-sniffer.md))
+- ✅ `cc2531` — channel scan, pcapng (802.15.4 TAP) capture with clock metadata, tshark decode; validated on a TI CC2531 dongle with TI Packet Sniffer firmware ([ADR 0054](docs/adr/0054-cc2531-sniffer.md))
 - 🟢 `saleae` — Logic 2 automation capture ([ADR 0015](docs/adr/0015-saleae-logic2.md)); digital + UART/I2C analyzers validated on a real original Saleae Logic, analog unverified
 
 ## Open items from Milestone 1
@@ -55,7 +55,7 @@ Grouped by kind; nothing below is implemented unless stated in the milestones ab
 
 ### Radio / wireless
 - ✅ **Nordic IEEE 802.15.4** sniffer — capture (Phase 1)
-- 🟡 **TI CC2531 IEEE 802.15.4** sniffer — TI Packet Sniffer firmware capture, scan and decode validated on real hardware (Phase 1, [ADR 0053](docs/adr/0053-cc2531-sniffer.md)); Bumblebee firmware capture and guarded injection planned (Phase 2)
+- 🟡 **TI CC2531 IEEE 802.15.4** sniffer — TI Packet Sniffer firmware capture, scan and decode validated on real hardware (Phase 1, [ADR 0054](docs/adr/0054-cc2531-sniffer.md)); Bumblebee firmware capture and guarded injection planned (Phase 2)
 - ⬜ **Zigbee** — decode, network-key handling, device-level timelines
 - ⬜ **Thread** — decode, commissioning flows
 

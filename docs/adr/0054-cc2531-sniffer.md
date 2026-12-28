@@ -1,4 +1,4 @@
-# ADR 0053 — CC2531 USB sniffer (TI Packet Sniffer and Killerbee-compatible firmware)
+# ADR 0054 — CC2531 USB sniffer (TI Packet Sniffer and Killerbee-compatible firmware)
 
 Status: accepted. Phase 1 (TI Packet Sniffer firmware capture, scan, decode)
 implemented and validated on real hardware (2026-12-26); Phase 2

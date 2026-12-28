@@ -4,7 +4,7 @@
 |---|---|---|---|
 | nRF52840 DK, nRF 802.15.4 Sniffer firmware (1915:154b) | `nrf802154` | **validated** (scan, capture, pcapng/TAP, tshark decode, replay); transmit (zigbee-rs radio lab firmware) and dongle DFU **simulator-only** | see below |
 | Nordic PPK2 (1915:c00a) | `ppk2` | **validated** (ampere, source, 10 min stress, replug); calibration vs. known load, digital signals and [recovery from a cut command](#ppk2-open-check-of-a-cut-command) unverified | [results](notes/phase2-ppk2-results.md) |
-| TI CC2531 USB dongle (0451:16ae) with TI SmartRF Packet Sniffer firmware | `cc2531` | **validated** (discovery, channel capture, pcapng/TAP, tshark decode, channel scan); receive-only and **never flashes firmware**; Bumblebee capture/injection planned (Phase 2); absolute timing accuracy unverified | [below](#ti-cc2531-802154-sniffer-on-linux), [ADR 0053](adr/0053-cc2531-sniffer.md), [results](notes/phase-cc2531-sniffer-results.md) |
+| TI CC2531 USB dongle (0451:16ae) with TI SmartRF Packet Sniffer firmware | `cc2531` | **validated** (discovery, channel capture, pcapng/TAP, tshark decode, channel scan); receive-only and **never flashes firmware**; Bumblebee capture/injection planned (Phase 2); absolute timing accuracy unverified | [below](#ti-cc2531-802154-sniffer-on-linux), [ADR 0054](adr/0054-cc2531-sniffer.md), [results](notes/phase-cc2531-sniffer-results.md) |
 | SEGGER J-Link / RTT (`jlink-segger`) | `jlink` | **hardware-validated (non-destructive ops on a J-Link OB); target RTT data, write and flash unverified** | see below, [ADR 0012](adr/0012-jlink-debugprobe.md), [results](notes/phase3c-jlink-results.md) |
 | SEGGER J-Link, native (`jlink-native`) | `jlinknative` | **real-hardware-validated on an EFR32MG1P** (SWD, Cortex-M debug, RTT, unplug/replug); JTAG untested, nRF52840/multi-probe not run. **macOS:** read-only run on a J-Link OB (discovery, info, SWD identify, memory reads, halt/resume, busy) | [J-Link native](#j-link-native-jlink-native), [ADR 0034](adr/0034-native-jlink.md), [results](notes/phase-native-jlink-results.md), [macOS](#native-usb-probes-on-macos) |
 | TI CC-Debugger (0451:16a2) or Chipcon SmartRF04DD (11a0:eb20) + CC2530 | `ccdebugger` | **read/debug validated** (native identify, lock/IEEE/info page, registers, SFR, XDATA scratch write, halt/resume, breakpoint, step, flash read and CRC verify matching cc-tool; replay); native chip/page erase, program and config write implemented, **not run on hardware** | see below, [ADR 0018](adr/0018-native-ccdebugger.md), [ADR 0013](adr/0013-ccdebugger-backend.md), [results](notes/phase3d-native-results.md), [phase 15](notes/phase15-ccdebugger-results.md) |
@@ -82,7 +82,7 @@ Open `<session>/artifacts/sniffer/cc2531-chN.pcapng` in Wireshark
 and marked `crc_ok=false`; the capture result warns when any were seen. The
 `clock.*` metadata reports 1/32 us device-timer resolution, drift/latency
 statistics and the unknown USB transit latency
-([ADR 0053](adr/0053-cc2531-sniffer.md)).
+([ADR 0054](adr/0054-cc2531-sniffer.md)).
 
 ## Combined XDS110 EnergyTrace + CC2531 (channel 15)
 
@@ -96,7 +96,7 @@ absolute current accuracy is unverified and voltage/energy are not measured by
 the stream, so `analysis.nominal_voltage` is only an analysis assumption. The
 CC2531 side uses channel 15 and TI Packet Sniffer firmware; hwlab never flashes
 it. See [results](notes/phase-cc2531-sniffer-results.md) and
-[ADR 0053](adr/0053-cc2531-sniffer.md).
+[ADR 0054](adr/0054-cc2531-sniffer.md).
 
 ## nRF 802.15.4 transmit (zigbee-rs radio lab firmware)
 
