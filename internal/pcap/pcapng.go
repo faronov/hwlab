@@ -168,10 +168,28 @@ const (
 	epbFlagOutbound = 2
 )
 
+// EPBFlagCRCError is epb_flags bit 24, "CRC error" among the link-layer
+// dependent errors: the frame was captured, but its check sequence was wrong.
+const EPBFlagCRCError uint32 = 1 << 24
+
 // WritePacketOut writes a packet this host transmitted: the enhanced packet
 // block carries epb_flags direction=outbound (Wireshark: frame.packet_flags_
 // direction == 2) and an optional comment.
 func (n *NGWriter) WritePacketOut(tsNs int64, data []byte, comment string) error {
+	return n.writePacketOpts(tsNs, data, epbFlagOutbound, comment)
+}
+
+// WritePacketFlags writes a received packet with epb_flags set to flags, for
+// example EPBFlagCRCError for a frame captured with a bad check sequence.
+// With flags 0 it is WritePacket.
+func (n *NGWriter) WritePacketFlags(tsNs int64, data []byte, flags uint32) error {
+	if flags == 0 {
+		return n.WritePacket(tsNs, data)
+	}
+	return n.writePacketOpts(tsNs, data, flags, "")
+}
+
+func (n *NGWriter) writePacketOpts(tsNs int64, data []byte, flags uint32, comment string) error {
 	if tsNs < 0 {
 		tsNs = 0
 	}
@@ -186,7 +204,7 @@ func (n *NGWriter) WritePacketOut(tsNs int64, data []byte, comment string) error
 		body = append(body, 0)
 	}
 	var fl [4]byte
-	le.PutUint32(fl[:], epbFlagOutbound)
+	le.PutUint32(fl[:], flags)
 	body = appendOpt(body, optEPBFlags, fl[:])
 	if comment != "" {
 		body = appendOpt(body, optComment, []byte(comment))
@@ -219,6 +237,7 @@ type NGPacket struct {
 	TsNs     int64
 	Data     []byte
 	Outbound bool   // epb_flags direction = outbound
+	CRCError bool   // epb_flags EPBFlagCRCError
 	Comment  string // opt_comment
 }
 
@@ -273,6 +292,7 @@ func ReadNG(r io.Reader) (*NGFile, error) {
 				switch {
 				case code == optEPBFlags && l == 4:
 					pk.Outbound = le.Uint32(val)&3 == epbFlagOutbound
+					pk.CRCError = le.Uint32(val)&EPBFlagCRCError != 0
 				case code == optComment:
 					pk.Comment = string(val)
 				}

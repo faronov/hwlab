@@ -56,6 +56,7 @@ type capture struct {
 	batch    []*pluginv1.Event
 	batchAt  time.Time
 	tsList   []int64 // session ns per written frame, for mapping decode output back
+	crcList  []bool  // CRC-OK state per written frame, parallel to tsList
 	packets  uint64
 	rssiSum  int64
 	decoded  uint64
@@ -254,10 +255,17 @@ func (c *capture) emitFrame(f protocol.Frame, ext uint64, hostNs, ts int64, rx t
 	c.rssiSum += int64(f.RSSI)
 	if c.ng != nil && c.writeErr == nil {
 		tap := pcap.EncodeTAP15_4(pcap.TAPMeta{Channel: uint16(c.channel), RSSIdBm: float32(f.RSSI), LQI: f.LQI}, f.Data)
-		if err := c.ng.WritePacket(ts, tap); err != nil {
+		// A bad-CRC frame is kept, but marked in the file itself, so
+		// Wireshark and scripts reading the pcapng do not take it for good.
+		var flags uint32
+		if !f.CRCOK {
+			flags = pcap.EPBFlagCRCError
+		}
+		if err := c.ng.WritePacketFlags(ts, tap, flags); err != nil {
 			c.writeErr = err
 		} else {
 			c.tsList = append(c.tsList, ts)
+			c.crcList = append(c.crcList, f.CRCOK)
 		}
 	}
 	if len(c.batch) == 0 {
@@ -377,8 +385,10 @@ func (c *capture) finishFile() {
 }
 
 // decode runs the optional tshark pass and emits decoded events for every
-// frame that is not a bare acknowledgement. Missing tshark is not an error;
-// the reason is recorded in the artifact metadata.
+// frame that is not a bare acknowledgement. Each event carries crc_ok; a
+// frame captured with a bad CRC is still decoded, but its summary says so,
+// because tshark dissects its corrupt bytes like a good frame. Missing tshark
+// is not an error; the reason is recorded in the artifact metadata.
 func (c *capture) decode() {
 	if c.pcapPath == "" || c.writeErr != nil || !c.wantDec || c.packets == 0 {
 		return
@@ -396,9 +406,14 @@ func (c *capture) decode() {
 			continue
 		}
 		top := decode.ProtocolName(s.Protocols)
-		fields, _ := structpb.NewStruct(map[string]any{"frame": float64(s.Frame), "layers": s.Protocols})
+		crcOK := c.crcList[s.Frame-1]
+		summary := s.Info
+		if !crcOK {
+			summary = "bad CRC: " + summary
+		}
+		fields, _ := structpb.NewStruct(map[string]any{"frame": float64(s.Frame), "layers": s.Protocols, "crc_ok": crcOK})
 		evs = append(evs, &pluginv1.Event{TimestampNs: c.tsList[s.Frame-1], StreamId: packetStream, Payload: &pluginv1.Event_Decoded{
-			Decoded: &pluginv1.DecodedProtocolEvent{Protocol: top, Summary: s.Info, Fields: fields}}})
+			Decoded: &pluginv1.DecodedProtocolEvent{Protocol: top, Summary: summary, Fields: fields}}})
 	}
 	c.decoded = uint64(len(evs))
 	c.decMeta = fmt.Sprintf("tshark: %d frames decoded, %d events", len(sums), len(evs))

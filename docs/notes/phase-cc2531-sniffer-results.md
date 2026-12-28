@@ -129,3 +129,19 @@ marker-overtakes-frame order was not exercised live; it is covered by
 simulator and timer tests only. The first frame's raw timestamp was 18157
 ticks (about 0.6 ms), consistent with the device timer starting from zero
 when the capture starts.
+
+## Bad-CRC frames marked in the pcapng (2026-12-28)
+
+After bad-CRC frames began carrying the pcapng `epb_flags` CRC-error bit (bit
+24) and their decoded events `crc_ok=false` (see ADR 0054), a live
+`hwlab sniffer capture --plugin cc2531 --channel 11 --duration 60s`
+(session `2026-12-28T160050Z-sniffer-capture`, tshark decode on) completed in
+60.2 s with 653 packets and 378 decoded events. Five frames had the CRC-OK bit
+clear (18, 177, 397, 398, 579). tshark 5.0.0 found exactly those five with
+`frame.packet_flags_crc_error == 1` and no other; the timeline marked the
+same five `crc_ok=false`. Frame 397 got a decoded event
+`bad CRC: Data, Dst: 0x8efd, Src: 0x0000` with `crc_ok=false`; none of the
+other 377 decoded events was marked. The other four have no decoded event
+because the decode pass skips frames whose summary starts with `Ack`; two of
+them (177, 579) appear as `Ack, Src: ..., Dst: Broadcast`, which a real
+acknowledgement cannot carry, so their bytes were probably corrupt.

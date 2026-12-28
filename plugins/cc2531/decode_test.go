@@ -98,6 +98,49 @@ func mustStruct(t *testing.T, m map[string]any) *structpb.Struct {
 	return st
 }
 
+func TestCaptureMarksDecodedBadCRCFrames(t *testing.T) {
+	// tshark dissects a bad-CRC frame like a good one, so the decoded event
+	// must carry crc_ok=false and say so in its summary.
+	s := protocol.NewSim()
+	s.ReadyPolls = 0
+	for i, ok := range []bool{true, false} {
+		f := protocol.SimFrame{TimestampTicks: uint32(1000 + i*100), Data: []byte{0x41, 0x88, byte(i)}, CRCOK: ok}
+		if err := s.QueueFrame(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := simPlugin(s)
+	p.dec = &decode.Tshark{Path: "/usr/bin/tshark", Run: func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("1\t0.0\twpan:wpan-tap:zbee_nwk\tData, Dst: 0x0000\n2\t0.1\twpan:wpan-tap:zbee_nwk\tData, Dst: 0x0001\n"), nil
+	}}
+	sink := pluginsdk.NewTestSink(64)
+	ctx, cancel := context.WithCancel(context.Background())
+	c, _, err := p.StartCapture(ctx, captureReq(t.TempDir(), map[string]any{"channel": 15.0}), sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	if err := c.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	var decoded []*pluginv1.DecodedProtocolEvent
+	for _, e := range sink.Drain() {
+		if d := e.GetDecoded(); d != nil {
+			decoded = append(decoded, d)
+		}
+	}
+	if len(decoded) != 2 {
+		t.Fatalf("decoded = %d, want 2", len(decoded))
+	}
+	if f := decoded[0].GetFields().AsMap(); f["crc_ok"] != true || strings.Contains(decoded[0].GetSummary(), "bad CRC") {
+		t.Errorf("good frame decoded = %q %v", decoded[0].GetSummary(), f)
+	}
+	if f := decoded[1].GetFields().AsMap(); f["crc_ok"] != false || !strings.HasPrefix(decoded[1].GetSummary(), "bad CRC: ") {
+		t.Errorf("bad-CRC frame decoded = %q %v, want crc_ok=false and a bad CRC summary", decoded[1].GetSummary(), f)
+	}
+}
+
 func TestCaptureDecodesEventsWhenTsharkIsAvailable(t *testing.T) {
 	s := protocol.NewSim()
 	s.ReadyPolls = 0

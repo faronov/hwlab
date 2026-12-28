@@ -102,7 +102,13 @@ stream and tolerate splits/coalescing.
   `-98 dBm`.
 - Status byte 2 has bit 7 set for CRC OK; bits 0–6 are LQI/correlation.
   Frames with the CRC-OK bit clear were observed and must be retained with
-  their CRC state marked/counted, not silently dropped.
+  their CRC state marked/counted, not silently dropped. The mark travels
+  with the frame everywhere it goes: the packet event has `crc_ok=false`,
+  the pcapng enhanced packet block sets `epb_flags` bit 24 ("CRC error";
+  tshark 5.0 shows it as `frame.packet_flags_crc_error`), and a decoded
+  event for such a frame keeps its tshark dissection but carries
+  `crc_ok=false` and a summary starting with `bad CRC:`, since tshark
+  dissects the corrupt bytes like a good frame.
 - The device timestamp is a 32-bit counter in `1/32 µs` ticks (31.25 ns
   resolution). The 32-bit value wraps every `134.217728 s`; the type-1 tick
   record with value 0 identifies the rollover and extends it to a 64-bit

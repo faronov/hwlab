@@ -69,6 +69,49 @@ func TestNGRoundTrip(t *testing.T) {
 	}
 }
 
+func TestNGPacketFlags(t *testing.T) {
+	var buf bytes.Buffer
+	w, err := NewNGWriter(&buf, "hwlab-test", NGInterface{LinkType: LinkIEEE802154TAP})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.WritePacket(1, []byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.WritePacketFlags(2, []byte{2, 2, 2}, EPBFlagCRCError); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.WritePacketOut(3, []byte{3}, "sent"); err != nil {
+		t.Fatal(err)
+	}
+	f, err := ReadNG(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Packets) != 3 {
+		t.Fatalf("packets = %d", len(f.Packets))
+	}
+	if p := f.Packets[0]; p.CRCError || p.Outbound {
+		t.Errorf("plain packet = %+v", p)
+	}
+	if p := f.Packets[1]; !p.CRCError || p.Outbound || !bytes.Equal(p.Data, []byte{2, 2, 2}) || p.TsNs != 2 {
+		t.Errorf("CRC-error packet = %+v", p)
+	}
+	if p := f.Packets[2]; p.CRCError || !p.Outbound || p.Comment != "sent" {
+		t.Errorf("outbound packet = %+v", p)
+	}
+
+	// Flags 0 writes exactly what WritePacket writes: no options block.
+	var a, b bytes.Buffer
+	wa, _ := NewNGWriter(&a, "x", NGInterface{LinkType: LinkIEEE802154TAP})
+	wb, _ := NewNGWriter(&b, "x", NGInterface{LinkType: LinkIEEE802154TAP})
+	_ = wa.WritePacket(5, []byte{1, 2, 3})
+	_ = wb.WritePacketFlags(5, []byte{1, 2, 3}, 0)
+	if !bytes.Equal(a.Bytes(), b.Bytes()) {
+		t.Error("WritePacketFlags with flags 0 differs from WritePacket")
+	}
+}
+
 func TestReadNGRejectsTruncated(t *testing.T) {
 	var buf bytes.Buffer
 	w, _ := NewNGWriter(&buf, "x", NGInterface{LinkType: 1})

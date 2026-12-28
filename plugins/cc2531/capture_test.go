@@ -303,6 +303,11 @@ func TestCaptureProducesTimelineEventsAndPcapng(t *testing.T) {
 		if pkt.TsNs != tss[i] {
 			t.Errorf("pcapng packet %d ts=%d, event ts=%d", i, pkt.TsNs, tss[i])
 		}
+		// Only the third frame was captured with the CRC-OK bit clear; the
+		// file itself must say so (epb_flags CRC error).
+		if want := i == 2; pkt.CRCError != want {
+			t.Errorf("pcapng packet %d CRC error flag = %v, want %v", i, pkt.CRCError, want)
+		}
 	}
 	if !strings.Contains(ng.Comment, "clock.source=") || !strings.Contains(ng.Comment, "capture.bad_crc_frames=1") {
 		t.Errorf("pcapng comment = %q", ng.Comment)
