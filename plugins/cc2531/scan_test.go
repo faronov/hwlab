@@ -100,7 +100,7 @@ func TestScanReportsActiveChannels(t *testing.T) {
 	if len(active) != 1 || active[0].(float64) != 15 {
 		t.Errorf("likely_active = %v", active)
 	}
-	if m["firmware"] != FirmwareTI || m["receiver_verified"] != true || m["dwell_ms"].(float64) != 40 {
+	if m["firmware"] != FirmwareTI || m["receiver_verified"] != true || m["dwell_ms"].(float64) != 40 || m["identity"] != "3125310505000100" {
 		t.Errorf("scan metadata = %v", m)
 	}
 	if s.Receiving() || s.Channel() != 16 || s.CloseCount() != 1 {

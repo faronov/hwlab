@@ -19,7 +19,7 @@ const (
 	ClockSource          = "device timer (1/32 us ticks), mapped by minimum-offset estimator"
 	ClockResolutionNs    = 31.25
 	ClockResolutionIntNs = 31 // 31.25 ns rounded for integer ClockInfo fields
-	ClockNote            = "relative timing between frames is device-timer accurate; absolute alignment is late by the unknown minimum USB transit latency"
+	ClockNote            = "each timestamp marks the start of its frame, and the record is sent only after the frame ends, so host receive time trails it by more for longer frames; relative timing between frames is device-timer accurate; absolute alignment is late by the unknown minimum USB transit latency"
 )
 
 // TicksToNs converts 1/32 µs device ticks to nanoseconds, rounding to the

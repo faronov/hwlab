@@ -145,3 +145,18 @@ other 377 decoded events was marked. The other four have no decoded event
 because the decode pass skips frames whose summary starts with `Ack`; two of
 them (177, 579) appear as `Ack, Src: ..., Dst: Broadcast`, which a real
 acknowledgement cannot carry, so their bytes were probably corrupt.
+
+## Identity in metadata and start-of-frame clock note (2026-12-28)
+
+After the identity response began being recorded with captures and scans and
+`clock.note` began saying that each timestamp marks the start of its frame
+(see ADR 0054), a live `hwlab sniffer capture --plugin cc2531 --channel 11
+--duration 5s --no-decode` (session `2026-12-28T163828Z-sniffer-capture`)
+completed in 5.2 s with 48 packets. The artifact metadata
+(`artifacts/index.json`) and the pcapng comment both carried
+`device.identity=3125310505000100`, the same 8 bytes as the protocol probe.
+The capture's `clock.note` began with the new start-of-frame sentence and
+reported host receive minus stamped time of 0.8 ms mean, 4.1 ms max. The
+packet stream's `identity` attribute is not saved in the session, like the
+stream's other attributes (`receive_only`, `device_timer`), because the core
+does not keep them. The scan result's `identity` field was not checked live.

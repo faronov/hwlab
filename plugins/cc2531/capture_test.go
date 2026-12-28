@@ -207,6 +207,9 @@ func TestCaptureProducesTimelineEventsAndPcapng(t *testing.T) {
 	if attrs["channel"] != "15" || attrs["firmware"] != FirmwareTI || attrs["receive_only"] != "true" || attrs["clock"] == "" {
 		t.Fatalf("stream attrs = %v", attrs)
 	}
+	if attrs["identity"] != "3125310505000100" {
+		t.Errorf("stream identity = %q, want the sim's identity response", attrs["identity"])
+	}
 	time.Sleep(120 * time.Millisecond)
 	cancel()
 	if err := c.Wait(); err != nil {
@@ -267,12 +270,13 @@ func TestCaptureProducesTimelineEventsAndPcapng(t *testing.T) {
 		"clock.source": protocol.ClockSource, "clock.resolution_ns": "31.25",
 		"capture.bad_crc_frames": "1", "capture.malformed_records": "0",
 		"capture.unknown_records": "0", "capture.lost_frames": "not measured",
+		"device.identity": "3125310505000100",
 	} {
 		if meta[k] != want {
 			t.Errorf("metadata %s = %q, want %q", k, meta[k], want)
 		}
 	}
-	if meta["clock.note"] == "" || meta["clock.latency_max_ns"] == "" || meta["wall.start_utc"] == "" {
+	if !strings.Contains(meta["clock.note"], "marks the start of its frame") || meta["clock.latency_max_ns"] == "" || meta["wall.start_utc"] == "" {
 		t.Errorf("missing clock metadata: %v", meta)
 	}
 	if res.GetStats().GetEvents() != 3 {

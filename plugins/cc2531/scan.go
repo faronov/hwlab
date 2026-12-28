@@ -211,12 +211,16 @@ func (p *Plugin) scan(ctx context.Context, deviceID string, args map[string]any)
 		results = append(results, row)
 	}
 	note := "likely_active means at least min_packets frames were heard while dwelling; it says nothing about network identity"
-	return map[string]any{
+	out := map[string]any{
 		"firmware": FirmwareTI, "receiver_verified": true,
 		"channels": results, "likely_active": active, "dwell_ms": float64(dwell.Milliseconds()),
 		"min_packets": float64(minPk), "total_ms": float64(time.Since(started).Milliseconds()),
 		"note": note,
-	}, nil
+	}
+	if id, ok := dev.Identity(); ok {
+		out["identity"] = id.Hex()
+	}
+	return out, nil
 }
 
 func round(v float64, places int) float64 {

@@ -57,6 +57,7 @@ type capture struct {
 	batchAt  time.Time
 	tsList   []int64 // session ns per written frame, for mapping decode output back
 	crcList  []bool  // CRC-OK state per written frame, parallel to tsList
+	identity string  // hex identity response of the dongle
 	packets  uint64
 	rssiSum  int64
 	decoded  uint64
@@ -115,8 +116,14 @@ func (p *Plugin) StartCapture(ctx context.Context, req pluginsdk.CaptureRequest,
 	if clock == nil {
 		clock = pluginsdk.NewClock(0)
 	}
+	// Only one firmware revision has been tested, so the identity bytes go
+	// with the stream and the artifact.
+	var identity string
+	if id, ok := dev.Identity(); ok {
+		identity = id.Hex()
+	}
 	c := &capture{
-		p: p, dev: dev, release: release, channel: ch,
+		p: p, dev: dev, release: release, channel: ch, identity: identity,
 		clock: clock, cm: protocol.NewClockMap(), timer: protocol.NewTimer(), parser: protocol.NewParser(), sink: sink,
 		wallAt: time.Now(), sessAt: clock.Now(), wantDec: wantDec, done: make(chan struct{}),
 	}
@@ -144,6 +151,7 @@ func (p *Plugin) StartCapture(ctx context.Context, req pluginsdk.CaptureRequest,
 			"device_timer": "32-bit counter in 1/32 us ticks with type-1 timestamp-MSB rollover records",
 			"clock":        protocol.ClockSource,
 			"firmware":     FirmwareTI,
+			"identity":     identity,
 			"receive_only": "true",
 		},
 	}}}, nil
@@ -338,6 +346,9 @@ func (c *capture) artifactMeta() map[string]string {
 	meta["link_type"] = fmt.Sprint(pcap.LinkIEEE802154TAP)
 	meta["packets"] = fmt.Sprint(c.packets)
 	meta["firmware"] = FirmwareTI
+	if c.identity != "" {
+		meta["device.identity"] = c.identity
+	}
 	meta["capture.bad_crc_frames"] = fmt.Sprint(st.BadCRC)
 	meta["capture.malformed_records"] = fmt.Sprint(st.Malformed)
 	meta["capture.unknown_records"] = fmt.Sprint(st.Unknown)

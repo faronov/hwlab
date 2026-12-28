@@ -333,6 +333,15 @@ func (d *Device) Close(ctx context.Context) error {
 	return errors.Join(stopErr, closeErr)
 }
 
+// Identity returns the identity response read and validated by the last
+// Identify (Start reads it when it has not been read yet).
+func (d *Device) Identity() (Identity, bool) {
+	if d.identity == nil {
+		return Identity{}, false
+	}
+	return *d.identity, true
+}
+
 // Started reports whether the receiver is active.
 func (d *Device) Started() bool { return d.started }
 

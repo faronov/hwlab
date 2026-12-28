@@ -34,6 +34,23 @@ func longRecord(t *testing.T) []byte {
 	return rec
 }
 
+func TestIdentityKeptAfterStart(t *testing.T) {
+	s := NewSim()
+	s.ReadyPolls = 0
+	d := newSimDevice(s)
+	if _, ok := d.Identity(); ok {
+		t.Fatal("identity reported before it was read")
+	}
+	if err := d.Start(context.Background(), 15); err != nil {
+		t.Fatal(err)
+	}
+	id, ok := d.Identity()
+	if !ok || id.Hex() != "3125310505000100" || id.ChipID != ChipCC2531 {
+		t.Fatalf("identity after Start = %+v, %v", id, ok)
+	}
+	_ = d.Close(context.Background())
+}
+
 func TestStartDiscardsLeftoverBytes(t *testing.T) {
 	// Whatever the endpoint still holds when Start runs belongs to an
 	// earlier receive. At every cut position, and for a whole leftover

@@ -137,6 +137,13 @@ Implemented in `plugins/cc2531`:
   reconstruction across the 134.217728 s wrap, and clock mapping.
 - Timeline packet events, 802.15.4 TAP pcapng artifacts, optional tshark
   decoding, channel scan and CLI `--plugin cc2531` selection.
+- The identity response read at start (request `192`) is recorded as hex in
+  the packet stream's `identity` attribute, the artifact's `device.identity`
+  metadata and the scan result's `identity`, because only one firmware
+  revision (`31 25 31 05 05 00 01 00`) has been tested.
+- `clock.note` says that each timestamp marks the start of its frame and the
+  record is sent only after the frame ends, so host receive time trails the
+  stamp by more for longer frames.
 - No flash/program/erase path; TI firmware remains receive-only and
   `PacketInjection` is not advertised.
 
