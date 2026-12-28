@@ -16,7 +16,56 @@ func newSimDevice(s *Sim) *Device {
 	d.ReadyTimeout = 100 * time.Millisecond
 	d.CommandTimeout = 100 * time.Millisecond
 	d.StopTimeout = 100 * time.Millisecond
+	d.DrainReadTimeout = 2 * time.Millisecond
 	return d
+}
+
+// longRecord is a type-0 record longer than one 64-byte USB packet, so it can
+// be cut at a packet boundary.
+func longRecord(t *testing.T) []byte {
+	t.Helper()
+	rec, err := SimFrame{TimestampTicks: 500, Data: bytes.Repeat([]byte{0x41}, 80), CRCOK: true}.Record()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rec) <= 64 {
+		t.Fatalf("record length %d, want more than one 64-byte packet", len(rec))
+	}
+	return rec
+}
+
+func TestStartDiscardsLeftoverBytes(t *testing.T) {
+	// Whatever the endpoint still holds when Start runs belongs to an
+	// earlier receive. At every cut position, and for a whole leftover
+	// record, the next start must parse only its own frame.
+	rec := longRecord(t)
+	good, err := SimFrame{TimestampTicks: 900, Data: []byte{0x02, 0x00, 0x07}, CRCOK: true}.Record()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for cut := 1; cut <= len(rec); cut++ {
+		leftover := rec[len(rec)-cut:] // cut == len(rec): a whole record
+		s := NewSim()
+		s.ReadyPolls = 0
+		s.QueueStale(leftover)
+		s.QueueRaw(good)
+		d := startSim(t, s, 15)
+		if d.Discarded() != len(leftover) || s.Stale() != 0 {
+			t.Fatalf("cut %d: discarded %d of %d leftover bytes (%d still waiting)", cut, d.Discarded(), len(leftover), s.Stale())
+		}
+		var frames []Frame
+		if err := NewParser().Feed(drainSim(t, s), func(r Record) {
+			if r.Type == RecordData {
+				frames = append(frames, r.Frame)
+			}
+		}); err != nil {
+			t.Fatalf("cut %d: parser after start: %v", cut, err)
+		}
+		if len(frames) != 1 || frames[0].TimestampTicks != 900 {
+			t.Fatalf("cut %d: frames = %+v, want only the new one", cut, frames)
+		}
+		_ = d.Close(context.Background())
+	}
 }
 
 func startSim(t *testing.T, s *Sim, channel int) *Device {

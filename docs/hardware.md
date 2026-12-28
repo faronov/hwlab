@@ -60,10 +60,15 @@ receive-only; Bumblebee firmware capture/injection is Phase 2.
 
    ```sh
    echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="0451", ATTR{idProduct}=="16ae", TAG+="uaccess"' | \
-     sudo tee /etc/udev/rules.d/99-cc2531-sniffer.rules
+     sudo tee /etc/udev/rules.d/70-cc2531-sniffer.rules
    sudo udevadm control --reload-rules
    sudo udevadm trigger --attr-match=idVendor=0451 --attr-match=idProduct=16ae
    ```
+
+   Keep the number below 73: systemd grants `uaccess` access in
+   `73-seat-late.rules`, so a later rule (for example `99-`) tags the device
+   without giving your user access. `getfacl /dev/bus/usb/<bus>/<dev>` should
+   show `user:<you>:rw-`.
 
 2. Optional: install `tshark` for decoded events. Without it capture still
    works and records `decode=skipped: ...` in the artifact metadata.

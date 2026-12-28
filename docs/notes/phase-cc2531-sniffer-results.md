@@ -94,3 +94,19 @@ Sniffer firmware, no flashing):
 | Physical unplug/replug during capture | PASS — unplugging and replugging the CC2531 during a channel-15 capture made the capture fail with an explicit `endpoint stalled` error plus reported stop/power-off cleanup errors; the partial artifact (36 packets) was kept; the dongle re-enumerated at a new USB address (`39 -> 41`) with the same topology id `0451:16ae@1-12.6`; `hwlab devices` rediscovered it and a subsequent capture completed |
 | Unclean previous state | PASS — a manual control start on channel 15 was closed without stop/power-off; the next plugin capture completed normally |
 | Persistent firmware error state | NOT INDUCED — no documented safe trigger; physical replug recovery path was exercised above and protocol/simulator error paths are tested |
+
+## Leftover-bytes drain (2026-12-28)
+
+After every start began draining the bulk IN endpoint before request `208`
+(see ADR 0054), a live `hwlab sniffer scan --plugin cc2531 --channels 11-14
+--dwell 1s` on the same dongle (topology id `0451:16ae@3-1.6`) passed in
+5.07 s: channel 11 had 12 packets (11.6/s, RSSI −89/−65.2/−39 dBm, mean LQI
+104.3) and channels 12–14 had none. Every start drained without error, and
+channel 12 counted nothing right after the busy channel 11. The scan does not
+report how many bytes each drain discarded, so whether anything was left over
+is not known; the leftover case itself is covered by simulator tests only.
+
+The first attempt failed with `permission denied`: the udev rule was installed
+as `99-cc2531-sniffer.rules`, after systemd's `73-seat-late.rules` applies
+`uaccess`, so the device was tagged but had no ACL for the user. Renumbering
+it to `70-` granted access; `docs/hardware.md` now says so.

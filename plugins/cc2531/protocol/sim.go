@@ -78,6 +78,8 @@ type Sim struct {
 
 	any          []byte
 	byChannel    map[int][]byte
+	stale        []byte
+	staleOnStop  map[int][]byte
 	reads        int
 	disconnected bool
 	closed       bool
@@ -91,9 +93,10 @@ func NewSim() *Sim {
 		Identity: []byte{
 			0x31, 0x25, 0x31, 0x05, 0x05, 0x00, 0x01, 0x00,
 		},
-		ReadyPolls: 2,
-		Endpoint:   0x83,
-		byChannel:  map[int][]byte{},
+		ReadyPolls:  2,
+		Endpoint:    0x83,
+		byChannel:   map[int][]byte{},
+		staleOnStop: map[int][]byte{},
 	}
 }
 
@@ -129,6 +132,39 @@ func (s *Sim) QueueRawForChannel(channel int, raw []byte) {
 	s.signal()
 }
 
+// QueueStale puts bytes in the bulk IN endpoint as if they were left from an
+// earlier receive (for example the tail of a record cut at a packet
+// boundary). They are delivered ahead of everything else, even while the
+// receiver is stopped. The slice is copied.
+func (s *Sim) QueueStale(raw []byte) {
+	if len(raw) == 0 {
+		return
+	}
+	s.mu.Lock()
+	s.stale = append(s.stale, raw...)
+	s.mu.Unlock()
+	s.signal()
+}
+
+// QueueStaleOnStop leaves raw in the bulk IN endpoint when the receiver on
+// channel is stopped, as a record still in flight (or the tail of one cut at
+// a packet boundary) is left when a dwell ends. The slice is copied.
+func (s *Sim) QueueStaleOnStop(channel int, raw []byte) {
+	if len(raw) == 0 {
+		return
+	}
+	s.mu.Lock()
+	s.staleOnStop[channel] = append(s.staleOnStop[channel], raw...)
+	s.mu.Unlock()
+}
+
+// Stale returns how many leftover bytes are still waiting in the endpoint.
+func (s *Sim) Stale() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.stale)
+}
+
 // QueueTick queues a type-1 timestamp-MSB record on any channel.
 func (s *Sim) QueueTick(msb uint8) {
 	s.QueueRaw([]byte{RecordTick, 1, 0, msb})
@@ -158,6 +194,8 @@ func (s *Sim) ResetQueue() {
 	s.mu.Lock()
 	s.any = nil
 	s.byChannel = map[int][]byte{}
+	s.stale = nil
+	s.staleOnStop = map[int][]byte{}
 	s.mu.Unlock()
 }
 
@@ -301,6 +339,12 @@ func (s *Sim) ControlOut(ctx context.Context, _ uint8, req uint8, _ uint16, inde
 		s.receiving = true
 		return nil
 	case RequestStop:
+		if s.receiving {
+			if raw := s.staleOnStop[s.channel]; len(raw) > 0 {
+				s.stale = append(s.stale, raw...)
+				delete(s.staleOnStop, s.channel)
+			}
+		}
 		s.receiving = false
 		return nil
 	default:
@@ -344,6 +388,17 @@ func (s *Sim) BulkIn(ctx context.Context, endpoint uint8, length int, timeout ti
 		if err := s.portErrLocked(); err != nil {
 			s.mu.Unlock()
 			return nil, err
+		}
+		if len(s.stale) > 0 {
+			limit := length
+			if s.MaxRead > 0 && s.MaxRead < limit {
+				limit = s.MaxRead
+			}
+			n := min(limit, len(s.stale))
+			data := append([]byte(nil), s.stale[:n]...)
+			s.stale = s.stale[n:]
+			s.mu.Unlock()
+			return data, nil
 		}
 		if s.receiving {
 			limit := length

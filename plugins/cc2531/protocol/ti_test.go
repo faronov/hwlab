@@ -29,6 +29,8 @@ type fakePort struct {
 	failOut    map[uint8]error
 	closeErr   error
 	closed     int
+	// bulk, when set, answers BulkIn; otherwise the endpoint is empty.
+	bulk func() ([]byte, error)
 }
 
 func newFakePort() *fakePort {
@@ -73,6 +75,9 @@ func (p *fakePort) ControlOut(ctx context.Context, rt, req uint8, value, index u
 
 func (p *fakePort) BulkOut(context.Context, uint8, []byte, time.Duration) (int, error) { return 0, nil }
 func (p *fakePort) BulkIn(context.Context, uint8, int, time.Duration) ([]byte, error) {
+	if p.bulk != nil {
+		return p.bulk()
+	}
 	return nil, usb.ErrTimeout
 }
 func (p *fakePort) Describe() string       { return "fake cc2531" }
@@ -278,6 +283,36 @@ func TestStartFailureStops(t *testing.T) {
 	}
 	if d.Started() {
 		t.Fatal("started after failure")
+	}
+}
+
+func TestStartRefusesEndpointThatNeverGoesQuiet(t *testing.T) {
+	p := newFakePort()
+	p.bulk = func() ([]byte, error) { return []byte{RecordTick, 1, 0, 0x01}, nil }
+	d := newTestDevice(p)
+	d.DrainTimeout = 20 * time.Millisecond
+	err := d.Start(context.Background(), 15)
+	if !errors.Is(err, ErrNotQuiet) {
+		t.Fatalf("err = %v, want ErrNotQuiet", err)
+	}
+	if got := outReqs(p.calls); !bytes.Equal(got, []uint8{RequestPower, RequestConfigure, RequestChannel, RequestChannel, RequestStop, RequestPower}) {
+		t.Fatalf("commands = %v, want no start and a stop/power-off cleanup", got)
+	}
+	if d.Started() {
+		t.Fatal("started although the endpoint never went quiet")
+	}
+}
+
+func TestStartDrainReadErrorStops(t *testing.T) {
+	p := newFakePort()
+	p.bulk = func() ([]byte, error) { return nil, usb.ErrDisconnected }
+	d := newTestDevice(p)
+	err := d.Start(context.Background(), 15)
+	if !errors.Is(err, usb.ErrDisconnected) {
+		t.Fatalf("err = %v, want ErrDisconnected", err)
+	}
+	if got := outReqs(p.calls); !bytes.Equal(got, []uint8{RequestPower, RequestConfigure, RequestChannel, RequestChannel, RequestStop, RequestPower}) {
+		t.Fatalf("commands = %v, want no start and a stop/power-off cleanup", got)
 	}
 }
 

@@ -45,6 +45,9 @@ var (
 	ErrReadyTimeout = errors.New("cc2531: radio ready timeout")
 	// ErrAlreadyStarted means Start was called while the receiver is active.
 	ErrAlreadyStarted = errors.New("cc2531: receiver already started")
+	// ErrNotQuiet means the bulk IN endpoint kept delivering data with the
+	// receiver stopped, so leftovers could not be told apart from new frames.
+	ErrNotQuiet = errors.New("cc2531: bulk IN endpoint not quiet before start")
 )
 
 // Identity is the response to the identity control request. Raw is kept
@@ -76,8 +79,14 @@ type Device struct {
 	// stop/power-off transfers.
 	CommandTimeout time.Duration
 	StopTimeout    time.Duration
+	// DrainTimeout bounds how long Start discards bytes left in the bulk IN
+	// endpoint before it starts the receiver; DrainReadTimeout is one read
+	// while draining (a read that times out means the endpoint is empty).
+	DrainTimeout     time.Duration
+	DrainReadTimeout time.Duration
 
 	identity *Identity
+	drained  int
 	started  bool
 	powered  bool
 }
@@ -89,6 +98,7 @@ func New(port usb.Port, bulkIn uint8) *Device {
 		port: port, BulkIn: bulkIn,
 		ReadyTimeout: 2 * time.Second, PollInterval: 10 * time.Millisecond,
 		CommandTimeout: 2 * time.Second, StopTimeout: time.Second,
+		DrainTimeout: 500 * time.Millisecond, DrainReadTimeout: 20 * time.Millisecond,
 	}
 }
 
@@ -236,12 +246,47 @@ func (d *Device) Start(ctx context.Context, channel int) error {
 	if err := d.Configure(ctx, channel); err != nil {
 		return err
 	}
+	// The receiver is configured but not started, so nothing new arrives:
+	// whatever the endpoint still holds is left from the previous channel or
+	// capture (a record cut at a 64-byte packet boundary, or a whole record),
+	// and a fresh parser must not see it.
+	if err := d.drain(ctx); err != nil {
+		return d.fail(ctx, err)
+	}
 	if err := d.controlOut(ctx, RequestStart, 0, 0, nil); err != nil {
 		return d.fail(ctx, err)
 	}
 	d.started = true
 	return nil
 }
+
+// drain reads the bulk IN endpoint until a read times out, discarding what it
+// returns, for at most DrainTimeout. A timed-out bulk IN loses no data and
+// means nothing was waiting.
+func (d *Device) drain(ctx context.Context) error {
+	d.drained = 0
+	if d.BulkIn == 0 || d.DrainTimeout <= 0 {
+		return nil
+	}
+	deadline := time.Now().Add(d.DrainTimeout)
+	for {
+		b, err := d.port.BulkIn(ctx, d.BulkIn, ReadBufferSize, d.DrainReadTimeout)
+		d.drained += len(b)
+		if err != nil {
+			if errors.Is(err, usb.ErrTimeout) {
+				return nil
+			}
+			return fmt.Errorf("cc2531: discard leftover bulk IN data before start: %w", err)
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("%w: still delivering after %s (%d bytes discarded)", ErrNotQuiet, d.DrainTimeout, d.drained)
+		}
+	}
+}
+
+// Discarded reports how many leftover bytes the last Start read from the bulk
+// IN endpoint and threw away before it started the receiver.
+func (d *Device) Discarded() int { return d.drained }
 
 // fail attempts cleanup with a fresh bounded context, independent of a
 // cancelled or expired caller context, and joins any cleanup error.

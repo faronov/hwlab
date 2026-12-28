@@ -59,6 +59,19 @@ vendor control requests use `bmRequestType` `0x40` (out) or `0xc0` (in):
 `start` and `stop` were both exercised after every probe; the radio was left
 off and the interface released.
 
+Nothing guarantees that `stop` empties the bulk IN endpoint. A record still in
+flight when a capture or a scan dwell ends, whole or cut at a 64-byte packet
+boundary, would be the first thing the next start reads, and a fresh parser
+either fails on a cut tail (`invalid record length`) or counts a whole record
+on the wrong channel. Every start therefore reads the endpoint after the radio
+is configured and before request `208`, while nothing new can arrive, and
+discards what it gets until one read times out (a timed-out bulk IN loses no
+data). The drain is bounded (500 ms, 20 ms per read); an endpoint that keeps
+delivering with the receiver stopped fails the start with the radio stopped
+and powered off. This follows from the protocol, not from a live observation:
+the reference runs never failed on a cut tail, and a whole leftover record
+would not have been visible in them.
+
 ### Bulk records
 
 Each bulk record is:
@@ -103,7 +116,8 @@ Implemented in `plugins/cc2531`:
 
 - USB discovery, descriptor-based firmware classification and topology
   identity (`0451:16ae@<sysname>`).
-- TI control protocol, streaming bulk record parser, 64-bit timer
+- TI control protocol (including the bounded bulk IN drain before every
+  start), streaming bulk record parser, 64-bit timer
   reconstruction across the 134.217728 s wrap, and clock mapping.
 - Timeline packet events, 802.15.4 TAP pcapng artifacts, optional tshark
   decoding, channel scan and CLI `--plugin cc2531` selection.

@@ -1,6 +1,7 @@
 package cc2531
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -110,6 +111,52 @@ func TestScanReportsActiveChannels(t *testing.T) {
 	p.mu.Unlock()
 	if busy {
 		t.Fatal("scan left device busy")
+	}
+}
+
+func TestScanDiscardsLeftoverBetweenChannels(t *testing.T) {
+	// A record still in flight when channel 11's dwell ends is left in the
+	// endpoint. Cut at a 64-byte packet boundary, its tail made the fresh
+	// parser of channel 12 fail; whole, it was counted on channel 12.
+	long, err := protocol.SimFrame{Channel: 11, TimestampTicks: 500, Data: bytes.Repeat([]byte{0x41}, 80), CRCOK: true}.Record()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, leftover := range map[string][]byte{
+		"cut tail":     long[64:],
+		"whole record": long,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := protocol.NewSim()
+			s.ReadyPolls = 0
+			s.QueueStaleOnStop(11, leftover)
+			if err := s.QueueFrame(protocol.SimFrame{
+				Channel: 12, TimestampTicks: 900, Data: []byte{0x02, 0x00, 0x07}, RSSIRaw: 7, LQI: 100, CRCOK: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			p := simPlugin(s)
+			resp, err := p.Invoke(context.Background(), &pluginv1.InvokeRequest{
+				DeviceId: testID, Capability: pluginv1.CapPacketCapture, Method: "scan",
+				Args: scanArgs(t, map[string]any{"channels": "11,12", "dwell_ms": 40.0, "min_packets": 1.0}),
+			})
+			if err != nil {
+				t.Fatalf("scan with leftover bytes: %v", err)
+			}
+			rows := resp.GetResult().AsMap()["channels"].([]any)
+			if len(rows) != 2 {
+				t.Fatalf("rows = %v", rows)
+			}
+			if got := rows[0].(map[string]any)["packets"].(float64); got != 0 {
+				t.Errorf("channel 11 packets = %v, want 0", got)
+			}
+			if got := rows[1].(map[string]any)["packets"].(float64); got != 1 {
+				t.Errorf("channel 12 packets = %v, want 1 (the leftover is not channel 12's)", got)
+			}
+			if s.Stale() != 0 {
+				t.Errorf("%d leftover bytes still in the endpoint", s.Stale())
+			}
+		})
 	}
 }
 

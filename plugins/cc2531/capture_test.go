@@ -479,6 +479,45 @@ func TestBusyDeviceRejectedForCaptureAndScan(t *testing.T) {
 	}
 }
 
+func TestCaptureDiscardsLeftoverFromEarlierReceive(t *testing.T) {
+	// The tail of a record cut when an earlier capture or scan stopped is
+	// still in the endpoint; the new capture must start clean.
+	long, err := protocol.SimFrame{TimestampTicks: 500, Data: bytes.Repeat([]byte{0x41}, 80), CRCOK: true}.Record()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := protocol.NewSim()
+	s.ReadyPolls = 0
+	s.QueueStale(long[64:])
+	if err := s.QueueFrame(protocol.SimFrame{TimestampTicks: 900, Data: []byte{0x02, 0x00, 0x07}, CRCOK: true}); err != nil {
+		t.Fatal(err)
+	}
+	p := simPlugin(s)
+	sink := pluginsdk.NewTestSink(64)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c, _, err := p.StartCapture(ctx, captureReq(t.TempDir(), map[string]any{"channel": 15.0, "decode": false}), sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(80 * time.Millisecond)
+	cancel()
+	if err := c.Wait(); err != nil {
+		t.Fatalf("capture after leftover bytes: %v", err)
+	}
+	res := c.Result()
+	if len(res.GetArtifacts()) != 1 {
+		t.Fatalf("artifacts = %v", res.GetArtifacts())
+	}
+	md := res.GetArtifacts()[0].GetMetadata()
+	if md["packets"] != "1" || md["capture.malformed_records"] != "0" {
+		t.Fatalf("artifact metadata = %v, want 1 packet and no malformed records", md)
+	}
+	if s.Stale() != 0 {
+		t.Errorf("%d leftover bytes still in the endpoint", s.Stale())
+	}
+}
+
 func TestCaptureNoFramesCancelledCleanly(t *testing.T) {
 	s := protocol.NewSim()
 	s.ReadyPolls = 0
