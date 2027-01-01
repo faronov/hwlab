@@ -6,7 +6,7 @@ BIN := bin
 all: build
 
 BUILD_PKGS := ./cmd/... ./plugins/fake/cmd/... ./plugins/ppk2/cmd/... \
-		./plugins/nrf802154/cmd/... ./plugins/cc2531/cmd/... ./plugins/saleae/cmd/... ./plugins/jlink/cmd/... ./plugins/ccdebugger/cmd/... ./plugins/uart/cmd/... ./plugins/can/cmd/... ./plugins/scpi/cmd/... ./plugins/cmsisdap/cmd/... ./plugins/modbus/cmd/... ./plugins/telink/cmd/... ./plugins/picoscope/cmd/... ./plugins/usbcap/cmd/... ./plugins/ftdi/cmd/... ./plugins/espusbjtag/cmd/... ./plugins/stlink/cmd/... ./plugins/xds110/cmd/... ./plugins/jlinknative/cmd/... ./plugins/bflb/cmd/... ./plugins/wstk/cmd/... ./plugins/stm32dfu/cmd/... ./plugins/tibsl/cmd/... ./plugins/esprom/cmd/... ./plugins/jn516x/cmd/... ./plugins/usbhub/cmd/... ./plugins/psp/cmd/...
+		./plugins/nrf802154/cmd/... ./plugins/cc2531/cmd/... ./plugins/saleae/cmd/... ./plugins/jlink/cmd/... ./plugins/ccdebugger/cmd/... ./plugins/uart/cmd/... ./plugins/can/cmd/... ./plugins/scpi/cmd/... ./plugins/cmsisdap/cmd/... ./plugins/modbus/cmd/... ./plugins/telink/cmd/... ./plugins/picoscope/cmd/... ./plugins/usbcap/cmd/... ./plugins/ftdi/cmd/... ./plugins/espusbjtag/cmd/... ./plugins/stlink/cmd/... ./plugins/xds110/cmd/... ./plugins/jlinknative/cmd/... ./plugins/bflb/cmd/... ./plugins/wstk/cmd/... ./plugins/stm32dfu/cmd/... ./plugins/tibsl/cmd/... ./plugins/esprom/cmd/... ./plugins/jn516x/cmd/... ./plugins/usbhub/cmd/... ./plugins/psp/cmd/... ./plugins/lpm01a/cmd/...
 
 build:
 	$(GO) build -o $(BIN)/ $(BUILD_PKGS)
@@ -33,8 +33,8 @@ race:
 vet:
 	$(GO) vet ./...
 
-# The core and every plugin except ppk2/nrf802154 must build without cgo on
-# every target; those two need cgo only on darwin (see docs/adr/0026-cgo-audit.md).
+# The core and every plugin except ppk2/nrf802154/lpm01a must build without cgo on
+# every target; those three need cgo only on darwin (see docs/adr/0026-cgo-audit.md).
 check-cgo:
 	CGO_ENABLED=0 $(GO) build ./...
 	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 $(GO) build ./...

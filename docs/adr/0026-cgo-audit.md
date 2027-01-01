@@ -18,6 +18,7 @@ enumerator is pure Go, so nothing needs cgo there.
 | Plugin | Why it needed cgo on darwin | Classification | Now |
 |---|---|---|---|
 | ppk2 | `internal/usbserial.List` finds the PPK2 by USB VID/PID 1915:c00a through the enumerator | genuine: IOKit USB property lookup | still needs cgo on darwin |
+| lpm01a (added later) | the same lookup, for 0483:5740 | genuine: IOKit USB property lookup | needs cgo on darwin |
 | nrf802154 | same, sniffer interface VID/PID 1915:154b | genuine: IOKit USB property lookup | still needs cgo on darwin |
 | uart | `ListPorts` called the enumerator to show VID/PID/product | implementation convenience | split by build tag |
 | modbus | imports `plugins/uart` for the serial transport; TCP itself is `net` | accidental transitive dependency | cgo-free |

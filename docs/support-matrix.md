@@ -26,6 +26,7 @@ Code, fixtures and passing tests are not hardware validation.
 | jlink: J-Link Commander + RTT telnet (jlink-segger) | complete | real-hardware-partial | real | external-tool | no |
 | jlinknative: native Go J-Link over Linux usbfs or macOS IOKit + SWD bit sequences + generic ADIv5 (internal/adiv5) + generic Cortex-M (internal/cortexm) + target-memory RTT (internal/rtt) + JTAG chain scan (internal/jtag) | partial | real-hardware-partial | real | native | no |
 | jn516x: native JN516x bootloader protocol over a UART (DTR/RTS or manual entry), passive USB-UART discovery | complete | synthetic | synthetic | native | no |
+| lpm01a: PowerShield shell and binary stream over USB CDC | complete | synthetic | synthetic | native | linux/windows: no; darwin: only for VID/PID discovery (IOKit via go.bug.st/serial/enumerator) |
 | modbus: native Modbus (RTU over serial, TCP) | complete | synthetic | synthetic | native | no (was inherited from plugins/uart on darwin; split by build tags) |
 | nrf802154: nRF Sniffer for 802.15.4 over serial | complete | real-hardware-partial | real | native | linux/windows: no; darwin: only for VID/PID discovery |
 | nrf802154: zigbee-rs radio lab firmware: PacketInjection (transmit) and firmware_info | complete | real-hardware-partial | synthetic | native | linux/windows: no; darwin: only for VID/PID discovery |
@@ -575,6 +576,33 @@ Code, fixtures and passing tests are not hardware validation.
   - no Intel HEX input (NXP .bin or raw flash images)
   - customer settings (CRP, JTAG) and other index-sector words are never written
   - external SPI flash is not supported
+
+### lpm01a — ST X-NUCLEO-LPM01A PowerShield (supplies the target 1.8-3.3 V and measures only what it supplies)
+
+**PowerShield shell and binary stream over USB CDC**
+
+- implementation: complete; validation: synthetic; dependency: native (OS serial driver (CDC-ACM); board firmware 1.0.2 or later)
+- capabilities:
+
+  | Capability | Status | Evidence |
+  |---|---|---|
+  | info (board id, firmware, status) | SIMULATED_ONLY | commands and answers from UM2269 4.3.2 |
+  | dynamic capture 1 Hz-100 kHz, timestamps, lost data | SIMULATED_ONLY | stream format from UM2269 4.4.2, example values of the manual as test vectors |
+  | target supply: capture, set_voltage, set_dut_power, switch-off after failures and on close | SIMULATED_ONLY | voltage and output read back before they count |
+  | measure_static (one averaged value) | SIMULATED_ONLY | how an acquisition in static mode answers is not documented |
+
+- verified:
+  - against the model of the board in plugins/lpm01a/sim: split reads, error answers, unplugging, over-current, buffer overflow, lost samples, stop during the stream
+- unverified:
+  - everything on a real board: it has not run on one yet
+  - USB identity 0483:5740 (the manual names only the virtual COM port; the same id is used by many STM32 devices, so a listed device is a candidate until it has answered)
+  - text form of the answers to volt get and pwr get, how stop is acknowledged in a binary stream, the wording of errors
+  - how an over-current is marked: UM2269 gives it the same bytes as a normal end
+  - current accuracy against a known load
+- known gaps:
+  - cannot measure a target on its own supply
+  - no energy output, no D7 trigger, no target reset during a capture
+  - voltage is the setting, not a measurement
 
 ### modbus — Modbus RTU/TCP
 
