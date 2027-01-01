@@ -30,6 +30,7 @@ refer to recorded evidence, not blanket validation of every adapter or target.
 | `fake` plugin (power, logic, 802.15.4 radio, debug) | working — drives CI and the integration test |
 | `ppk2` plugin (Nordic PPK2, pure Go) | **validated on real hardware**: ampere and source modes, 10 min at 100 kSa/s with no drops, reconnect — see [docs/notes/phase2-ppk2-results.md](docs/notes/phase2-ppk2-results.md). Calibration against a known load is not yet checked |
 | `psp` plugin (GW Instek PSP-2010 / PSP-405 / PSP-603 over RS-232, control-only `PowerSource`) | status, readback-verified voltage/current/power limits and output on/off with CONFIRM, entry-level model and DTR/close-policy config with confirmation, `HWLAB_PSP_HOSTS` discovery, opt-in `off_on_close`; **real-hardware-partial validation on one PSP-2010 — status, safe control cycle, deferred commands, offsets, timing, DTR, format switching, EEP recall gap and unplug/replug probes documented in [results](docs/notes/psp-2010-results.md); non-interactive suite rerun with the updated plugin on 2026-12-27; PSP-405/603 and readback capture unverified; [ADR 0053](docs/adr/0053-psp-2010-power-supply.md)** |
+| `lpm01a` plugin (ST X-NUCLEO-LPM01A "PowerShield") | supplies a target with 1.8–3.3 V and measures only what it supplies: dynamic capture up to 100 kSa/s, one averaged static value, target power with CONFIRM. **Written from ST's manuals and tested against a simulator only; not yet run on a real board** — see [docs/hardware.md](docs/hardware.md#st-x-nucleo-lpm01a-powershield-lpm01a), [ADR 0055](docs/adr/0055-lpm01a-powershield.md) |
 | `nrf802154` plugin (Nordic 802.15.4 sniffer) | **validated on real hardware** (nRF52840 DK): channel scan, pcapng/TAP capture, optional tshark decode; guarded, audited transmit with the zigbee-rs radio lab firmware and PCA10059 open-bootloader DFU are **tested against simulators only** — see [docs/hardware.md](docs/hardware.md) |
 | `cc2531` plugin (TI CC2531 USB 802.15.4 sniffer, native Go USB) | **validated on real hardware** (CC2531 dongle with TI Packet Sniffer firmware): discovery, channel capture, pcapng/TAP export, optional tshark decode, channel scan; **receive-only — no firmware flashing, injection planned with Bumblebee firmware in Phase 2**; absolute timing accuracy unverified — see [ADR 0054](docs/adr/0054-cc2531-sniffer.md), [results](docs/notes/phase-cc2531-sniffer-results.md), [docs/hardware.md](docs/hardware.md) |
 | `jlink` plugin (`jlink-segger`: SEGGER J-Link via `JLinkExe`, RTT) | implemented via `JLinkExe`; **validated on two real probes (a J-Link OB and a SAM-ICE) with an nRF52840 and an EFR32MG1P: enumeration, selection by serial, connect, memory read, halt/resume/reset, registers, RTT data; writes unverified. FlashProgramming info/read/verify/backup/erase/program/restore with the same gating as `stlink` (token, `allow_*`, verified backup), tested against a simulated Commander; on hardware only an equivalent hand-written halted 1 MiB double read of an EFR32MG21; erase/program/restore never run on hardware** — see [ADR 0012](docs/adr/0012-jlink-debugprobe.md) |
@@ -64,7 +65,7 @@ Requires Go (see `go.mod`). `protoc` is only needed to regenerate the API
 (`make proto`); generated code is committed.
 
 ```sh
-make build          # bin/hwlab + bin/hwlab-plugin-{fake,ppk2,nrf802154,cc2531,saleae,jlink,jlinknative,ccdebugger,ftdi,espusbjtag,stlink,xds110,uart,can,scpi,cmsisdap,modbus,telink,picoscope,usbcap,bflb,wstk,stm32dfu,tibsl,esprom,jn516x,usbhub}
+make build          # bin/hwlab + bin/hwlab-plugin-{fake,ppk2,nrf802154,cc2531,saleae,jlink,jlinknative,ccdebugger,ftdi,espusbjtag,stlink,xds110,uart,can,scpi,cmsisdap,modbus,telink,picoscope,usbcap,bflb,wstk,stm32dfu,tibsl,esprom,jn516x,usbhub,lpm01a}
 make test           # go test ./...
 make race           # go test -race ./...
 ```
@@ -80,7 +81,7 @@ Plugins are separate executables named `hwlab-plugin-<id>`. They are found in
 `bin/` just works.
 
 > cgo: the core and every plugin build with `CGO_ENABLED=0` on linux and
-> windows. On darwin only `ppk2` and `nrf802154` need cgo, and only to identify
+> windows. On darwin only `ppk2`, `nrf802154` and `lpm01a` need cgo, and only to identify
 > the device by USB VID/PID (`go.bug.st/serial/enumerator` calls IOKit); serial
 > I/O itself is pure Go. `uart`, `modbus`, `scpi` and `telink` used to inherit
 > that through a shared helper and no longer do (without cgo, darwin port

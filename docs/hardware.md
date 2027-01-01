@@ -4,6 +4,7 @@
 |---|---|---|---|
 | nRF52840 DK, nRF 802.15.4 Sniffer firmware (1915:154b) | `nrf802154` | **validated** (scan, capture, pcapng/TAP, tshark decode, replay); transmit (zigbee-rs radio lab firmware) and dongle DFU **simulator-only** | see below |
 | Nordic PPK2 (1915:c00a) | `ppk2` | **validated** (ampere, source, 10 min stress, replug); calibration vs. known load, digital signals and [recovery from a cut command](#ppk2-open-check-of-a-cut-command) unverified | [results](notes/phase2-ppk2-results.md) |
+| ST X-NUCLEO-LPM01A "PowerShield" (0483:5740, unverified) | `lpm01a` | **simulator only: not yet run on a real board**; supplies the target and measures only what it supplies | [below](#st-x-nucleo-lpm01a-powershield-lpm01a), [ADR 0055](adr/0055-lpm01a-powershield.md) |
 | TI CC2531 USB dongle (0451:16ae) with TI SmartRF Packet Sniffer firmware | `cc2531` | **validated** (discovery, channel capture, pcapng/TAP, tshark decode, channel scan); receive-only and **never flashes firmware**; Bumblebee capture/injection planned (Phase 2); absolute timing accuracy unverified | [below](#ti-cc2531-802154-sniffer-on-linux), [ADR 0054](adr/0054-cc2531-sniffer.md), [results](notes/phase-cc2531-sniffer-results.md) |
 | SEGGER J-Link / RTT (`jlink-segger`) | `jlink` | **hardware-validated (non-destructive ops on a J-Link OB); target RTT data, write and flash unverified** | see below, [ADR 0012](adr/0012-jlink-debugprobe.md), [results](notes/phase3c-jlink-results.md) |
 | SEGGER J-Link, native (`jlink-native`) | `jlinknative` | **real-hardware-validated on an EFR32MG1P** (SWD, Cortex-M debug, RTT, unplug/replug); JTAG untested, nRF52840/multi-probe not run. **macOS:** read-only run on a J-Link OB (discovery, info, SWD identify, memory reads, halt/resume, busy) | [J-Link native](#j-link-native-jlink-native), [ADR 0034](adr/0034-native-jlink.md), [results](notes/phase-native-jlink-results.md), [macOS](#native-usb-probes-on-macos) |
@@ -253,6 +254,92 @@ Reading the result:
 | not 0 V after OFF in any case | the recovery does **not** work: hwlab would report "the DUT power was switched off" while it is on; report it as a bug |
 | 1.0 V before OFF, metadata at the first attempt | opening the port again resets the command parser |
 | another voltage before OFF (about 1.8 V after `0d`, about 0.8 V after `0d 03`) or a second attempt | the first bytes were taken as arguments; harmless as long as OFF works |
+
+## ST X-NUCLEO-LPM01A PowerShield (`lpm01a`)
+
+**Not yet run on a real board.** Written from ST UM2269 (firmware) and UM2243
+(board), tested against a simulator; what the manuals leave open is listed in
+[ADR 0055](adr/0055-lpm01a-powershield.md).
+
+The board **supplies** the target with 1.8–3.3 V and measures what it supplies.
+It cannot measure a target that runs on its own supply; use a PPK2 in ampere
+mode for that.
+
+Wiring for any target, on the basic connector CN14 (UM2243, 8.3):
+
+| CN14 | Target |
+|---|---|
+| pin 1, GND | GND |
+| pin 3, VOUT | 3V3 / VDD |
+| pin 2, VDD | leave open: it is a supply as well, and not measured |
+
+- **Disconnect every other supply of the target**: USB, battery, the 3V3 of a
+  debug probe. Signal wires from powered devices (UART, SWD) also feed a target
+  through its pins and falsify small currents.
+- Jumpers: JP9 and JP10 open (they belong to the Arduino connectors), JP1
+  "normal", JP4 closed unless the target has 1 µF or more at its supply input,
+  JP3 "USB".
+- Dynamic range 100 nA to 50 mA, accuracy about 2 % (UM2243, 10). The protection
+  switches the supply off from about 59 mA; a large capacitor in the target can
+  trip it at power-on.
+
+Other STM32 devices have the same USB id, so `hwlab devices` lists candidates.
+Always name the device. The first thing it gets is `powershield`, the command ST
+gives for finding the board; without the right answer nothing else is sent.
+
+```sh
+hwlab devices
+hwlab invoke lpm01a/<serial> PowerMeasurement.info        # id, firmware, status; the output is not touched
+hwlab lab capture --device pwr=lpm01a/<serial> --set pwr.supply_mv=3000 \
+    --set pwr.sample_rate_hz=10000 --duration 10s --nominal-voltage 3.0 --yes
+hwlab analyze latest --nominal-voltage 3.0
+```
+
+| Setting | Meaning |
+|---|---|
+| `supply_mv` | 1800–3300. Powers the target for the capture, needs confirmation. Without it the output stays as it is, normally off |
+| `sample_rate_hz` | 1, 2, 5, 10 … 100000; default 10000. The board takes single samples out of 100 kSa/s, it does not average: short peaks are missed at low rates |
+| `keep_dut_power` | leave the supply on after a good capture or a step; needs confirmation |
+
+- The supply goes off when a capture ends or fails, when hwlab dies and when the
+  device is closed. "MAY STILL BE ON" means: disconnect the target.
+- A capture fails, and keeps its samples, when the board ends it (over-current,
+  overflow of its USB buffer), is unplugged or sends something unexpected. Lost
+  samples leave a gap and a warning.
+- The board sends no voltage. Give `--nominal-voltage` for energy.
+- `PowerSource.set_dut_power` (`on`, `mv`) as a single call leaves the supply on
+  until it is switched off. Then `PowerMeasurement.measure_static` gives one
+  averaged value from 2 nA to 200 mA for a target with a steady current.
+- During a capture the board takes no calls.
+- `HWLAB_LPM01A_SIM=1` adds a synthetic board `lpm01a/SIM`.
+
+### First run on a real board
+
+Nothing on CN14 until step 4. Stop at the first surprise and keep the output.
+While other experiments run, build only `./cmd/hwlab` and
+`./plugins/lpm01a/cmd/...` into a directory of their own and use that `hwlab`:
+it then has no other plugin that could touch a device.
+
+```sh
+hwlab devices                                              # 1. note the serial; not listed: compare its USB id with 0483:5740
+B=lpm01a/<serial>
+hwlab invoke $B PowerMeasurement.info                      # 2. read only
+hwlab invoke $B PowerSource.get_output                     #    expect "on": false; note raw_power and raw_voltage
+hwlab lab capture --device pwr=$B --duration 2s            # 3. output off: the zero of the board
+hwlab invoke $B PowerSource.get_output                     #    still off
+hwlab lab capture --device pwr=$B --set pwr.supply_mv=1800 --duration 2s --yes   # output on, nothing connected; LD3 lights only now
+hwlab invoke $B PowerSource.get_output                     #    off again
+# 4. 1 kOhm between CN14 pin 3 and pin 1: 1.8 mA at 1.8 V, 3.0 mA at 3.0 V
+hwlab lab capture --device pwr=$B --set pwr.supply_mv=1800 --duration 5s --yes && hwlab analyze latest
+hwlab lab capture --device pwr=$B --set pwr.supply_mv=3000 --set pwr.sample_rate_hz=100000 --duration 30s --yes && hwlab analyze latest
+hwlab invoke $B PowerSource.set_dut_power --arg on=true --arg mv=1800 --yes      # 5. static value, 1.8 mA
+hwlab invoke $B PowerMeasurement.measure_static
+hwlab invoke $B PowerSource.set_dut_power --arg on=false --yes
+hwlab invoke $B PowerSource.get_output                     #    off
+```
+
+Measure VOUT with a meter on pin 4 (a copy of it) during step 4, and read the
+warnings of every capture: they say where the board differs from the manual.
 
 ## SEGGER J-Link and RTT (`jlink-segger`)
 

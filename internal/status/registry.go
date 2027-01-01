@@ -20,6 +20,22 @@ func Registry() []Entry {
 			Unverified: []string{"current calibration against a known reference load", "digital inputs D1-D7", "digital input in ampere mode with the logic port powered"},
 			Gaps:       []string{"no absolute accuracy claim", "timestamps are sample count x 10 us from the host time of the start command: drift is measurable and a fixed offset is not enough", "occasional 4.6 ms instead of 5.0 ms intervals (lost or re-timed samples), cause not analysed"},
 		}}},
+		{Plugin: "lpm01a", Title: "ST X-NUCLEO-LPM01A PowerShield (supplies the target 1.8-3.3 V and measures only what it supplies)", Backends: []Backend{{
+			Name: "PowerShield shell and binary stream over USB CDC", Implementation: ImplComplete, Validation: ValSynthetic, Fixture: FixtureSynthetic,
+			Dependency: DepNative, Dependencies: "OS serial driver (CDC-ACM); board firmware 1.0.2 or later",
+			Cgo: "linux/windows: no; darwin: only for VID/PID discovery (IOKit via go.bug.st/serial/enumerator)",
+			Capabilities: []Capability{
+				{"info (board id, firmware, status)", CapSimulatedOnly, "commands and answers from UM2269 4.3.2"},
+				{"dynamic capture 1 Hz-100 kHz, timestamps, lost data", CapSimulatedOnly, "stream format from UM2269 4.4.2, example values of the manual as test vectors"},
+				{"target supply: capture, set_voltage, set_dut_power, switch-off after failures and on close", CapSimulatedOnly, "voltage and output read back before they count"},
+				{"measure_static (one averaged value)", CapSimulatedOnly, "how an acquisition in static mode answers is not documented"},
+			},
+			Verified: []string{"against the model of the board in plugins/lpm01a/sim: split reads, error answers, unplugging, over-current, buffer overflow, lost samples, stop during the stream"},
+			Unverified: []string{"everything on a real board: it has not run on one yet", "USB identity 0483:5740 (the manual names only the virtual COM port; the same id is used by many STM32 devices, so a listed device is a candidate until it has answered)",
+				"text form of the answers to volt get and pwr get, how stop is acknowledged in a binary stream, the wording of errors", "how an over-current is marked: UM2269 gives it the same bytes as a normal end",
+				"current accuracy against a known load"},
+			Gaps: []string{"cannot measure a target on its own supply", "no energy output, no D7 trigger, no target reset during a capture", "voltage is the setting, not a measurement"},
+		}}},
 		{Plugin: "psp", Title: "GW Instek PSP programmable DC power supply (PSP-2010 / PSP-405 / PSP-603 over RS-232; control-only PowerSource)", Backends: []Backend{{
 			Name: "vendor ASCII serial protocol over plugins/uart ports", Implementation: ImplComplete, Validation: ValHardwarePartial, Fixture: FixtureSynthetic,
 			Dependency: DepNative, Dependencies: "plugins/uart serial port layer (8N1, DTR); a GTL-232A-type RS-232 cable or compatible adapter with DTR wired to pin 4; no vendor library, SCPI stack or external tool", Cgo: "no",
